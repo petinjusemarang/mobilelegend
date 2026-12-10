@@ -1,6 +1,6 @@
 
 --==============================================================--
--- PIXEL EMPIRE | RAID AUTO NAVIGATOR V8 + BOSS SKILL REPORT
+-- PIXEL EMPIRE | RAID AUTO NAVIGATOR V8 + BOSS SKzILL REPORT
 -- Room Boss Scanner (Boss/Mini/Elite) + Target Rotation + Multi-Circle Dodge
 --==============================================================--
 
