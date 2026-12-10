@@ -1,155 +1,128 @@
 
--- RAID 2 EVENT LISTENER v2.0
--- Mobile | START / STOP
--- Read-only | Volt
+-- PIXEL EMPIRE | RAID 2 MOBILE MONITOR
+-- Minimal START / STOP
+-- Read-only monitoring
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
-
--- CLEAN OLD GUI
-pcall(function()
-    CoreGui:FindFirstChild("Raid2MobileListener"):Destroy()
-end)
+local Player = Players.LocalPlayer
+local Net = require(ReplicatedStorage.Shared.Net)
+local Raid2 = require(ReplicatedStorage.Shared.Config.Raid2)
 
 pcall(function()
-    playerGui:FindFirstChild("Raid2MobileListener"):Destroy()
+    local old = CoreGui:FindFirstChild("PE_Raid2_Mobile")
+    if old then old:Destroy() end
 end)
 
--- GUI
-local gui = Instance.new("ScreenGui")
-gui.Name = "Raid2MobileListener"
-gui.ResetOnSpawn = false
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "PE_Raid2_Mobile"
+Gui.ResetOnSpawn = false
 
 local ok = pcall(function()
-    gui.Parent = CoreGui
+    Gui.Parent = CoreGui
 end)
 
 if not ok then
-    gui.Parent = playerGui
+    Gui.Parent = Player:WaitForChild("PlayerGui")
 end
 
-local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(260, 170)
-main.Position = UDim2.new(0.5, -130, 0.5, -85)
-main.BackgroundColor3 = Color3.fromRGB(20, 22, 29)
-main.BorderSizePixel = 0
-main.Parent = gui
+local Main = Instance.new("Frame")
+Main.Size = UDim2.fromOffset(190, 112)
+Main.Position = UDim2.new(0.5, -95, 0.75, -56)
+Main.BackgroundColor3 = Color3.fromRGB(20, 23, 31)
+Main.BorderSizePixel = 0
+Main.Parent = Gui
 
-Instance.new("UICorner", main).CornerRadius =
-    UDim.new(0, 10)
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
 
--- TITLE
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -20, 0, 30)
-title.Position = UDim2.fromOffset(10, 8)
-title.BackgroundTransparency = 1
-title.Text = "RAID 2 LISTENER"
-title.TextColor3 = Color3.fromRGB(255, 90, 90)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 15
-title.Parent = main
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -16, 0, 25)
+Title.Position = UDim2.fromOffset(8, 5)
+Title.BackgroundTransparency = 1
+Title.Text = "RAID 2 MONITOR"
+Title.TextColor3 = Color3.fromRGB(130, 190, 255)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 13
+Title.Parent = Main
 
--- STATUS
-local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -20, 0, 25)
-status.Position = UDim2.fromOffset(10, 42)
-status.BackgroundTransparency = 1
-status.Text = "STATUS: STOPPED"
-status.TextColor3 = Color3.fromRGB(180, 180, 190)
-status.Font = Enum.Font.Gotham
-status.TextSize = 12
-status.Parent = main
+local Status = Instance.new("TextLabel")
+Status.Size = UDim2.new(1, -16, 0, 20)
+Status.Position = UDim2.fromOffset(8, 31)
+Status.BackgroundTransparency = 1
+Status.Text = "STOPPED"
+Status.TextColor3 = Color3.fromRGB(180, 180, 190)
+Status.Font = Enum.Font.Gotham
+Status.TextSize = 11
+Status.Parent = Main
 
--- EVENT COUNT
-local countLabel = Instance.new("TextLabel")
-countLabel.Size = UDim2.new(1, -20, 0, 22)
-countLabel.Position = UDim2.fromOffset(10, 68)
-countLabel.BackgroundTransparency = 1
-countLabel.Text = "Events received: 0"
-countLabel.TextColor3 = Color3.fromRGB(210, 215, 225)
-countLabel.Font = Enum.Font.Gotham
-countLabel.TextSize = 11
-countLabel.Parent = main
+local function makeButton(text, x, color)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(80, 35)
+    b.Position = UDim2.fromOffset(x, 65)
+    b.BackgroundColor3 = color
+    b.Text = text
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.Parent = Main
 
--- BUTTON CREATOR
-local function createButton(text, x, color)
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.fromOffset(112, 38)
-    button.Position = UDim2.fromOffset(x, 112)
-    button.BackgroundColor3 = color
-    button.Text = text
-    button.TextColor3 = Color3.new(1, 1, 1)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 13
-    button.Parent = main
-
-    Instance.new("UICorner", button).CornerRadius =
-        UDim.new(0, 7)
-
-    return button
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+    return b
 end
 
-local startButton = createButton(
-    "START", 12, Color3.fromRGB(35, 145, 85)
+local Start = makeButton(
+    "START", 9, Color3.fromRGB(35, 145, 85)
 )
 
-local stopButton = createButton(
-    "STOP", 136, Color3.fromRGB(170, 55, 55)
+local Stop = makeButton(
+    "STOP", 101, Color3.fromRGB(170, 55, 55)
 )
 
--- DRAG MOBILE / PC
+-- DRAG
 local UIS = game:GetService("UserInputService")
 local dragging = false
-local dragInput
 local dragStart
-local startPosition
+local startPos
 
-title.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-
+Title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
         dragging = true
         dragStart = input.Position
-        startPosition = main.Position
-
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                dragging = false
-            end
-        end)
+        startPos = Main.Position
     end
 end)
 
 UIS.InputChanged:Connect(function(input)
     if dragging and (
-        input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch
+        input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseMovement
     ) then
         local delta = input.Position - dragStart
-
-        main.Position = UDim2.new(
-            startPosition.X.Scale,
-            startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale,
-            startPosition.Y.Offset + delta.Y
+        Main.Position = UDim2.new(
+            startPos.X.Scale,
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale,
+            startPos.Y.Offset + delta.Y
         )
     end
 end)
 
--- LISTENER
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
+end)
+
+-- MONITOR
 local running = false
 local connections = {}
 local eventCount = 0
 
-local function updateCount()
-    countLabel.Text = "Events received: " .. eventCount
-end
-
-local function stopListener()
+local function stopMonitor()
     running = false
 
     for _, connection in ipairs(connections) do
@@ -160,74 +133,45 @@ local function stopListener()
 
     table.clear(connections)
 
-    status.Text = "STATUS: STOPPED"
-    status.TextColor3 = Color3.fromRGB(180, 180, 190)
+    Status.Text = "STOPPED"
+    Status.TextColor3 = Color3.fromRGB(180, 180, 190)
 end
 
-local function startListener()
+local function startMonitor()
     if running then return end
 
     running = true
     eventCount = 0
-    updateCount()
 
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local remote = Net.event("BossBomb")
 
-    if not remotes then
-        status.Text = "STATUS: REMOTES NOT FOUND"
-        running = false
-        return
-    end
+    local connection = remote.OnClientEvent:Connect(function(data)
+        if not running then return end
 
-    local names = {
-        "Boss",
-        "BossBomb"
-    }
+        eventCount += 1
 
-    local connected = 0
-
-    for _, name in ipairs(names) do
-        local remote = remotes:FindFirstChild(name)
-
-        if remote and remote:IsA("RemoteEvent") then
-            local connection = remote.OnClientEvent:Connect(
-                function(...)
-                    if not running then return end
-
-                    eventCount += 1
-                    updateCount()
-
-                    -- Output only event name and argument count.
-                    print(
-                        "[RAID 2 LISTENER]",
-                        name,
-                        "Arguments:",
-                        select("#", ...)
-                    )
-                end
+        if type(data) == "table" then
+            print(
+                "[RAID 2]",
+                "BossBomb received",
+                "x:", data.x,
+                "y:", data.y,
+                "radius:", data.r,
+                "duration:", data.d,
+                "def:", data.def
             )
-
-            table.insert(connections, connection)
-            connected += 1
         end
-    end
+    end)
 
-    if connected == 0 then
-        running = false
-        status.Text = "STATUS: NO EVENTS FOUND"
-        return
-    end
+    table.insert(connections, connection)
 
-    status.Text = "STATUS: LISTENING"
-    status.TextColor3 = Color3.fromRGB(100, 220, 140)
+    Status.Text = "MONITORING"
+    Status.TextColor3 = Color3.fromRGB(100, 220, 145)
 end
 
-startButton.MouseButton1Click:Connect(startListener)
-stopButton.MouseButton1Click:Connect(stopListener)
+Start.MouseButton1Click:Connect(startMonitor)
+Stop.MouseButton1Click:Connect(stopMonitor)
 
--- CLEANUP
-gui.Destroying:Connect(function()
-    stopListener()
-end)
+Gui.Destroying:Connect(stopMonitor)
 
-print("[RAID 2 LISTENER] Loaded")
+print("[RAID 2 MOBILE MONITOR] Loaded")
