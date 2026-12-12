@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 3
+-- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 5
 -- Copy of autofarmraid.lua without Discord, plus the Reduce lag button.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
@@ -439,7 +439,7 @@ UI.light = make("Frame", Header, {
 })
 round(UI.light, 4)
 
-makeText(Header, "Auto Raid (test)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
+makeText(Header, "Auto Raid (test 5)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.log = makeButton(Header, "Log", WINDOW_WIDTH - 122, 7, 44, 26, THEME.card, THEME.muted)
@@ -1457,8 +1457,11 @@ function Dodge.start(dash, px, py, direction)
     task.delay(dash.time + 0.05, function()
         local x, y = getPosition()
         if not x or not y then return end
-        Dodge.log(string.format("%s: %.0f of %.0f the planned way", dash.slot or "Space",
-            (x - px) * direction[1] + (y - py) * direction[2], dash.distance))
+        local center = Dodge.spin and Dodge.spin.center
+        Dodge.log(string.format("%s: %.0f of %.0f the planned way%s", dash.slot or "Space",
+            (x - px) * direction[1] + (y - py) * direction[2], dash.distance,
+            center and string.format(", now %.0f from the scissors",
+                math.sqrt((x - center.x)^2 + (y - center.y)^2)) or ""))
     end)
 end
 
@@ -1488,7 +1491,10 @@ function Dodge.inSpin(px, py)
     for _, hazard in ipairs(Dodge.hazards) do
         if hazard.kind == "spin" then
             local depth = -hazard.distance(px, py, now)
-            if depth > 10 then
+            -- Until they hit we want the full distance. After that the last 10 are only
+            -- reserve, not worth a dash.
+            local reserve = now < hazard.from + CONFIG.DODGE_LEAD and 0 or 10
+            if depth > reserve then
                 if Dodge.spin ~= hazard then
                     Dodge.spin, Dodge.spinAt, Dodge.used = hazard, now, ""
                     Dodge.log(string.format("spin: %.0f to go, hits in %.2f s", depth,
@@ -1576,8 +1582,9 @@ function Dodge.step(goal, hold)
 
     -- Walking is not enough: dash when the hit is close. The Scissor Spin leaves
     -- only half a second, so there we use every dash we have, one after another.
+    -- Touching only its rim (inSpin is nil then) is not worth a dash: walking is enough.
     local dash
-    if spinning or (best >= 400 and samples[1].t <= 0.6) then
+    if spinning or (best >= 400 and samples[1].t <= 0.6 and samples[1].hazard.kind ~= "spin") then
         local ready = Dodge.dashes()
         local plan = ready[1]
         if spinning and ready[2] then
@@ -3214,4 +3221,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.6 black screen test 3 loaded")
+print("[Pixel Empire] Auto Raid V14.6 black screen test 5 loaded")
