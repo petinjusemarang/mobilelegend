@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 5
+-- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 6
 -- Copy of autofarmraid.lua without Discord, plus the Reduce lag button.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
@@ -212,7 +212,8 @@ local Entities = require(Client:WaitForChild("Entities"))
 --==============================================================--
 
 local CONFIG = {
-    ARRIVAL_DISTANCE = 9,
+    GATE_DISTANCE = 6,         -- this close to the middle of a gate before asking to enter
+    GATE_STEP_OFF = 0.35,      -- refused at an open gate: walk off it this many seconds, then back
     MOVE_INTERVAL = 0.05,
     LOOP_TIMEOUT = 6,          -- raid loop silent for this long: restart it
     ENTER_RETRY = 2,
@@ -439,7 +440,7 @@ UI.light = make("Frame", Header, {
 })
 round(UI.light, 4)
 
-makeText(Header, "Auto Raid (test 5)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
+makeText(Header, "Auto Raid (test 6)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.log = makeButton(Header, "Log", WINDOW_WIDTH - 122, 7, 44, 26, THEME.card, THEME.muted)
@@ -2598,6 +2599,33 @@ end
 -- RAID ENTRY
 --==============================================================--
 
+-- The server only learns where we are while we move, and such a message can get
+-- lost. It then believes we are still away from the gate and says "move closer",
+-- however long we stand there. Stepping off the gate and back on sends it again.
+local Gate = { stepUntil = 0 }
+
+-- The middle of the gate from the game's own config, or the nearest free spot.
+function Gate.spot(route)
+    local known = route.gate
+    local gate = (route == ROUTES[1] and Raid or Raid2).GATE
+    local x, y = known.x, known.y
+    if type(gate) == "table" and tonumber(gate.x) and tonumber(gate.y) then
+        x, y = gate.x, gate.y
+        pcall(function()
+            local rx, ry = require(Client:WaitForChild("World", 1)).col:resolve(x, y, 5)
+            if tonumber(rx) and tonumber(ry) then x, y = rx, ry end
+        end)
+        -- Pushed far away by a wall: the spot we know from before is better.
+        if math.sqrt((x - gate.x)^2 + (y - gate.y)^2) > 15 then x, y = known.x, known.y end
+    end
+    return { x = x, y = y }
+end
+
+function Gate.isOpen(route)
+    local attribute = (route == ROUTES[1] and Raid or Raid2).ATTR_UNTIL
+    return type(attribute) == "string" and (getRemaining(attribute) or 0) > 0
+end
+
 local function tryEnter(route)
     if os.clock() - lastRequest < CONFIG.ENTER_RETRY then
         return
@@ -2622,6 +2650,12 @@ local function tryEnter(route)
             "Entering the gate.",
             THEME.green
         )
+    elseif Gate.isOpen(route) then
+        Gate.stepUntil = os.clock() + CONFIG.GATE_STEP_OFF
+        Dodge.log(string.format("gate: refused (%s), %.0f from the middle. Stepping off and back on.",
+            tostring(reason or "no reason"), (distanceTo(Gate.spot(route)))))
+        setStatus("The gate did not let us in (" .. tostring(reason or "no reason")
+            .. "). Stepping back on it.", THEME.gold)
     else
         setStatus(
             "Gate is not open yet. Retrying (" .. tostring(reason or "waiting") .. ").",
@@ -2849,7 +2883,18 @@ local function startRoute(startFloor)
         local atBoss = (floor == 1 and not floor1Clear and currentZone == ROUTES[1].boss.zone) or
             (floor == 2 and currentZone == ROUTES[2].boss.zone)
 
-        if atGate and distance <= CONFIG.ARRIVAL_DISTANCE then
+        if atGate then
+            if os.clock() < Gate.stepUntil then
+                moveToward(0, 100) -- both gates are open ground on this side
+                lastProgressPosition = nil
+                task.wait(CONFIG.MOVE_INTERVAL)
+                return
+            end
+            target = Gate.spot(currentZone == "Town" and ROUTES[1] or ROUTES[2])
+            distance, dx, dy = distanceTo(target)
+        end
+
+        if atGate and distance <= CONFIG.GATE_DISTANCE then
             releaseKeys()
             stage = floor1Clear and "Waiting for gate 2" or (floor == 1 and "Waiting for gate 1" or "Waiting for gate 2")
             setStatus("At the gate. Asking to enter.", THEME.gold)
@@ -3221,4 +3266,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.6 black screen test 5 loaded")
+print("[Pixel Empire] Auto Raid V14.6 black screen test 6 loaded")
