@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.6
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.7
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -13,8 +13,9 @@
 --
 -- Auto boss OFF: for characters that are too weak for bosses. It only farms at the
 -- spot, and walks back there after a death.
--- A boss that is still alive after 5 minutes of fighting turns Auto boss OFF by
--- itself: the script walks back to the spot and only farms there from then on.
+-- Auto boss EASY: only the bosses of Gilded Glass, Mossbound and Duskhollow; the
+-- heavy ones of Sunken and Outer Port are left alone. A boss that is still alive
+-- after 5 minutes of fighting is skipped and switches Auto boss to EASY by itself.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -46,6 +47,7 @@ local CONFIG = {
     AFK_Y = 787,
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AUTO_BOSS = true,          -- start value of the switch in the window
+    EASY_ONLY = false,         -- EASY: skip the bosses of the HARD maps below
     MIN_MAPS = 3,              -- other maps that need a living boss before we leave
     KILL_MINIS = true,         -- also kill mini-bosses on the maps we visit
     NUDGE_EVERY = 240,         -- seconds between small steps while AFK
@@ -58,7 +60,7 @@ local CONFIG = {
     DEATH_LIMIT = 2,           -- deaths on one map before its bosses are skipped
     DEATH_SKIP = 1200,         -- seconds to skip them
     FIGHT_STALL = 120,         -- boss loses no health for this long: skip it
-    BOSS_GIVE_UP = 300,        -- boss still alive after this many seconds: Auto boss OFF, go home
+    BOSS_GIVE_UP = 300,        -- boss still alive after this many seconds: skip it, Auto boss EASY
 
     BOSS_RANGE = 100,          -- distance kept from a boss (the game cannot aim past 185)
     BOSS_RANGE_SLACK = 10,     -- walk back once the boss is this much closer
@@ -81,6 +83,7 @@ local CONFIG = {
 local FOUNTAIN = { x = 640, y = 630, reach = 80 } -- in Town; the game allows 92
 local FARM = { "O4", "O6", "O7", "RP1", "RP2" }
 local OUTWARD = { "O4", "O6", "O7" }
+local HARD = { RP1 = true, RP2 = true } -- bosses EASY leaves alone
 -- The maps lie in one row; neighbours are connected by a gate.
 local CHAIN = { "RP2", "RP1", "RPT", "O4", "O6", "O7" }
 local MAP_NAMES = {
@@ -100,6 +103,7 @@ function Settings.load()
         if not isfile(Settings.file) then return end
         local saved = game:GetService("HttpService"):JSONDecode(readfile(Settings.file))
         if type(saved.autoBoss) == "boolean" then CONFIG.AUTO_BOSS = saved.autoBoss end
+        if type(saved.easyOnly) == "boolean" then CONFIG.EASY_ONLY = saved.easyOnly end
         if tonumber(saved.minMaps) then
             CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
         end
@@ -109,7 +113,7 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
-            autoBoss = CONFIG.AUTO_BOSS, minMaps = CONFIG.MIN_MAPS }))
+            autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, minMaps = CONFIG.MIN_MAPS }))
     end)
 end
 
@@ -357,7 +361,13 @@ function Timer.isLive(slot)
         or (state == "unknown" and Timer.failed)
 end
 
+-- Are the bosses of this map hunted at all?
+function Timer.wanted(zone)
+    return not (CONFIG.EASY_ONLY and HARD[zone])
+end
+
 function Timer.zoneLive(zone)
+    if not Timer.wanted(zone) then return false end
     for _, slot in ipairs(Timer.slots) do
         if slot.zone == zone and not slot.mini and Timer.isLive(slot) then return true end
     end
@@ -371,6 +381,15 @@ function Timer.liveMaps()
         if zone ~= CONFIG.AFK_ZONE and Timer.zoneLive(zone) then count = count + 1 end
     end
     return count
+end
+
+-- Maps with a boss needed before we leave; EASY has fewer maps to count.
+function Timer.needMaps()
+    local wanted = 0
+    for _, zone in ipairs(FARM) do
+        if zone ~= CONFIG.AFK_ZONE and Timer.wanted(zone) then wanted = wanted + 1 end
+    end
+    return math.max(1, math.min(CONFIG.MIN_MAPS, wanted))
 end
 
 function Timer.killed(slot)
@@ -1433,19 +1452,22 @@ local Hunt = {
     fightSince = {},   -- [entity id] = when we started fighting it
 }
 
--- The boss takes too long: Auto boss goes OFF and step() walks back to the spot.
+-- The boss takes too long: skip it, and from now on only hunt the easy maps.
 function Hunt.giveUp(target)
-    Log.add(string.format("%s still alive after %d s: auto boss off, back to the AFK spot",
-        target.name, CONFIG.BOSS_GIVE_UP))
-    CONFIG.AUTO_BOSS = false
-    touring = false
+    Log.add(string.format("%s still alive after %d s: skipped, auto boss EASY "
+        .. "(only Gilded Glass, Mossbound, Duskhollow)", target.name, CONFIG.BOSS_GIVE_UP))
+    Hunt.avoid(target.slot, "still alive after " .. CONFIG.BOSS_GIVE_UP .. " s")
+    Hunt.dead[target.key] = true
     Hunt.reset()
     Nav.reset()
     Dodge.clear()
     Dodge.enabled = false
     releaseKeys()
-    Settings.save()
-    if UI.showAutoBoss then pcall(UI.showAutoBoss) end
+    if not CONFIG.EASY_ONLY then
+        CONFIG.EASY_ONLY = true
+        Settings.save()
+        if UI.showAutoBoss then pcall(UI.showAutoBoss) end
+    end
 end
 
 function Hunt.reset()
@@ -1465,7 +1487,8 @@ function Hunt.find()
             local avoid = slot and slot.avoidUntil and os.clock() < slot.avoidUntil
             local x, y = entityPosition(entity)
             local gone = slot and Timer.isGone(slot, entity.def)
-            if x and y and not avoid and not gone and (CONFIG.KILL_MINIS or not mini) then
+            local hard = not mini and not Timer.wanted(slot and slot.zone or getZone())
+            if x and y and not avoid and not gone and not hard and (CONFIG.KILL_MINIS or not mini) then
                 local distance = distanceTo(x, y)
                 if Hunt.target and Hunt.target.key == key then distance = -1 end
                 if not best or distance < bestDistance then
@@ -1725,7 +1748,7 @@ local function step()
     elseif zone == "Town" then
         if Travel.askNpc() then return end
         -- Fresh timers: is the tour still worth it?
-        if touring and Timer.liveMaps() < CONFIG.MIN_MAPS then
+        if touring and Timer.liveMaps() < Timer.needMaps() then
             Log.add("tour cancelled, maps with a boss: " .. Timer.liveMaps())
             touring = false
         end
@@ -1736,7 +1759,7 @@ local function step()
         return
     end
 
-    if CONFIG.AUTO_BOSS and not touring and (zone == CONFIG.AFK_ZONE or zone == "Town") and Timer.liveMaps() >= CONFIG.MIN_MAPS then
+    if CONFIG.AUTO_BOSS and not touring and (zone == CONFIG.AFK_ZONE or zone == "Town") and Timer.liveMaps() >= Timer.needMaps() then
         touring = true
         Hunt.deaths = {}
         Log.add("tour started, maps with a boss: " .. Timer.liveMaps())
@@ -1765,8 +1788,8 @@ local function step()
     end
     releaseKeys()
     setStatus("AFK farming", CONFIG.AUTO_BOSS
-        and string.format("%d of %d other maps have a boss. Leaving at %d.",
-            Timer.liveMaps(), #FARM - 1, CONFIG.MIN_MAPS)
+        and string.format("%s%d other maps have a boss. Leaving at %d.",
+            CONFIG.EASY_ONLY and "EASY: " or "", Timer.liveMaps(), Timer.needMaps())
         or string.format("Auto boss is off. Deaths so far: %d.", Hunt.deaths[zone] or 0))
     if os.clock() - Hunt.nudgeAt >= CONFIG.NUDGE_EVERY then
         Hunt.nudgeAt = os.clock()
@@ -1997,16 +2020,25 @@ do
     local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 8, WINDOW_WIDTH - 20, 34)
     makeText(card, "Auto boss", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
+    -- ON = every map, EASY = only Gilded Glass, Mossbound, Duskhollow.
     local function show()
-        switch.Text = CONFIG.AUTO_BOSS and "ON" or "OFF"
-        switch.BackgroundColor3 = CONFIG.AUTO_BOSS and THEME.green or THEME.line
+        local easy = CONFIG.AUTO_BOSS and CONFIG.EASY_ONLY
+        switch.Text = not CONFIG.AUTO_BOSS and "OFF" or easy and "EASY" or "ON"
+        switch.BackgroundColor3 = not CONFIG.AUTO_BOSS and THEME.line or easy and THEME.gold or THEME.green
         switch.TextColor3 = CONFIG.AUTO_BOSS and THEME.goldText or THEME.text
     end
     show()
     UI.showAutoBoss = show
+    -- Click: OFF -> ON -> EASY -> OFF
     switch.MouseButton1Click:Connect(function()
-        CONFIG.AUTO_BOSS = not CONFIG.AUTO_BOSS
-        Log.add("auto boss " .. (CONFIG.AUTO_BOSS and "on" or "off"))
+        if not CONFIG.AUTO_BOSS then
+            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY = true, false
+        elseif not CONFIG.EASY_ONLY then
+            CONFIG.EASY_ONLY = true
+        else
+            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY = false, false
+        end
+        Log.add("auto boss " .. (not CONFIG.AUTO_BOSS and "off" or CONFIG.EASY_ONLY and "easy" or "on"))
         show()
         Settings.save()
         if not running then status = stoppedText() end
@@ -2093,6 +2125,9 @@ end
 -- Text and color of one timer.
 local function slotText(slot)
     local state = Timer.state(slot)
+    if CONFIG.AUTO_BOSS and not slot.mini and not Timer.wanted(slot.zone) then
+        return "EASY: off", THEME.muted
+    end
     if state == "alive" then
         return slot.hp and string.format("ALIVE %.0f%%", slot.hp) or "ALIVE", THEME.green
     elseif state == "soon" then
@@ -2162,4 +2197,4 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] AFK Farm V1.5 loaded")
+print("[Pixel Empire] AFK Farm V1.7 loaded")
