@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V13.3
+-- PIXEL EMPIRE | AUTO RAID V13.6
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
 
@@ -243,6 +243,7 @@ local CONFIG = {
     LOOT_SETTLE_UNKNOWN = 6,   -- same, when the owed attribute is not set
     LOOT_SEARCH_DELAY = 2,     -- loot owed but not visible: wait, then walk the boss spots
     LOOT_STUCK_TIME = 1.5,
+    AUTO_LOCK_DAMAGE = 360000, -- lock found weapons with at least this Weapon Damage; nil = off
 }
 
 local ROUTES = {
@@ -507,6 +508,9 @@ do
     UI.runtime = tile("Running for", 202, 212, 88)
     UI.gear = tile("Equipment found", 10, 266, 136)
     UI.runes = tile("Runes found", 154, 266, 136)
+    UI.gear.Size = UDim2.fromOffset(74, 18)
+    UI.viewGear = makeButton(Body, "View", 94, 276, 46, 26, THEME.line, THEME.text)
+    UI.viewGear.TextSize = 12
 end
 
 -- Start buttons while stopped, one Stop button while running.
@@ -1479,6 +1483,409 @@ local function updateDodgePanel()
 end
 
 --==============================================================--
+-- EQUIPMENT FOUND
+-- A window with the equipment picked up since Start. Weapon Damage is compared
+-- with the weapon we wear, at the same + level: a fresh drop is always +0.
+-- Names, stats and tooltips come from the game's own ItemUtil and ItemText.
+--==============================================================--
+
+local Drops = {
+    list = {},         -- { uid, item, order, ...results of evaluate() }
+    order = 0,
+    max = 50,
+    upgrades = 0,
+    signature = nil,
+    checkedAt = 0,
+    detail = nil,      -- the drop whose tooltip is open
+}
+
+do
+    local ItemUtil, ItemText, Items, Classes
+    pcall(function() ItemUtil = require(ReplicatedStorage.Shared.ItemUtil) end)
+    pcall(function() Items = require(ReplicatedStorage.Shared.Config.Items) end)
+    pcall(function() Classes = require(ReplicatedStorage.Shared.Config.Classes) end)
+    pcall(function() ItemText = require(Client:WaitForChild("UI", 5):WaitForChild("ItemText", 5)) end)
+
+    -- Runs a game function in its own thread, so it cannot affect ours.
+    -- Returns nil when it fails.
+    local function ask(fn, ...)
+        local args, result = table.pack(...), nil
+        task.spawn(function()
+            result = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+        end)
+        if result and result[1] then return result[2], result[3] end
+        return nil
+    end
+
+    local function commas(number)
+        local text = string.format("%.0f", number)
+        local count
+        repeat
+            text, count = string.gsub(text, "^(-?%d+)(%d%d%d)", "%1,%2")
+        until count == 0
+        return text
+    end
+
+    local function weaponDamage(item)
+        local stats = ask(ItemUtil.stats, item)
+        return type(stats) == "table" and tonumber(stats.weaponDmg) or 0
+    end
+
+    -- What we wear in this item's slot (for rings: the weaker one).
+    local function wornFor(item)
+        local data = Store.data
+        local worn, wornDamage
+        for _, slot in ipairs(ask(ItemUtil.slotsFor, item) or {}) do
+            local other = data.equip and data.equip[slot] and data.items[data.equip[slot]]
+            if not other then return nil, 0 end
+            local damage = weaponDamage(other)
+            if not worn or damage < wornDamage then worn, wornDamage = other, damage end
+        end
+        return worn, wornDamage or 0
+    end
+
+    local function isWorn(uid)
+        for _, wornUid in pairs(Store.data.equip or {}) do
+            if wornUid == uid then return true end
+        end
+        return false
+    end
+
+    local function evaluate(drop)
+        local data = Store.data
+        local current = data.items and data.items[drop.uid]
+        local item = current or drop.item
+        drop.item = item
+        drop.name = ask(ItemUtil.displayName, item, "en") or "Unknown item"
+        drop.damage = weaponDamage(item)
+        drop.note, drop.percent, drop.sameLevel, drop.wornEnhance = nil, nil, nil, nil
+        drop.upgrade = false
+
+        if not current then
+            drop.note = "Not in bag"
+            return
+        elseif isWorn(drop.uid) then
+            drop.note = "Equipped"
+            return
+        elseif drop.damage <= 0 then
+            return -- armor and the like: nothing to compare
+        end
+
+        local class = data.class or "Novice"
+        local usable, reason = ask(ItemUtil.canEquip, item, class,
+            Classes and ask(Classes.lineOf, class), tonumber(data.level) or 1)
+        if not usable then
+            if reason ~= "err_level" then
+                drop.note = reason == "err_broken" and "Broken" or "Other class"
+                return
+            end
+            drop.note = "Lv " .. tostring(ask(ItemUtil.reqLevel, item) or "?")
+        end
+
+        local worn, wornDamage = wornFor(item)
+        if not worn or wornDamage <= 0 then
+            drop.upgrade = true
+            return
+        end
+        local copy = table.clone(item)
+        copy.enh = math.max(tonumber(item.enh) or 0, tonumber(worn.enh) or 0)
+        drop.wornEnhance = copy.enh
+        drop.sameLevel = weaponDamage(copy)
+        drop.percent = (drop.sameLevel / wornDamage - 1) * 100
+        drop.upgrade = drop.percent >= 0.05
+    end
+
+    -- Window -----------------------------------------------------
+
+    local panel = make("Frame", Gui, {
+        AnchorPoint = Vector2.new(0, 0.5),
+        Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT),
+        BackgroundColor3 = THEME.window,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        Active = true,
+        Visible = false,
+    })
+    round(panel, 12)
+    make("UIStroke", panel, { Color = THEME.line, Thickness = 1 })
+    local mainScale = Main:FindFirstChildOfClass("UIScale")
+    local scale = mainScale and mainScale.Scale or 1
+    make("UIScale", panel, { Scale = scale })
+
+    local title = makeText(panel, "Equipment found", 14, 0, 170, HEADER_HEIGHT, 15, THEME.text, true)
+    local back = makeButton(panel, "Back", WINDOW_WIDTH - 94, 7, 50, 26, THEME.card, THEME.text)
+    local close = makeButton(panel, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
+    back.TextSize = 12
+    back.Visible = false
+    local detailLock = makeButton(panel, "Lock", WINDOW_WIDTH - 162, 7, 62, 26, THEME.card, THEME.text)
+    detailLock.TextSize = 12
+    detailLock.Visible = false
+
+    local scroll = make("ScrollingFrame", panel, {
+        Position = UDim2.fromOffset(10, HEADER_HEIGHT),
+        Size = UDim2.fromOffset(WINDOW_WIDTH - 16, WINDOW_HEIGHT - HEADER_HEIGHT - 10),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = THEME.line,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    })
+    local layout = make("UIListLayout", scroll, {
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 6),
+    })
+
+    -- Beside the main window, on the side that has room.
+    local function place()
+        local camera = workspace.CurrentCamera
+        local screen = camera and camera.ViewportSize.X or 0
+        local position = Main.Position
+        local left = position.X.Scale * screen + position.X.Offset
+        local shift = (WINDOW_WIDTH + 8) * scale
+        if left + 2 * shift > screen and left - shift >= 0 then shift = -shift end
+        panel.Position = UDim2.new(position.X.Scale, position.X.Offset + shift,
+            position.Y.Scale, position.Y.Offset)
+    end
+
+    local lockButtons = {} -- [button in the list] = its drop
+
+    local function clearRows()
+        table.clear(lockButtons)
+        for _, child in ipairs(scroll:GetChildren()) do
+            if child:IsA("GuiObject") then child:Destroy() end
+        end
+        scroll.CanvasPosition = Vector2.zero
+    end
+
+    local function addLine(order, text, color, size)
+        return make("TextLabel", scroll, {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, -8, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            Font = Enum.Font.GothamMedium,
+            RichText = true,
+            Text = text,
+            TextColor3 = color,
+            TextSize = size,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            LayoutOrder = order,
+        })
+    end
+
+    local function percentText(percent)
+        return string.format("%+.1f%%", percent)
+    end
+
+    -- Only for items lying in the bag, like the game's own Lock button.
+    local function paintLock(button, drop)
+        local item = Store.data.items and Store.data.items[drop.uid]
+        button.Visible = item ~= nil and not isWorn(drop.uid)
+        button.Text = drop.locking and "..." or (item and item.lock and "Locked" or "Lock")
+        button.TextColor3 = item and item.lock and THEME.gold or THEME.text
+    end
+
+    -- The server's "lock" request is a toggle, so a second one is not sent
+    -- before the first has shown up in the profile (or 3 seconds have passed).
+    local function toggleLock(drop)
+        local item = Store.data.items and Store.data.items[drop.uid]
+        if not item or drop.locking or isWorn(drop.uid) then return end
+        local before = item.lock and true or false
+        drop.locking = true
+        Drops.checkedAt = 0
+        task.spawn(function()
+            local ok, done, problem = pcall(Store.act, "lock", { uid = drop.uid })
+            if ok and done then
+                drop.lockHandled = true -- auto-lock leaves it alone from now on
+                local deadline = os.clock() + 3
+                while os.clock() < deadline do
+                    local now = Store.data.items and Store.data.items[drop.uid]
+                    if not now or (now.lock and true or false) ~= before then break end
+                    task.wait(0.1)
+                end
+            else
+                warn("[PE DROPS] lock failed: " .. tostring(ok and problem or done))
+            end
+            drop.locking = nil
+            Drops.checkedAt = 0
+        end)
+    end
+
+    -- Locks a strong weapon once. If you unlock it afterwards it stays unlocked.
+    -- Only a refused request is repeated: an accepted one sent twice would unlock.
+    local function autoLock(drop)
+        local minimum = CONFIG.AUTO_LOCK_DAMAGE
+        local item = Store.data.items and Store.data.items[drop.uid]
+        if not minimum or not item or item.lock or drop.lockHandled or drop.locking
+            or item.b.g ~= "weapon" or drop.damage < minimum or isWorn(drop.uid)
+            or (drop.lockTries or 0) >= 3 or os.clock() < (drop.lockRetryAt or 0) then
+            return
+        end
+        drop.lockTries = (drop.lockTries or 0) + 1
+        drop.lockRetryAt = os.clock() + 3
+        print(string.format("[PE LOCK] %s, %s Weapon Damage", drop.name, commas(drop.damage)))
+        toggleLock(drop)
+    end
+
+    local function showDetail(drop)
+        Drops.detail = drop
+        back.Visible = true
+        paintLock(detailLock, drop)
+        title.Text = "Details"
+        layout.Padding = UDim.new(0, 2)
+        clearRows()
+
+        if drop.percent then
+            addLine(1, string.format("At +%d like yours: %s Weapon Damage (%s)",
+                drop.wornEnhance, commas(drop.sameLevel), percentText(drop.percent)),
+                drop.upgrade and THEME.green or THEME.red, 13)
+        elseif drop.note then
+            addLine(1, drop.note, THEME.gold, 13)
+        end
+
+        local lines = ItemText and ask(ItemText.item, drop.item, "en", {
+            level = Store.data.level,
+            equipped = (wornFor(drop.item)),
+        })
+        if type(lines) ~= "table" then
+            addLine(2, "The game's tooltip could not be read.", THEME.muted, 12)
+            return
+        end
+        for index, line in ipairs(lines) do
+            -- Socket icons and custom rows have no text.
+            if type(line) == "table" and type(line[1]) == "string" and line[1] ~= "" then
+                addLine(index + 1, line[1], typeof(line[2]) == "Color3" and line[2] or THEME.text,
+                    math.min(tonumber(line[3]) or 12, 15))
+            end
+        end
+    end
+
+    local function showList()
+        Drops.detail = nil
+        back.Visible = false
+        detailLock.Visible = false
+        title.Text = "Equipment found"
+        layout.Padding = UDim.new(0, 6)
+        clearRows()
+        if #Drops.list == 0 then
+            addLine(1, "Nothing yet. Equipment picked up in the raid appears here.", THEME.muted, 12)
+            return
+        end
+        for index, drop in ipairs(Drops.list) do
+            local row = make("TextButton", scroll, {
+                Size = UDim2.new(1, -8, 0, 46),
+                BackgroundColor3 = THEME.card,
+                BorderSizePixel = 0,
+                Text = "",
+                LayoutOrder = index,
+            })
+            round(row, 8)
+            local rarity = Items and Items.RARITY[drop.item.r]
+            makeText(row, drop.name, 10, 5, 190, 18, 13, rarity and rarity.color or THEME.text, true)
+            makeText(row, drop.damage > 0 and (commas(drop.damage) .. " Weapon Damage")
+                or readable(drop.item.b.slot), 10, 24, 160, 16, 12, THEME.text)
+            local verdict, color = drop.note or "", THEME.muted
+            if drop.upgrade then
+                verdict = (drop.percent and percentText(drop.percent) or "Upgrade")
+                    .. (drop.note and (", " .. drop.note) or "")
+                color = THEME.green
+            elseif drop.percent then
+                verdict, color = percentText(drop.percent), THEME.red
+            end
+            local label = makeText(row, verdict, 150, 24, 116, 16, 12, color, true)
+            label.TextXAlignment = Enum.TextXAlignment.Right
+            local lock = makeButton(row, "Lock", 206, 4, 60, 19, THEME.window, THEME.text)
+            lock.TextSize = 11
+            lockButtons[lock] = drop
+            paintLock(lock, drop)
+            lock.MouseButton1Click:Connect(function()
+                toggleLock(drop)
+                paintLock(lock, drop)
+            end)
+            row.MouseButton1Click:Connect(function() showDetail(drop) end)
+        end
+    end
+
+    -- Data -------------------------------------------------------
+
+    function Drops.clear()
+        Drops.list, Drops.upgrades, Drops.signature = {}, 0, nil
+        Drops.detail = nil
+    end
+
+    function Drops.add(uid, item)
+        Drops.order = Drops.order + 1
+        table.insert(Drops.list, { uid = uid, item = item, order = Drops.order,
+            name = "", damage = 0, upgrade = false })
+        Drops.checkedAt = 0
+    end
+
+    -- Re-checks every drop (we may have sold it or changed weapon) and redraws
+    -- the list only when something is different.
+    function Drops.refresh()
+        local now = os.clock()
+        if now - Drops.checkedAt < 2 or not ItemUtil then return end
+        Drops.checkedAt = now
+
+        local list = table.clone(Drops.list)
+        local upgrades = 0
+        for _, drop in ipairs(list) do
+            evaluate(drop)
+            autoLock(drop)
+            if drop.upgrade then upgrades = upgrades + 1 end
+        end
+        -- Upgrades stay on top, the rest is newest first.
+        table.sort(list, function(a, b)
+            if a.upgrade ~= b.upgrade then return a.upgrade end
+            if a.upgrade and (a.percent or math.huge) ~= (b.percent or math.huge) then
+                return (a.percent or math.huge) > (b.percent or math.huge)
+            end
+            return a.order > b.order
+        end)
+        for index = #list, Drops.max + 1, -1 do list[index] = nil end
+
+        Drops.list, Drops.upgrades = list, upgrades
+        local parts = {}
+        for _, drop in ipairs(list) do
+            table.insert(parts, string.format("%s|%s|%s|%s", tostring(drop.uid), drop.name,
+                tostring(drop.note), drop.percent and percentText(drop.percent) or ""))
+        end
+        if Drops.detail then paintLock(detailLock, Drops.detail) end
+        for button, drop in pairs(lockButtons) do paintLock(button, drop) end
+        local signature = table.concat(parts, ";")
+        if signature ~= Drops.signature and panel.Visible and not Drops.detail then
+            Drops.signature = signature
+            showList()
+        end
+    end
+
+    local function setOpen(open)
+        panel.Visible = open
+        Drops.detail, Drops.signature = nil, nil
+        Drops.checkedAt = 0
+        if open then
+            place()
+            showList()
+        end
+    end
+
+    UI.viewGear.MouseButton1Click:Connect(function() setOpen(not panel.Visible) end)
+    close.MouseButton1Click:Connect(function() setOpen(false) end)
+    back.MouseButton1Click:Connect(showList)
+    detailLock.MouseButton1Click:Connect(function()
+        if not Drops.detail then return end
+        toggleLock(Drops.detail)
+        paintLock(detailLock, Drops.detail)
+    end)
+    Main:GetPropertyChangedSignal("Position"):Connect(place)
+    Body:GetPropertyChangedSignal("Visible"):Connect(function()
+        if not Body.Visible then setOpen(false) end
+    end)
+end
+
+--==============================================================--
 -- STATISTICS
 -- Read from the profile the game keeps in Store.data:
 --   items = { [uid] = item }, mats = { [stack name] = amount }, slots = bag
@@ -1532,7 +1939,10 @@ function Stats.compare(count)
         for uid, item in pairs(data.items) do
             if not Stats.knownItems[uid] then
                 Stats.knownItems[uid] = true
-                if count and Stats.isGear(item) then Stats.gear = Stats.gear + 1 end
+                if count and Stats.isGear(item) then
+                    Stats.gear = Stats.gear + 1
+                    Drops.add(uid, item)
+                end
             end
         end
     end
@@ -1554,6 +1964,7 @@ function Stats.start()
     Stats.startedAt, Stats.elapsed = os.clock(), 0
     Stats.knownItems, Stats.runeAmounts = {}, {}
     Stats.raidZoneAt = -math.huge
+    Drops.clear()
     pcall(Stats.compare, false)
 end
 
@@ -1579,7 +1990,9 @@ function Stats.update()
     local seconds = math.floor(Stats.elapsed)
     UI.runtime.Text = string.format("%d:%02d:%02d", seconds // 3600, seconds // 60 % 60, seconds % 60)
     UI.raids.Text = tostring(Stats.raids)
-    UI.gear.Text = tostring(Stats.gear)
+    UI.gear.Text = Drops.upgrades > 0 and string.format("%d (%d up)", Stats.gear, Drops.upgrades)
+        or tostring(Stats.gear)
+    UI.gear.TextColor3 = Drops.upgrades > 0 and THEME.green or THEME.text
     UI.runes.Text = tostring(Stats.runes)
 end
 
@@ -2256,6 +2669,11 @@ end)
 task.spawn(function()
     while Gui.Parent do
         updateDisplay()
+        local ok, problem = pcall(Drops.refresh)
+        if not ok and not Drops.warned then
+            Drops.warned = true
+            warn("[PE DROPS] " .. tostring(problem))
+        end
         task.wait(0.2)
     end
 end)
@@ -2294,4 +2712,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V13.3 loaded")
+print("[Pixel Empire] Auto Raid V13.6 loaded")
