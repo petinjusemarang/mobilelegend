@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 2
+-- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 3
 -- Copy of autofarmraid.lua without Discord, plus the Reduce lag button.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
@@ -230,6 +230,7 @@ local CONFIG = {
     BOSS_MATCH_DISTANCE = 9999,
     BOSS_HOLD_DISTANCE = 10,   -- used while no boss is in sight
     BOSS_RANGE = 100,          -- distance kept from a boss (the game cannot aim past 185)
+    BOSS_RANGE_FLOOR2 = 130,   -- same on floor 2: a shorter way out of the Scissor Spin
     BACK_OFF = true,           -- keep BOSS_RANGE when the boss comes closer; false: stand still
     BOSS_RANGE_SLACK = 14,     -- back off once the boss is this much closer (30 FPS walks in bigger steps)
     BOSS_REACQUIRE_DISTANCE = 14,
@@ -1098,6 +1099,17 @@ Dodge.byKey = {
             function(px, py)
                 return math.sqrt((px - e.x)^2 + (py - e.y)^2) - CONFIG.SPIN_DISTANCE
             end, { margin = 0, soft = 0, center = { x = e.x, y = e.y } })
+        -- Where were we when it started to hurt, and did we survive?
+        task.delay(windUp, function()
+            local x, y = getPosition()
+            if not running or not x or not y then return end
+            local distance = math.sqrt((x - e.x)^2 + (y - e.y)^2)
+            Dodge.log(string.format("RESULT: %.0f from the scissors when they hit, %s", distance,
+                Me.dead and "already dead" or (distance > 180 and "safe" or "NOT out yet")))
+            if Me.dead then return end
+            task.wait(2)
+            if Me.dead then Dodge.log("RESULT: died within 2 s") end
+        end)
     end,
     toss = function(e)
         local range, angle = num(e.r, 360), num(e.a, 0)
@@ -1597,6 +1609,12 @@ function Dodge.step(goal, hold)
     end
     local direction = Dodge.directions[bestDirection]
     moveToward(direction[1] * 100, direction[2] * 100)
+    if dash and spinning and Dodge.outward(spinning, px, py, direction) >= 0.9 then
+        -- A dash is not tied to the eight walk directions: go straight out.
+        local dx, dy = px - spinning.center.x, py - spinning.center.y
+        local length = math.max(math.sqrt(dx * dx + dy * dy), 1)
+        direction = { dx / length, dy / length }
+    end
     if dash then Dodge.start(dash, px, py, direction) end
     return true
 end
@@ -2847,7 +2865,7 @@ local function startRoute(startFloor)
             end
             local hold = CONFIG.BOSS_HOLD_DISTANCE
             if bx and by then
-                hold = CONFIG.BOSS_RANGE
+                hold = floor == 2 and CONFIG.BOSS_RANGE_FLOOR2 or CONFIG.BOSS_RANGE
                 target.center = route.boss
                 -- Without target.keep we hold our ground when the boss comes closer.
                 if CONFIG.BACK_OFF and hold > 30 then target.keep = hold - CONFIG.BOSS_RANGE_SLACK end
@@ -3124,7 +3142,7 @@ do
 
     local function refresh()
         local lines = Dodge.lines or {}
-        text.Text = #lines > 0 and table.concat(lines, "\n", math.max(1, #lines - 15))
+        text.Text = #lines > 0 and table.concat(lines, "\n", math.max(1, #lines - 17))
             or "No dash yet. Dashes against the spinning scissors on floor 2 appear here."
     end
     UI.log.MouseButton1Click:Connect(function()
@@ -3196,4 +3214,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.6 black screen test 2 loaded")
+print("[Pixel Empire] Auto Raid V14.6 black screen test 3 loaded")
