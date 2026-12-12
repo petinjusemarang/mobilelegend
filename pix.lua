@@ -1,7 +1,6 @@
-
 --==============================================================--
--- PIXEL EMPIRE | RAID AUTO NAVIGATOR V8 + BOSS SKzILL REPORT
--- Room Boss Scanner (Boss/Mini/Elite) + Target Rotation + Multi-Circle Dodge
+-- PIXEL EMPIRE | AUTO RAID V13.3
+-- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
 
 local Players = game:GetService("Players")
@@ -19,6 +18,192 @@ local Store = require(Client:WaitForChild("Store"))
 local Raid = require(ReplicatedStorage.Shared.Config.Raid)
 local Raid2 = require(ReplicatedStorage.Shared.Config.Raid2)
 local Net = require(ReplicatedStorage.Shared.Net)
+
+--==============================================================--
+-- LOOT DATA
+-- Where the drops are : the game's own LootView table (event mirror as fallback)
+-- Whether any are left: the RaidOwed1 / RaidOwed2 player attributes, which are
+--                       what the game's "Pick up your loot (N)" banner shows
+--==============================================================--
+
+local Loot = {
+    collecting = false,
+    targetId = nil,
+    targetName = nil,
+    targetX = nil,
+    targetY = nil,
+    attempts = {},     -- [id] = times we stood on it and it did not disappear
+    cleared = 0,       -- targets whose ID disappeared
+    seen = 0,          -- every drop the client knows about
+    mine = 0,          -- drops this player may take
+    owedNow = 0,
+    quietSince = nil,
+    searchSince = nil,
+    sweepIndex = 1,
+    sweepAt = 0,
+    bossSpots = {},    -- last known position of each boss-class entity
+    mirror = {},
+    source = "EVENTS",
+    gameTable = nil,
+    dumped = false,
+    connections = {},
+}
+
+-- LootView.clear() closes over exactly one table: the live drop list.
+pcall(function()
+    local LootView = require(Client:WaitForChild("LootView", 5))
+    local readUpvalues = (type(debug) == "table" and debug.getupvalues) or getupvalues
+    if type(readUpvalues) ~= "function" or type(LootView.clear) ~= "function" then return end
+    for _, value in pairs(readUpvalues(LootView.clear)) do
+        if type(value) == "table" and value ~= LootView then
+            Loot.gameTable = value
+            Loot.source = "GAME"
+            break
+        end
+    end
+end)
+
+local function isLootMate(userId)
+    local party = Store.party
+    if not userId or type(party) ~= "table" or type(party.members) ~= "table" then return false end
+    if party.share and party.share.loot == false then return false end
+    for _, member in ipairs(party.members) do
+        if member.userId == userId then return true end
+    end
+    return false
+end
+
+-- Same ownership rules as LootView.make().
+local function isMyLoot(data)
+    if data.toss then
+        return data.toss ~= Player.UserId and not data.hold
+    end
+    return data.own == nil
+        or data.own == Player.UserId
+        or (data.pm == true and isLootMate(data.own))
+end
+
+local function mirrorAdd(data)
+    if type(data) == "table" and data.id ~= nil then
+        Loot.mirror[data.id] = { d = data, mine = isMyLoot(data) }
+    end
+end
+
+-- Payload shapes are taken from LootView.init():
+-- add {d}, take/expire/gone {ids}, sync {list} (adds/updates, not a full snapshot), clear
+pcall(function()
+    table.insert(Loot.connections, Net.event("Loot").OnClientEvent:Connect(function(payload)
+        if type(payload) ~= "table" then return end
+        if payload.t == "add" then
+            mirrorAdd(payload.d)
+        elseif payload.t == "sync" then
+            for _, data in ipairs(payload.list or {}) do mirrorAdd(data) end
+        elseif payload.t == "take" or payload.t == "expire" or payload.t == "gone" then
+            for _, id in ipairs(payload.ids or {}) do Loot.mirror[id] = nil end
+        elseif payload.t == "clear" then
+            table.clear(Loot.mirror)
+        end
+    end))
+    -- The game empties its list on a real zone change, so the mirror does too.
+    table.insert(Loot.connections, Net.event("ZoneChanged").OnClientEvent:Connect(function(data)
+        if type(data) == "table" and not data.update and not data.correct then
+            table.clear(Loot.mirror)
+        end
+    end))
+end)
+
+-- Number of raid items the server still holds for this player on a floor.
+function Loot.owed(floor)
+    local value = Player:GetAttribute(floor == 1 and Raid.ATTR_OWED1 or Raid.ATTR_OWED2)
+    if type(value) ~= "number" then
+        return 0, false
+    end
+    return value, true
+end
+
+function Loot.scan()
+    local list = {}
+    local seen = 0
+    for id, entry in pairs(Loot.gameTable or Loot.mirror) do
+        local data = type(entry) == "table" and entry.d
+        if type(data) == "table" then
+            seen = seen + 1
+            local x, y = tonumber(data.x), tonumber(data.y)
+            if entry.mine and x and y then
+                local raidItem = data.own == Player.UserId and (data.kind == "item"
+                    or (data.kind == "stack" and string.sub(tostring(data.s), 1, 5) == "Rune_"))
+                local item = data.item
+                if type(item) == "table" then item = item.id or item.k or item.name end
+                table.insert(list, {
+                    id = id,
+                    name = tostring(item or data.s or data.kind or "LOOT"),
+                    x = x,
+                    y = y,
+                    raidItem = raidItem,
+                })
+            end
+        end
+    end
+    Loot.seen, Loot.mine = seen, #list
+    return list
+end
+
+-- Raid items first, then drops not yet tried, then the nearest.
+function Loot.pick(list, owed, px, py)
+    local best, bestRank, bestTries, bestDistance
+    for _, drop in ipairs(list) do
+        local tries = Loot.attempts[drop.id] or 0
+        -- Ordinary drops are skipped after one failed try (e.g. unticked rarity).
+        -- Our raid items are retried for as long as the server still owes us loot.
+        if tries < 1 or (owed > 0 and drop.raidItem) then
+            local rank = drop.raidItem and 0 or 1
+            local distance = (drop.x - px)^2 + (drop.y - py)^2
+            local better = best == nil
+            if not better then
+                if tries ~= bestTries then
+                    better = tries < bestTries
+                elseif rank ~= bestRank then
+                    better = rank < bestRank
+                else
+                    better = distance < bestDistance
+                end
+            end
+            if better then
+                best, bestRank, bestTries, bestDistance = drop, rank, tries, distance
+            end
+        end
+    end
+    return best
+end
+
+function Loot.setTarget(drop)
+    local now = os.clock()
+    Loot.targetId = drop and drop.id or nil
+    Loot.targetName = drop and drop.name or nil
+    Loot.targetX = drop and drop.x or nil
+    Loot.targetY = drop and drop.y or nil
+    Loot.arrivedAt = nil
+    Loot.progressX, Loot.progressY, Loot.progressAt = nil, nil, now
+    Loot.sideSteps, Loot.sideUntil = 0, 0
+end
+
+function Loot.stop()
+    Loot.collecting = false
+    Loot.quietSince, Loot.searchSince = nil, nil
+    Loot.setTarget(nil)
+end
+
+-- Called when the floor changes. Never wipes the drop list itself.
+function Loot.resetFloor()
+    Loot.stop()
+    Loot.attempts = {}
+    Loot.bossSpots = {}
+    Loot.cleared = 0
+    Loot.dumped = false
+    Loot.gaveUp = false
+    Loot.raidCounted = false
+end
+
 local Entities = require(Client:WaitForChild("Entities"))
 
 --==============================================================--
@@ -28,16 +213,36 @@ local Entities = require(Client:WaitForChild("Entities"))
 local CONFIG = {
     ARRIVAL_DISTANCE = 9,
     MOVE_INTERVAL = 0.05,
+    LOOP_TIMEOUT = 6,          -- raid loop silent for this long: restart it
     ENTER_RETRY = 2,
     AXIS_DEADZONE = 2.5,
-    STUCK_TIMEOUT = 12,
+    STUCK_TIMEOUT = 1.5,       -- no movement for this long: step sideways
     STUCK_DISTANCE = 2,
-    BOSS_SAFE_MARGIN = 18,
+    DODGE_MARGIN = 10,         -- distance kept from the edge of an attack
+    SPIN_DISTANCE = 195,       -- distance from the Scissor Spin (tuned in game; it reaches 180)
+    SPIN_TIME = 3,             -- stay away this many seconds after the boss starts it
+    FLOOR2_DODGE_ONLY = { spin = true }, -- floor 2 attacks worth dodging; nil = dodge all
+    DODGE_LEAD = 0.25,         -- be out this many seconds before the hit (lag)
+    DODGE_HORIZON = 3.2,       -- plan this many seconds ahead
     BOSS_RETURN_DISTANCE = 12,
     BOSS_DEATH_CONFIRM = 8, -- wait for the next room target to spawn/replicate
     BOSS_MATCH_DISTANCE = 9999,
-    BOSS_HOLD_DISTANCE = 10,
+    BOSS_HOLD_DISTANCE = 10,   -- used while no boss is in sight
+    BOSS_RANGE = 100,          -- distance kept from a boss (the game cannot aim past 185)
+    BACK_OFF = false,          -- true: walk away when the boss comes too close
+    BOSS_RANGE_SLACK = 20,     -- back off once the boss is this much closer
     BOSS_REACQUIRE_DISTANCE = 14,
+    ARENA_RADIUS = 220,        -- stay this close to the middle of the boss room
+    RUN_FROM_TETHER = false,   -- true: run from the Seamstress's thread to snap it
+    LOOT_ARRIVAL = 9,          -- item pickup radius in the game is 14
+    LOOT_CREEP_AFTER = 1.5,    -- still there after this long: step closer
+    LOOT_RETRY_AFTER = 6,      -- still there after this long: try another drop, then come back
+    LOOT_RETRY_ORDINARY = 3,   -- same for ordinary drops, which are then skipped
+    LOOT_GIVE_UP = 15,         -- floor 1: nothing picked up for this long: go to gate 2
+    LOOT_SETTLE = 4,           -- nothing owed and nothing visible for this long = cleared
+    LOOT_SETTLE_UNKNOWN = 6,   -- same, when the owed attribute is not set
+    LOOT_SEARCH_DELAY = 2,     -- loot owed but not visible: wait, then walk the boss spots
+    LOOT_STUCK_TIME = 1.5,
 }
 
 local ROUTES = {
@@ -80,7 +285,7 @@ local ROUTES = {
 
 local running = false
 local selectedRoute = nil
-local stage = "IDLE"
+local stage = "Idle"
 local heldKeys = {}
 local session = 0
 local lastRequest = 0
@@ -92,16 +297,8 @@ local deadBossIds = {}
 local bossTargetsSeen = 0
 local noBossSince = nil
 local bossCandidateCount = 0
-local activeBombs = {}
-local lastBombSummary = "NONE"
+local finalBossSeen = false
 local targetBossName = nil
-local dodgeState = "IDLE"
-local lastBombAt = 0
-local bossBombConnected = false
-local bossBombEvents = 0
-local bossBombLastError = "NONE"
-local bossScanCount = 0
-local bossCandidatesText = "--"
 local moveToward, releaseKeys
 
 local keyCodes = {
@@ -126,250 +323,253 @@ end)
 -- GUI
 --==============================================================--
 
-local Gui = Instance.new("ScreenGui")
-Gui.Name = "PE_RaidNavigator"
-Gui.ResetOnSpawn = false
-Gui.DisplayOrder = 999
-Gui.Parent = CoreGui
+local THEME = {
+    window = Color3.fromRGB(20, 17, 26),
+    card = Color3.fromRGB(31, 27, 40),
+    line = Color3.fromRGB(62, 53, 78),
+    text = Color3.fromRGB(238, 233, 244),
+    muted = Color3.fromRGB(160, 151, 175),
+    gold = Color3.fromRGB(232, 184, 92),
+    goldText = Color3.fromRGB(34, 25, 10),
+    green = Color3.fromRGB(118, 204, 152),
+    red = Color3.fromRGB(222, 84, 88),
+}
 
-local Main = Instance.new("Frame")
-Main.Size = UDim2.fromOffset(370, 750)
-Main.Position = UDim2.new(0.5, -185, 0.5, -375)
-Main.BackgroundColor3 = Color3.fromRGB(18, 21, 29)
-Main.BorderSizePixel = 0
-Main.Parent = Gui
+local WINDOW_WIDTH = 300
+local HEADER_HEIGHT = 40
+local WINDOW_HEIGHT = 418
 
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+local UI = { connections = {}, minimized = false }
 
-local Border = Instance.new("UIStroke")
-Border.Color = Color3.fromRGB(65, 85, 120)
-Border.Thickness = 1
-Border.Parent = Main
-
-local function label(text, pos, size, color, fontSize, bold)
-    local obj = Instance.new("TextLabel")
-    obj.BackgroundTransparency = 1
-    obj.Position = pos
-    obj.Size = size
-    obj.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
-    obj.Text = text
-    obj.TextColor3 = color or Color3.new(1, 1, 1)
-    obj.TextSize = fontSize or 12
-    obj.TextXAlignment = Enum.TextXAlignment.Left
-    obj.TextYAlignment = Enum.TextYAlignment.Center
-    obj.TextWrapped = true
-    obj.Parent = Main
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do obj[key] = value end
+    obj.Parent = parent
     return obj
 end
 
-local function button(text, y, color)
-    local obj = Instance.new("TextButton")
-    obj.Size = UDim2.new(1, -30, 0, 38)
-    obj.Position = UDim2.fromOffset(15, y)
-    obj.BackgroundColor3 = color
-    obj.BorderSizePixel = 0
-    obj.Font = Enum.Font.GothamBold
-    obj.Text = text
-    obj.TextSize = 12
-    obj.TextColor3 = Color3.new(1, 1, 1)
-    obj.Parent = Main
+local function round(obj, radius)
+    make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
+end
 
-    Instance.new("UICorner", obj).CornerRadius = UDim.new(0, 7)
+local function makeText(parent, text, x, y, width, height, size, color, bold)
+    return make("TextLabel", parent, {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+        Text = text,
+        TextSize = size,
+        TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+
+local function makeCard(parent, x, y, width, height)
+    local card = make("Frame", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = THEME.card,
+        BorderSizePixel = 0,
+    })
+    round(card, 8)
+    return card
+end
+
+local function makeButton(parent, text, x, y, width, height, background, textColor)
+    local obj = make("TextButton", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = background,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        Text = text,
+        TextSize = 13,
+        TextColor3 = textColor,
+    })
+    round(obj, 8)
     return obj
 end
 
-label(
-    "PIXEL EMPIRE",
-    UDim2.fromOffset(15, 9),
-    UDim2.new(1, -30, 0, 24),
-    Color3.fromRGB(120, 180, 255),
-    17,
-    true
-)
+local Gui = make("ScreenGui", CoreGui, {
+    Name = "PE_RaidNavigator",
+    ResetOnSpawn = false,
+    DisplayOrder = 999,
+})
 
-label(
-    "AUTO RAID LOOP + LIVE BOSS TRACKING V9",
-    UDim2.fromOffset(15, 32),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(135, 145, 165),
-    10
-)
+local Main = make("Frame", Gui, {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 16, 0.5, 0),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT),
+    BackgroundColor3 = THEME.window,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true, -- clicks on the window do not reach the game
+})
+round(Main, 12)
+make("UIStroke", Main, { Color = THEME.line, Thickness = 1 })
 
-local divider = Instance.new("Frame")
-divider.Position = UDim2.fromOffset(15, 57)
-divider.Size = UDim2.new(1, -30, 0, 1)
-divider.BackgroundColor3 = Color3.fromRGB(55, 65, 80)
-divider.BorderSizePixel = 0
-divider.Parent = Main
+-- Shrinks the window on small screens so it always fits.
+do
+    local camera = workspace.CurrentCamera
+    local height = camera and camera.ViewportSize.Y or 0
+    if height > 0 then
+        make("UIScale", Main, { Scale = math.clamp((height - 32) / WINDOW_HEIGHT, 0.6, 1) })
+    end
+end
 
--- PLAYER STATUS
+-- Header: drag handle, running light, minimize and close.
 
-label("PLAYER STATUS", UDim2.fromOffset(15, 65),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(120, 180, 255), 11, true)
+local Header = make("Frame", Main, {
+    Size = UDim2.fromOffset(WINDOW_WIDTH, HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+    Active = true,
+})
 
-local zoneLabel = label("ZONE: --", UDim2.fromOffset(15, 87),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(100, 220, 165), 11, true)
+UI.light = make("Frame", Header, {
+    Position = UDim2.fromOffset(14, 16),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = THEME.muted,
+    BorderSizePixel = 0,
+})
+round(UI.light, 4)
 
-local positionLabel = label("POSITION: --", UDim2.fromOffset(15, 107),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(195, 200, 215), 10)
+makeText(Header, "Auto Raid", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 
-local routeLabel = label("ROUTE: NONE", UDim2.fromOffset(15, 127),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(195, 200, 215), 10)
+UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
+UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
 
-local stageLabel = label("STAGE: IDLE", UDim2.fromOffset(15, 147),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(255, 205, 110), 10, true)
+local Body = make("Frame", Main, {
+    Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT - HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+})
 
-local distanceLabel = label("DISTANCE: --", UDim2.fromOffset(15, 167),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(110, 190, 255), 10)
+-- What the script is doing right now.
 
-local statusLabel = label("READY", UDim2.fromOffset(15, 187),
-    UDim2.new(1, -30, 0, 28),
-    Color3.fromRGB(180, 190, 210), 10)
+do
+    local card = makeCard(Body, 10, 0, 280, 66)
+    UI.stage = makeText(card, "Idle", 12, 8, 256, 18, 14, THEME.gold, true)
+    UI.status = makeText(card, "Press Start in Town or on floor 1.", 12, 27, 256, 32, 12, THEME.text)
+    UI.status.TextWrapped = true
+    UI.status.TextYAlignment = Enum.TextYAlignment.Top
+end
 
--- RAID STATUS PANEL
+-- Location, raid progress and timer.
 
-local raidDivider = Instance.new("Frame")
-raidDivider.Position = UDim2.fromOffset(15, 220)
-raidDivider.Size = UDim2.new(1, -30, 0, 1)
-raidDivider.BackgroundColor3 = Color3.fromRGB(55, 65, 80)
-raidDivider.BorderSizePixel = 0
-raidDivider.Parent = Main
+do
+    local function tile(name, x, width)
+        local card = makeCard(Body, x, 74, width, 46)
+        makeText(card, name, 10, 6, width - 14, 14, 11, THEME.muted)
+        return makeText(card, "--", 10, 21, width - 14, 18, 13, THEME.text, true)
+    end
+    UI.location = tile("Location", 10, 86)
+    UI.progress = tile("Progress", 102, 112)
+    UI.timer = tile("Time left", 220, 70)
+end
 
-label("LIVE RAID STATUS", UDim2.fromOffset(15, 228),
-    UDim2.new(1, -30, 0, 20),
-    Color3.fromRGB(255, 205, 110), 12, true)
+-- Current target: the boss while fighting, the drop while looting.
 
-local raidZoneLabel = label("RAID ZONE: NOT IN RAID",
-    UDim2.fromOffset(15, 252),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(190, 195, 210), 10, true)
+do
+    local card = makeCard(Body, 10, 128, 280, 76)
+    UI.targetKind = makeText(card, "Target", 12, 8, 170, 14, 11, THEME.muted)
+    UI.targetValue = makeText(card, "", 184, 8, 84, 14, 12, THEME.text, true)
+    UI.targetValue.TextXAlignment = Enum.TextXAlignment.Right
+    UI.targetName = makeText(card, "None", 12, 23, 256, 18, 13, THEME.text, true)
+    local track = make("Frame", card, {
+        Position = UDim2.fromOffset(12, 45),
+        Size = UDim2.fromOffset(256, 5),
+        BackgroundColor3 = THEME.line,
+        BorderSizePixel = 0,
+    })
+    round(track, 3)
+    UI.bar = make("Frame", track, {
+        Size = UDim2.fromScale(0, 1),
+        BackgroundColor3 = THEME.red,
+        BorderSizePixel = 0,
+    })
+    round(UI.bar, 3)
+    UI.targetInfo = makeText(card, "", 12, 55, 256, 14, 11, THEME.muted)
+end
 
-local raidPhaseLabel = label("PHASE: --",
-    UDim2.fromOffset(15, 274),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(100, 220, 165), 11, true)
+-- Bag space and the results since Start.
 
-local raidWaveLabel = label("WAVE: --",
-    UDim2.fromOffset(15, 296),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(120, 180, 255), 11, true)
+do
+    local function tile(name, x, y, width)
+        local card = makeCard(Body, x, y, width, 46)
+        makeText(card, name, 10, 6, width - 14, 14, 11, THEME.muted)
+        return makeText(card, "--", 10, 21, width - 14, 18, 13, THEME.text, true)
+    end
+    UI.bag = tile("Bag", 10, 212, 88)
+    UI.raids = tile("Raids done", 106, 212, 88)
+    UI.runtime = tile("Running for", 202, 212, 88)
+    UI.gear = tile("Equipment found", 10, 266, 136)
+    UI.runes = tile("Runes found", 154, 266, 136)
+end
 
-local raidFightLabel = label("FIGHT: --",
-    UDim2.fromOffset(15, 318),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(195, 200, 215), 10)
+-- Start buttons while stopped, one Stop button while running.
 
-local raidTimerLabel = label("COUNTDOWN: --",
-    UDim2.fromOffset(15, 340),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(255, 205, 110), 10)
+local gate1Button = makeButton(Body, "Start", 10, 320, 136, 46, THEME.gold, THEME.goldText)
+local gate2Button = makeButton(Body, "Start from floor 2", 154, 320, 136, 46, THEME.card, THEME.text)
+local stopButton = makeButton(Body, "Stop", 10, 320, 280, 46, THEME.red, THEME.text)
+gate2Button.TextSize = 12
+stopButton.Visible = false
 
-local raidExtraLabel = label("EXTRA: --",
-    UDim2.fromOffset(15, 362),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(195, 200, 215), 10)
+UI.minimize.MouseButton1Click:Connect(function()
+    UI.minimized = not UI.minimized
+    -- Keep the header in place: the window is anchored at its vertical middle.
+    local scale = Main:FindFirstChildOfClass("UIScale")
+    local shift = (WINDOW_HEIGHT - HEADER_HEIGHT) / 2 * (scale and scale.Scale or 1)
+    if UI.minimized then shift = -shift end
+    local position = Main.Position
+    Body.Visible = not UI.minimized
+    Main.Size = UDim2.fromOffset(WINDOW_WIDTH, UI.minimized and HEADER_HEIGHT or WINDOW_HEIGHT)
+    Main.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + shift)
+    UI.minimize.Text = UI.minimized and "+" or "-"
+end)
 
-local raidStatusLabel = label("MONITOR: ACTIVE",
-    UDim2.fromOffset(15, 384),
-    UDim2.new(1, -30, 0, 18),
-    Color3.fromRGB(100, 220, 165), 10, true)
-
--- BOSS STATUS PANEL
-
-local bossDivider = Instance.new("Frame")
-bossDivider.Position = UDim2.fromOffset(15, 410)
-bossDivider.Size = UDim2.new(1, -30, 0, 1)
-bossDivider.BackgroundColor3 = Color3.fromRGB(55, 65, 80)
-bossDivider.BorderSizePixel = 0
-bossDivider.Parent = Main
-
-label("BOSS STATUS", UDim2.fromOffset(15, 418),
-    UDim2.new(1, -30, 0, 20), Color3.fromRGB(255, 145, 125), 12, true)
-
-local bossNameLabel = label("BOSS: WAITING", UDim2.fromOffset(15, 442),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(230, 230, 240), 11, true)
-local bossHpLabel = label("HP: --", UDim2.fromOffset(15, 462),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(255, 130, 130), 10, true)
-local bossPositionLabel = label("POSITION: -- | DISTANCE: --", UDim2.fromOffset(15, 482),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(190, 200, 215), 10)
-local bossStateLabel = label("STATE: NOT DETECTED", UDim2.fromOffset(15, 502),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(255, 205, 110), 10, true)
-local scanListLabel = label("ROOM SCAN: --", UDim2.fromOffset(15, 522),
-    UDim2.new(1, -30, 0, 28), Color3.fromRGB(150, 205, 255), 9)
-scanListLabel.TextWrapped = true
-local bombLabel = label("AOE: NO CIRCLE WARNING", UDim2.fromOffset(15, 552),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(100, 220, 165), 10)
-local bombDebugLabel = label("BOSSBOMB: CONNECTING | EVENTS: 0", UDim2.fromOffset(15, 572),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(190, 200, 215), 9)
-local dodgeLabel = label("DODGE: IDLE", UDim2.fromOffset(15, 592),
-    UDim2.new(1, -30, 0, 18), Color3.fromRGB(120, 180, 255), 10, true)
-
--- BUTTONS
-
-local gate1Button = button(
-    "START AUTO RAID LOOP",
-    615,
-    Color3.fromRGB(48, 105, 175)
-)
-
-local gate2Button = button(
-    "START FROM FLOOR 2",
-    660,
-    Color3.fromRGB(105, 75, 165)
-)
-
-local stopButton = button(
-    "STOP NAVIGATION",
-    705,
-    Color3.fromRGB(175, 55, 65)
-)
+UI.close.MouseButton1Click:Connect(function()
+    Gui:Destroy() -- the cleanup handler below stops the raid loop
+end)
 
 --==============================================================--
 -- DRAG SUPPORT
 --==============================================================--
 
-local dragging = false
-local dragStart
-local startPosition
+do
+    local dragInput, dragStart, startPosition
 
-Main.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
+    Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragStart = input.Position
+            startPosition = Main.Position
+        end
+    end)
 
-        dragging = true
-        dragStart = input.Position
-        startPosition = Main.Position
-    end
-end)
-
-UIS.InputChanged:Connect(function(input)
-    if dragging and (
-        input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch
-    ) then
+    table.insert(UI.connections, UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        -- A touch drag only follows the finger that started it.
+        if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
+            and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+            return
+        end
         local delta = input.Position - dragStart
-
         Main.Position = UDim2.new(
-            startPosition.X.Scale,
-            startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale,
-            startPosition.Y.Offset + delta.Y
+            startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
         )
-    end
-end)
+    end))
 
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = false
-    end
-end)
+    table.insert(UI.connections, UIS.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragInput = nil
+        end
+    end))
+end
 
 --==============================================================--
 -- PLAYER DATA
@@ -412,85 +612,74 @@ local function getRemaining(attribute)
 end
 
 --==============================================================--
--- RAID STATUS MONITOR
+-- RAID STATUS
 --==============================================================--
+
+-- "HollowchainPrince" / "RS_R01_Weapon" -> readable text
+local function readable(value)
+    if type(value) == "table" then value = value.en end
+    local text = tostring(value or "")
+    text = text:gsub("^B21", ""):gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
+    return (text:gsub("^%l", string.upper))
+end
+
+local PHASE_NAMES = {
+    wait = "Waiting",
+    count = "Starting",
+    minis = "Mini-bosses",
+    rise = "Boss rising",
+    offer = "Gate offer",
+    done = "Cleared",
+}
 
 local function updateRaidStatus()
     local zone = getZone()
+    local location, progress, remaining = readable(zone), "--", nil
 
     if zone == Raid.ZONE then
-        -- FLOOR 1 / O5
-
         local phase = workspace:GetAttribute(Raid.ATTR_PHASE)
-        local wave = workspace:GetAttribute(Raid.ATTR_WAVE)
-        local remaining = getRemaining(Raid.ATTR_PHASE_END)
-
-        raidZoneLabel.Text = "RAID ZONE: FLOOR 1 / O5"
-        raidPhaseLabel.Text = "PHASE: " .. tostring(phase or "UNKNOWN")
-
-        raidWaveLabel.Text = string.format(
-            "WAVE: %s / %s",
-            tostring(wave or "--"),
-            tostring(Raid.WAVES)
-        )
-
-        raidFightLabel.Text = "BOSS: HOLLOWCHAIN PRINCE"
-
-        raidTimerLabel.Text = "PHASE TIMER: " ..
-            (remaining and formatTime(remaining) or "--")
-
-        raidExtraLabel.Text = "MINI-BOSS PHASE: " ..
-            (phase == "minis" and "ACTIVE" or "INACTIVE")
-
-        raidStatusLabel.Text = "MONITOR: FLOOR 1 ACTIVE"
-
+        location = "Floor 1"
+        remaining = getRemaining(Raid.ATTR_PHASE_END)
+        if phase == "wave" then
+            progress = string.format("Wave %s/%s",
+                tostring(workspace:GetAttribute(Raid.ATTR_WAVE) or "?"), tostring(Raid.WAVES))
+        elseif phase then
+            progress = PHASE_NAMES[phase] or readable(phase)
+        end
     elseif zone == Raid2.ZONE then
-        -- FLOOR 2 / RD2
-
         local phase = workspace:GetAttribute(Raid2.ATTR_PHASE)
         local fight = workspace:GetAttribute(Raid2.ATTR_FIGHT)
-        local minis = workspace:GetAttribute(Raid2.ATTR_MINIS)
-
-        local timerAttribute
-
+        location = "Floor 2"
         if fight == "count" or fight == "done" then
-            timerAttribute = Raid2.ATTR_FIGHT_END
+            remaining = getRemaining(Raid2.ATTR_FIGHT_END)
         elseif phase == "offer" then
-            timerAttribute = Raid2.ATTR_OFFER
+            remaining = getRemaining(Raid2.ATTR_OFFER)
         elseif phase == "live" then
-            timerAttribute = Raid2.ATTR_CLOSE
+            remaining = getRemaining(Raid2.ATTR_CLOSE)
         end
-
-        local remaining = timerAttribute
-            and getRemaining(timerAttribute)
-            or nil
-
-        raidZoneLabel.Text = "RAID ZONE: FLOOR 2 / RD2"
-        raidPhaseLabel.Text = "PHASE: " .. tostring(phase or "UNKNOWN")
-        raidWaveLabel.Text = "WAVE: NOT USED ON FLOOR 2"
-        raidFightLabel.Text = "FIGHT: " .. tostring(fight or "UNKNOWN")
-
-        raidTimerLabel.Text = "PHASE TIMER: " ..
-            (remaining and formatTime(remaining) or "--")
-
-        raidExtraLabel.Text = "MINI-BOSS: " ..
-            (minis == true and "ACTIVE" or "INACTIVE")
-
-        raidStatusLabel.Text = "MONITOR: FLOOR 2 ACTIVE"
-
-    else
-        raidZoneLabel.Text = "RAID ZONE: NOT IN RAID"
-        raidPhaseLabel.Text = "PHASE: --"
-        raidWaveLabel.Text = "WAVE: --"
-        raidFightLabel.Text = "FIGHT: --"
-        raidTimerLabel.Text = "COUNTDOWN: --"
-        raidExtraLabel.Text = "EXTRA: --"
-        raidStatusLabel.Text = "MONITOR: WAITING FOR RAID"
+        if fight then
+            progress = PHASE_NAMES[fight] or readable(fight)
+        end
     end
+
+    UI.location.Text = location
+    UI.progress.Text = progress
+    UI.timer.Text = remaining and remaining > 0 and formatTime(remaining) or "--"
+end
+
+-- fraction: 0..1 fills the bar
+local function showTarget(kind, name, value, fraction, info, barColor)
+    UI.targetKind.Text = kind
+    UI.targetName.Text = name
+    UI.targetValue.Text = value or ""
+    UI.bar.Size = UDim2.fromScale(math.clamp(fraction or 0, 0, 1), 1)
+    UI.bar.BackgroundColor3 = barColor or THEME.red
+    UI.targetInfo.Text = info or ""
+    UI.targetInfo.TextColor3 = THEME.muted
 end
 
 --==============================================================--
--- BOSS ENTITY + BOSSBOMB CIRCLE TRACKING
+-- BOSS ENTITY TRACKING
 --==============================================================--
 
 local function entityPosition(entity)
@@ -520,13 +709,10 @@ end
 local function findBossEntity(route)
     local views = Entities and Entities.views
     if type(views) ~= "table" then
-        bossCandidatesText = "ENTITIES.VIEWS UNAVAILABLE"
         bossCandidateCount = 0
         return nil
     end
 
-    bossScanCount = bossScanCount + 1
-    local candidates = {}
     local ranked = {}
     local px, py = getPosition()
 
@@ -536,7 +722,10 @@ local function findBossEntity(route)
             local labelName = tostring(entity.name or entity.def or "UNKNOWN")
             local class = truthyFlag(entity.boss) and "BOSS"
                 or (truthyFlag(entity.mini) and "MINI" or "ELITE")
-            table.insert(candidates, class .. ":" .. labelName)
+
+            if ex and ey then
+                Loot.bossSpots[tostring(id)] = { x = ex, y = ey, at = os.clock() }
+            end
 
             local d = math.huge
             if ex and ey and px and py then
@@ -553,11 +742,6 @@ local function findBossEntity(route)
     end
 
     bossCandidateCount = #ranked
-    table.sort(candidates)
-    bossCandidatesText = #candidates > 0
-        and table.concat(candidates, ", "):sub(1, 140)
-        or "NO BOSS / MINI / ELITE IN ROOM"
-
     table.sort(ranked, function(a, b)
         return a.distance < b.distance
     end)
@@ -579,11 +763,23 @@ end
 
 local function updateBossPanel(route)
     if not route or getZone() ~= route.boss.zone then
-        bossNameLabel.Text = "BOSS SCANNER: WAITING FOR ROOM"
-        bossHpLabel.Text = "TARGETS: --"
-        bossPositionLabel.Text = "POSITION: -- | DISTANCE: --"
-        bossStateLabel.Text = "SCAN: --"
-        scanListLabel.Text = "ROOM SCAN: --"
+        showTarget("Target", "None")
+        return nil
+    end
+
+    if Loot.collecting then
+        local total = Loot.cleared + Loot.mine
+        local info
+        if Loot.targetX then
+            info = string.format("%.0f away, ", (distanceTo({ x = Loot.targetX, y = Loot.targetY })))
+        else
+            info = ""
+        end
+        showTarget("Loot", Loot.targetName and readable(Loot.targetName) or "No drop in sight",
+            string.format("%d left", math.max(Loot.mine, Loot.owedNow)),
+            total > 0 and Loot.cleared / total or 0,
+            info .. string.format("server holds %d (source: %s)", Loot.owedNow, Loot.source:lower()),
+            THEME.gold)
         return nil
     end
 
@@ -591,52 +787,40 @@ local function updateBossPanel(route)
     if entity then
         bossSeen = true
         bossMissingSince = nil
-        local ex, ey = entityPosition(entity)
-        local px, py = getPosition()
-        local dist = (ex and ey and px and py)
-            and math.sqrt((ex - px)^2 + (ey - py)^2) or nil
-        local hpFrac = tonumber(entity.hpFrac)
-        if hpFrac then hpFrac = math.clamp(hpFrac, 0, 1) end
-        local hp = tonumber(entity.hp)
-        local maxHp = tonumber(entity.maxHp)
-        if hpFrac and maxHp and maxHp > 0 then hp = maxHp * hpFrac end
-
-        local class = truthyFlag(entity.boss) and "BOSS"
-            or (truthyFlag(entity.mini) and "MINI-BOSS" or "ELITE")
-        bossNameLabel.Text = string.format("TARGET: %s | %s", class,
-            tostring(entity.name or entity.def or "UNKNOWN"))
-        if hpFrac then
-            bossHpLabel.Text = string.format("HP: %.1f%% | ROOM TARGETS: %d", hpFrac * 100, bossCandidateCount)
-        elseif hp and maxHp and maxHp > 0 then
-            bossHpLabel.Text = string.format("HP: %.0f / %.0f | TARGETS: %d", hp, maxHp, bossCandidateCount)
-        else
-            bossHpLabel.Text = string.format("HP: DATA UNAVAILABLE | TARGETS: %d", bossCandidateCount)
+        local entityName = normalizedName(entity.name or entity.def)
+        local finalName = normalizedName(route.boss.name)
+        if finalName ~= "" and string.find(entityName, finalName, 1, true) then
+            finalBossSeen = true
         end
-        bossPositionLabel.Text = string.format("POSITION: %s | DISTANCE: %s",
-            ex and ey and string.format("%.1f / %.1f", ex, ey) or "--",
-            dist and string.format("%.1f", dist) or "--")
-        bossStateLabel.Text = "SCAN: LIVE | NEAREST TARGET LOCKED"
-        scanListLabel.Text = "ROOM SCAN (" .. tostring(bossCandidateCount) .. "): " .. bossCandidatesText
+
+        local ex, ey = entityPosition(entity)
+        local hpFrac = tonumber(entity.hpFrac)
+        if not hpFrac then
+            local hp, maxHp = tonumber(entity.hp), tonumber(entity.maxHp)
+            if hp and maxHp and maxHp > 0 then hpFrac = hp / maxHp end
+        end
+
+        local class = truthyFlag(entity.boss) and "Boss"
+            or (truthyFlag(entity.mini) and "Mini-boss" or "Elite")
+        local info = ex and ey and string.format("%.0f away", (distanceTo({ x = ex, y = ey }))) or ""
+        if bossCandidateCount > 1 then
+            info = info .. string.format(", %d more in the room", bossCandidateCount - 1)
+        end
+        showTarget(class, readable(entity.name or entity.def or "Unknown"),
+            hpFrac and string.format("%.1f%%", math.clamp(hpFrac, 0, 1) * 100) or "",
+            hpFrac or 0, info)
         return entity
     end
 
     if bossTargetsSeen > 0 then
         noBossSince = noBossSince or os.clock()
-        local remaining = math.max(0, CONFIG.BOSS_DEATH_CONFIRM - (os.clock() - noBossSince))
-        bossNameLabel.Text = "TARGET: SEARCHING NEXT SPAWN"
-        bossHpLabel.Text = string.format("TARGETS: 0 | WAIT: %.1fs", remaining)
-        bossPositionLabel.Text = "POSITION: -- | DISTANCE: --"
-        bossStateLabel.Text = "SCAN: ROOM CLEAR CHECK"
-        scanListLabel.Text = "ROOM SCAN: NO LIVE BOSS-CLASS TARGETS"
-        if remaining <= 0 then
-            return false -- no boss/mini/elite candidates remain after grace period
+        showTarget("Target", "Waiting for the next one")
+        -- Fallback only: the raid state normally decides when the floor is finished.
+        if finalBossSeen and os.clock() - noBossSince >= CONFIG.BOSS_DEATH_CONFIRM then
+            return false
         end
     else
-        bossNameLabel.Text = "TARGET: SCANNING ROOM"
-        bossHpLabel.Text = string.format("TARGETS: %d FOUND", bossCandidateCount)
-        bossPositionLabel.Text = "POSITION: -- | DISTANCE: --"
-        bossStateLabel.Text = "SCAN: LOOKING FOR BOSS / MINI / ELITE"
-        scanListLabel.Text = "ROOM SCAN: " .. bossCandidatesText
+        showTarget("Target", "Looking for a boss")
     end
     return nil
 end
@@ -656,175 +840,769 @@ pcall(function()
     end)
 end)
 
-local function onBossBomb(data)
-    if type(data) ~= "table" then return end
-    local x, y = tonumber(data.x), tonumber(data.y)
-    if not x or not y then return end
-    local radius = tonumber(data.r) or 150
-    local duration = tonumber(data.d) or 1.5
-    if radius <= 0 or duration <= 0 then return end
+--==============================================================--
+-- DODGE
+-- Raid attacks arrive on the "Combat" remote as a list of events:
+--   t = "tele"                      red warning (circle, cone, line, ring)
+--   t = "wave", "rring", "storm"... moving attacks
+--   k = "spin", "toss", "fan"...    floor 2 bosses
+-- Every attack becomes a hazard: a shape and the time span in which it hurts.
+-- The planner then picks the walk that stays out of all of them and ends
+-- closest to the boss.
+--==============================================================--
 
-    table.insert(activeBombs, {
-        x = x, y = y, r = radius,
-        expires = os.clock() + duration,
-        def = data.def,
-        id = data.id,
-    })
-    lastBombAt = os.clock()
-    lastBombSummary = string.format("%s r%.0f/%.1fs", tostring(data.def or "circle"), radius, duration)
+local Dodge = {
+    hazards = {},
+    known = {},        -- event kinds already printed
+    freeCache = {},
+    active = false,
+    lastDirection = 0,
+}
+
+-- The eight directions WASD can produce.
+Dodge.directions = {}
+for step = 0, 7 do
+    local angle = step * math.pi / 4
+    Dodge.directions[step + 1] = { math.cos(angle), math.sin(angle) }
 end
 
-do
-    local ok, result = pcall(function()
-        return Net.event("BossBomb").OnClientEvent:Connect(function(data)
-            bossBombEvents = bossBombEvents + 1
-            local good, err = pcall(onBossBomb, data)
-            if not good then bossBombLastError = tostring(err) end
-        end)
-    end)
-    bossBombConnected = ok and result ~= nil
-    if not ok then bossBombLastError = tostring(result) end
+Dodge.walkTimes = { 0.15, 0.35, 0.6, 0.95, 1.4, 2, 3 }
+
+function Dodge.clear()
+    Dodge.hazards = {}
+    Dodge.active = false
 end
 
-local function pruneBombs()
+-- from / to: seconds from now. distance(x, y, clock): how far outside the shape
+-- a point is (negative = inside).
+function Dodge.add(from, to, distance, options)
+    if #Dodge.hazards >= 120 then return end
+    options = options or {}
     local now = os.clock()
-    for i = #activeBombs, 1, -1 do
-        if now >= activeBombs[i].expires then
-            table.remove(activeBombs, i)
-        end
+    table.insert(Dodge.hazards, {
+        from = now + from,
+        to = now + math.min(to, 20),
+        distance = distance,
+        margin = options.margin or CONFIG.DODGE_MARGIN,
+        soft = options.soft or 8, -- extra room we like to have, but do not need
+        step = options.step or 0.2,
+        id = options.id,
+        kind = Dodge.kind or "?",
+    })
+end
+
+-- An attack that lands once, `delay` seconds from now.
+function Dodge.addHit(delay, distance, options)
+    Dodge.add(delay - CONFIG.DODGE_LEAD, delay + 0.15, distance, options)
+end
+
+-- Shapes ---------------------------------------------------------
+
+function Dodge.circle(x, y, radius)
+    return function(px, py)
+        return math.sqrt((px - x)^2 + (py - y)^2) - radius
     end
 end
 
-local function updateBombPanel()
-    pruneBombs()
-    if #activeBombs > 0 then
-        local remain = 0
-        for _, bomb in ipairs(activeBombs) do
-            remain = math.max(remain, bomb.expires - os.clock())
+-- Circle that stays on an entity; falls back to the start position.
+function Dodge.entityCircle(id, x, y, radius)
+    return function(px, py)
+        local ex, ey = entityPosition(Entities.get(id))
+        if ex and ey then x, y = ex, ey end
+        return math.sqrt((px - x)^2 + (py - y)^2) - radius
+    end
+end
+
+function Dodge.segment(x0, y0, x1, y1, halfWidth)
+    local dx, dy = x1 - x0, y1 - y0
+    local length2 = math.max(dx * dx + dy * dy, 0.01)
+    return function(px, py)
+        local along = math.clamp(((px - x0) * dx + (py - y0) * dy) / length2, 0, 1)
+        return math.sqrt((px - x0 - dx * along)^2 + (py - y0 - dy * along)^2) - halfWidth
+    end
+end
+
+function Dodge.cone(x, y, angle, length, halfAngle)
+    return function(px, py)
+        local dx, dy = px - x, py - y
+        local distance = math.sqrt(dx * dx + dy * dy)
+        local off = math.atan2(dy, dx) - angle
+        off = math.abs(math.atan2(math.sin(off), math.cos(off))) - halfAngle
+        local side = distance * math.sin(math.clamp(off, -math.pi / 2, math.pi / 2))
+        return math.max(side, distance - length)
+    end
+end
+
+-- Dangerous between inner and outer, safe in the middle.
+function Dodge.band(x, y, inner, outer)
+    return function(px, py)
+        local distance = math.sqrt((px - x)^2 + (py - y)^2)
+        return math.max(inner - distance, distance - outer)
+    end
+end
+
+-- Shock ring that grows from r0 to r1.
+function Dodge.addWave(delay, x, y, r0, r1, speed, width)
+    speed = math.max(speed, 1)
+    local start = os.clock() + delay
+    Dodge.add(delay, delay + (r1 - r0) / speed, function(px, py, clock)
+        local radius = r0 + speed * math.max(0, clock - start)
+        return math.abs(math.sqrt((px - x)^2 + (py - y)^2) - radius) - width / 2
+    end, { step = 0.08, margin = 5 })
+end
+
+-- Projectile flying in a straight line.
+function Dodge.addShot(x, y, angle, speed, range, radius, id)
+    speed = math.max(speed, 1)
+    local start = os.clock()
+    local vx, vy = math.cos(angle) * speed, math.sin(angle) * speed
+    local life = range / speed
+    Dodge.add(0, life, function(px, py, clock)
+        local t = math.clamp(clock - start, 0, life)
+        -- Cover the path of the next 0.1 s so fast shots are not stepped over.
+        return Dodge.segment(x + vx * t, y + vy * t,
+            x + vx * (t + 0.1), y + vy * (t + 0.1), radius)(px, py)
+    end, { step = 0.1, margin = 6, id = id })
+end
+
+-- Events ---------------------------------------------------------
+
+local function num(value, default)
+    return tonumber(value) or default
+end
+
+function Dodge.isPlayer(id)
+    if id == nil then return false end
+    local entity = Entities.get(id)
+    return entity ~= nil and entity.kind == "player"
+end
+
+function Dodge.isMonster(id)
+    if id == nil then return false end
+    local entity = Entities.get(id)
+    return entity ~= nil and entity.kind == "monster"
+end
+
+-- A list of { x0, y0, x1, y1 } lines.
+function Dodge.isLineList(list)
+    return type(list) == "table" and type(list[1]) == "table" and tonumber(list[1][4]) ~= nil
+end
+
+function Dodge.telegraph(e)
+    local x, y = num(e.x), num(e.y)
+    local delay = num(e.d, 0.5)
+    local follow = e.follow or e.fol
+    if follow ~= nil and follow == Entities.localId() then
+        return -- glued to us: walking cannot avoid it
+    end
+    if not x or not y then return end
+
+    if e.shape == "cone" then
+        local half = num(e.half)
+        if not half then
+            local full = num(e.ang) or num(e.deg) or num(e.arc)
+            half = full and full / 2 or 36
         end
-        bombLabel.Text = string.format("AOE: %d CIRCLES ACTIVE | %.1fs", #activeBombs, remain)
-        bombLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
+        if half > math.pi then half = math.rad(half) end
+        local angle = e.dx and math.atan2(num(e.dy, 0), num(e.dx, 1)) or num(e.a, 0)
+        Dodge.addHit(delay, Dodge.cone(x, y, angle, num(e.len) or num(e.r, 170), half))
+    elseif e.shape == "line" then
+        local length = num(e.len, 200)
+        Dodge.addHit(delay, Dodge.segment(x, y,
+            x + num(e.dx, 1) * length, y + num(e.dy, 0) * length, num(e.w, 56) / 2))
+    elseif e.shape == "ring" then
+        Dodge.addHit(delay, Dodge.band(x, y, num(e.inner, 0), num(e.r, 380)))
     else
-        bombLabel.Text = "AOE: NO CIRCLE WARNING"
-        bombLabel.TextColor3 = Color3.fromRGB(100, 220, 165)
+        local radius = num(e.r, 18)
+        Dodge.addHit(delay, follow ~= nil
+            and Dodge.entityCircle(follow, x, y, radius) or Dodge.circle(x, y, radius))
     end
-    dodgeLabel.Text = "DODGE: " .. dodgeState
-    bombDebugLabel.Text = string.format("BOSSBOMB: %s | EVENTS: %d | %s",
-        bossBombConnected and "CONNECTED" or "FAILED", bossBombEvents, lastBombSummary)
 end
 
-local function handleCircleDodge(route)
-    pruneBombs()
-    updateBombPanel()
-    if #activeBombs == 0 then
-        if dodgeState ~= "IDLE" then
-            releaseKeys()
-            dodgeState = "RETURNING TO BOSS"
+Dodge.byType = {
+    tele = Dodge.telegraph,
+
+    wave = function(e)
+        Dodge.addWave(0, e.x, e.y, num(e.r0, 0), num(e.r1, 190), num(e.sp, 140), num(e.w, 18))
+    end,
+    rring = function(e)
+        for index = 0, num(e.n, 3) - 1 do
+            Dodge.addWave(num(e.start, 0.6) + index * num(e.gap, 0.35),
+                e.x, e.y, 0, num(e.max, 190), num(e.speed, 140), 12)
         end
-        return false
+    end,
+    -- Chain bursting out of the floor, then standing there.
+    raidChain = function(e)
+        local warn = num(e.warn, 1)
+        Dodge.add(warn - CONFIG.DODGE_LEAD, warn + num(e.hold, 1.45), Dodge.circle(e.x, e.y, 16))
+    end,
+    storm = function(e)
+        local form, travel = num(e.form, 0.66), num(e.T, 0.8)
+        for index = 2, #e.pts do
+            local a, b = e.pts[index - 1], e.pts[index]
+            Dodge.add(form - CONFIG.DODGE_LEAD, form + travel + 0.25,
+                Dodge.segment(a[1], a[2], b[1], b[2], num(e.w, 40) / 2))
+        end
+    end,
+    -- Beams that spiral into the centre and explode there.
+    lspiral = function(e)
+        local warn, travel = num(e.T0, 1), num(e.T1, 2)
+        local start = os.clock() + warn
+        for _, beam in ipairs(e.ps) do
+            Dodge.add(warn - CONFIG.DODGE_LEAD, warn + travel, function(px, py, clock)
+                local t = math.clamp((clock - start) / travel, 0, 1)
+                t = t * t * (3 - 2 * t)
+                local angle, radius = beam[1] + t * math.pi * 2.4, beam[2] * (1 - t)
+                return math.sqrt((px - e.x - math.cos(angle) * radius)^2
+                    + (py - e.y - math.sin(angle) * radius * 0.8)^2) - 13
+            end, { step = 0.1 })
+        end
+        Dodge.addHit(warn + travel, Dodge.circle(e.x, e.y, 75))
+    end,
+    pool = function(e)
+        if Dodge.isMonster(e.m or e.o) then
+            Dodge.add(0, num(e.d, 3), Dodge.circle(e.x, e.y, num(e.r, 20)), { margin = 6 })
+        end
+    end,
+    proj = function(e)
+        -- Homing shots cannot be outwalked, so they are left alone.
+        if e.s == "enemy" and e.h == nil and e.a then
+            Dodge.addShot(e.x, e.y, e.a, num(e.v, 63), num(e.r, 300), 6, e.id)
+        end
+    end,
+    pend = function(e)
+        for index = #Dodge.hazards, 1, -1 do
+            if Dodge.hazards[index].id ~= nil and Dodge.hazards[index].id == e.id then
+                table.remove(Dodge.hazards, index)
+            end
+        end
+    end,
+}
+
+-- Floor 2 only. Payload fields come from B21Fx (Seamstress) and Raid2MiniFx.
+Dodge.byKey = {
+    spin = function(e)
+        local windUp = num(e.w, 0.55)
+        Dodge.add(windUp - CONFIG.DODGE_LEAD, CONFIG.SPIN_TIME,
+            function(px, py)
+                return math.sqrt((px - e.x)^2 + (py - e.y)^2) - CONFIG.SPIN_DISTANCE
+            end, { margin = 0, soft = 0 })
+    end,
+    toss = function(e)
+        local range, angle = num(e.r, 360), num(e.a, 0)
+        Dodge.add(0, 1.45, Dodge.segment(e.x, e.y,
+            e.x + math.cos(angle) * range, e.y + math.sin(angle) * range, 20))
+    end,
+    crescent = function(e)
+        Dodge.addShot(e.x, e.y, num(e.a, 0), num(e.v, 900), num(e.r, 700), 40)
+    end,
+    stomp = function(e)
+        Dodge.addHit(0.25, Dodge.circle(e.x, e.y, 110))
+    end,
+    dash = function(e)
+        Dodge.add(0, num(e.d, 0.3) + 0.15, Dodge.segment(e.x0, e.y0, e.x1, e.y1, 25))
+    end,
+    charge = function(e)
+        Dodge.addHit(num(e.d, 2.4), Dodge.circle(e.x, e.y, 120))
+    end,
+    red = function(e)
+        Dodge.addHit(num(e.d, 0.3), Dodge.circle(e.x, e.y, num(e.r, 60)))
+    end,
+    fan = function(e)
+        for _, angle in ipairs(e.a) do
+            Dodge.addShot(e.x, e.y, angle, num(e.v, 600), num(e.r, 260), 14)
+        end
+    end,
+    vortex = function(e)
+        local duration = num(e.d, 2)
+        Dodge.add(duration - 0.4, duration + 1, Dodge.circle(e.x, e.y, num(e.r, 300)))
+    end,
+    tri = function(e)
+        local warn, duration = num(e.ch, 2.4), num(e.d, 7)
+        for index = 1, 3 do
+            local a, b = e.c[index], e.c[index % 3 + 1]
+            Dodge.add(warn - CONFIG.DODGE_LEAD, warn + duration,
+                Dodge.segment(a[1], a[2], b[1], b[2], 12))
+        end
+    end,
+    roll = function(e)
+        Dodge.add(0, num(e.d, 0.9), Dodge.segment(e.x0, e.y0, e.x1, e.y1, 22))
+    end,
+    swoop = function(e)
+        Dodge.add(0, 2.5, Dodge.circle(e.x, e.y, 40))
+    end,
+    -- Drains life until we are far enough from the caster.
+    tether = function(e)
+        -- The snapping distance is unknown, so by default we stay and keep hitting.
+        if CONFIG.RUN_FROM_TETHER and e.p ~= nil and e.p == Entities.localId() then
+            Dodge.add(0, math.min(num(e.d, 6), 6),
+                Dodge.entityCircle(e.id, num(e.x, 0), num(e.y, 0), 240),
+                { id = "tether" .. tostring(e.id), step = 0.4 })
+        end
+    end,
+    untether = function(e)
+        if e.p == Entities.localId() then
+            Dodge.byType.pend({ id = "tether" .. tostring(e.id) })
+        end
+    end,
+}
+
+-- Prints each event kind once, so missing attacks can be found in the console.
+function Dodge.logKind(e, handled)
+    local kind = tostring(e.t) .. (type(e.k) == "string" and ("/" .. e.k) or "")
+        .. (e.shape and ("/" .. tostring(e.shape)) or "")
+    if Dodge.known[kind] then return end
+    Dodge.known[kind] = true
+    local fields = {}
+    for key, value in pairs(e) do
+        table.insert(fields, tostring(key) .. "=" .. (type(value) == "table" and "{...}" or tostring(value)))
+    end
+    table.sort(fields)
+    print(string.format("[PE DODGE] %s %s: %s", handled and "dodges" or "ignores",
+        kind, table.concat(fields, " ")))
+end
+
+-- On floor 2 we hold our ground against everything except the listed attacks.
+function Dodge.isIgnored(kind)
+    local only = CONFIG.FLOOR2_DODGE_ONLY
+    return only ~= nil and getZone() == Raid2.ZONE and not only[kind]
+end
+
+function Dodge.onEvent(e)
+    if e.t == "b21set" or Dodge.isPlayer(e.m or e.o) then return end
+    local handler = Dodge.byType[e.t]
+    if not handler and getZone() == Raid2.ZONE and type(e.k) == "string" then
+        handler = Dodge.byKey[e.k]
+    end
+    if not handler then
+        -- Laser lines and meteors, recognised by their payload.
+        if Dodge.isLineList(e.b) then
+            handler = function()
+                local delay = num(e.d, 1.2)
+                for _, line in ipairs(e.b) do
+                    Dodge.add(delay - CONFIG.DODGE_LEAD, delay + 0.35,
+                        Dodge.segment(line[1], line[2], line[3], line[4], num(e.w, 18) / 2))
+                end
+            end
+        elseif type(e.m) == "table" and type(e.m[1]) == "table" and tonumber(e.m[1][2]) then
+            handler = function()
+                for _, rock in ipairs(e.m) do
+                    Dodge.addHit(num(e.d, 1.2) + num(rock[3], 0), Dodge.circle(rock[1], rock[2], num(e.r, 36)))
+                end
+            end
+        elseif type(e.b) == "table" and tonumber(e.b[4]) and tonumber(e.st) then
+            -- Rotating beams around a point; st is in server time.
+            handler = function()
+                local delay = e.st - workspace:GetServerTimeNow()
+                local start = os.clock() + delay
+                local count = num(e.n, 2)
+                local x, y = num(e.x, 0), num(e.y, 0)
+                Dodge.add(delay - CONFIG.DODGE_LEAD, delay + num(e.d, 5), function(px, py, clock)
+                    local ox, oy = x, y
+                    if e.id then
+                        local ex, ey = entityPosition(Entities.get(e.id))
+                        ox, oy = ex or x, ey or y
+                    end
+                    oy = oy - num(e.rise, 0)
+                    local base = num(e.a0, 0) + num(e.sp, 1.8) * math.max(0, clock - start)
+                    local best = math.huge
+                    for index = 0, count - 1 do
+                        local angle = base + index * math.pi * 2 / count
+                        best = math.min(best, Dodge.segment(ox, oy,
+                            ox + math.cos(angle) * 1500, oy + math.sin(angle) * 1500,
+                            num(e.w, 18) / 2)(px, py))
+                    end
+                    return best
+                end, { step = 0.1 })
+            end
+        end
+    end
+    if Dodge.isIgnored(e.k) then handler = nil end
+    Dodge.logKind(e, handler ~= nil)
+    Dodge.kind = type(e.k) == "string" and e.k or tostring(e.shape or e.t)
+    if handler then handler(e) end
+end
+
+pcall(function()
+    table.insert(UI.connections, Net.event("Combat").OnClientEvent:Connect(function(events)
+        local zone = getZone()
+        if type(events) ~= "table" or (zone ~= Raid.ZONE and zone ~= Raid2.ZONE) then return end
+        for _, e in ipairs(events) do
+            if type(e) == "table" then
+                local ok, problem = pcall(Dodge.onEvent, e)
+                if not ok and not Dodge.known["error " .. tostring(e.t)] then
+                    Dodge.known["error " .. tostring(e.t)] = true
+                    warn("[PE DODGE] " .. tostring(e.t) .. "/" .. tostring(e.k) .. ": " .. tostring(problem))
+                end
+            end
+        end
+    end))
+end)
+
+pcall(function()
+    table.insert(UI.connections, Net.event("BossBomb").OnClientEvent:Connect(function(data)
+        if type(data) ~= "table" or not tonumber(data.x) or not tonumber(data.y) then return end
+        if Dodge.isIgnored("bomb") then return end
+        Dodge.kind = "bomb"
+        Dodge.addHit(num(data.d, 1.5), Dodge.circle(data.x, data.y, num(data.r, 150)))
+    end))
+end)
+
+-- Planner --------------------------------------------------------
+
+function Dodge.prune()
+    local now = os.clock()
+    for index = #Dodge.hazards, 1, -1 do
+        if now >= Dodge.hazards[index].to then table.remove(Dodge.hazards, index) end
+    end
+end
+
+function Dodge.speed()
+    local derived = Store.data and Store.data.derived
+    return math.clamp(derived and tonumber(derived.move) or 66, 30, 132)
+end
+
+-- How far we can walk in each direction before a wall.
+function Dodge.freeDistances(px, py, reach)
+    local cache = Dodge.freeCache
+    if cache.x and math.abs(cache.x - px) < 4 and math.abs(cache.y - py) < 4
+        and cache.zone == getZone() then
+        return cache.list
+    end
+    local list = {}
+    local collision
+    pcall(function() collision = require(Client:WaitForChild("World", 1)).col end)
+    for index, direction in ipairs(Dodge.directions) do
+        local free = reach
+        if collision then
+            pcall(function()
+                for distance = 15, reach, 15 do
+                    local x, y = px + direction[1] * distance, py + direction[2] * distance
+                    local rx, ry = collision:resolve(x, y, 5)
+                    if math.abs(rx - x) + math.abs(ry - y) > 1 then
+                        free = distance - 15
+                        break
+                    end
+                end
+            end)
+        end
+        list[index] = free
+    end
+    Dodge.freeCache = { x = px, y = py, zone = getZone(), list = list }
+    return list
+end
+
+-- Danger points (hazard, seconds from now) that could matter for us.
+function Dodge.samples(px, py, speed)
+    local now, list = os.clock(), {}
+    for _, hazard in ipairs(Dodge.hazards) do
+        local from, to = math.max(0, hazard.from - now), hazard.to - now
+        if from <= CONFIG.DODGE_HORIZON then
+            to = math.min(to, CONFIG.DODGE_HORIZON)
+            local t = from
+            while true do
+                local ok, distance = pcall(hazard.distance, px, py, now + t)
+                if ok and distance - hazard.margin < speed * t + 50 then
+                    table.insert(list, { hazard = hazard, t = t, clock = now + t })
+                end
+                if t >= to then break end
+                t = math.min(to, t + hazard.step)
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.t < b.t end)
+    for index = #list, 161, -1 do list[index] = nil end
+    return list
+end
+
+-- How far a point is outside the part of the room we want to fight in.
+function Dodge.outside(x, y, center)
+    if not center then return 0 end
+    return math.max(0, math.sqrt((x - center.x)^2 + (y - center.y)^2) - CONFIG.ARENA_RADIUS)
+end
+
+-- Tells in the console why we are far from the middle of the room.
+function Dodge.logFar(reason, px, py, center)
+    local now = os.clock()
+    local outside = Dodge.outside(px, py, center)
+    if outside < 40 or now - (Dodge.farAt or 0) < 3 then return end
+    Dodge.farAt = now
+    local kinds = {}
+    for _, hazard in ipairs(Dodge.hazards) do kinds[hazard.kind] = (kinds[hazard.kind] or 0) + 1 end
+    local names = {}
+    for kind, count in pairs(kinds) do table.insert(names, kind .. " x" .. count) end
+    print(string.format("[PE FAR] %s, %.0f from the middle, attacks: %s", reason,
+        outside + CONFIG.ARENA_RADIUS, #names > 0 and table.concat(names, ", ") or "none"))
+end
+
+-- Cost of walking `walk` seconds in a direction and then standing still.
+function Dodge.cost(samples, px, py, direction, walk, speed, free, dash, goal, hold, limit)
+    local cost = walk * 2
+    for _, sample in ipairs(samples) do
+        local moved = speed * math.min(sample.t, walk)
+        if dash then moved = moved + 42 * math.min(sample.t / 0.18, 1) end
+        moved = math.min(moved, free)
+        local clearance = sample.hazard.distance(
+            px + direction[1] * moved, py + direction[2] * moved, sample.clock) - sample.hazard.margin
+        if clearance < 0 then
+            cost = cost + 400 + math.min(-clearance, 250) * 4
+            if cost >= limit then return cost end
+        elseif clearance < sample.hazard.soft then
+            cost = cost + (sample.hazard.soft - clearance)
+        end
+    end
+    local moved = math.min(speed * walk + (dash and 42 or 0), free)
+    local gx = goal.x - px - direction[1] * moved
+    local gy = goal.y - py - direction[2] * moved
+    local distance = math.sqrt(gx * gx + gy * gy)
+    -- goal.keep: do not end up closer to the boss than this.
+    local off = math.max(0, distance - hold, (goal.keep or 0) - distance)
+    -- Avoiding a hit (400+) always wins over staying in the middle.
+    return cost + off * 0.5 + Dodge.outside(goal.x - gx, goal.y - gy, goal.center)
+end
+
+-- Moves for one tick while attacks are near.
+-- Returns false when nothing threatens us, so normal movement can continue.
+function Dodge.step(goal, hold)
+    Dodge.prune()
+    Dodge.active = false
+    if #Dodge.hazards == 0 then return false end
+    local px, py = getPosition()
+    if not px or not py then return false end
+
+    local speed = Dodge.speed()
+    local samples = Dodge.samples(px, py, speed)
+    if #samples == 0 then return false end
+    goal = goal or { x = px, y = py }
+
+    local free = Dodge.freeDistances(px, py, speed * 3 + 45)
+    local best = Dodge.cost(samples, px, py, Dodge.directions[1], 0, speed, 0, false, goal, hold, math.huge)
+    local bestDirection = 0
+    local lastCost = math.huge
+    for index, direction in ipairs(Dodge.directions) do
+        -- The last direction is compared below with a small tolerance.
+        local tolerance = index == Dodge.lastDirection and 6 or 0
+        for _, walk in ipairs(Dodge.walkTimes) do
+            local cost = Dodge.cost(samples, px, py, direction, walk, speed, free[index],
+                false, goal, hold, best + tolerance)
+            if index == Dodge.lastDirection then lastCost = math.min(lastCost, cost) end
+            if cost < best then best, bestDirection = cost, index end
+        end
+    end
+    -- Keep the last direction when it is about as good as another one (avoids
+    -- jitter). Never when standing still is best, or we would run on forever.
+    if bestDirection ~= 0 and lastCost < best + 6 then
+        best, bestDirection = lastCost, Dodge.lastDirection
     end
 
-    local px, py = getPosition()
-    if not px or not py then
+    -- Walking is not enough: use the game's own dodge roll when the hit is close.
+    local dash = false
+    if best >= 400 and samples[1].t <= 0.6 and os.clock() >= (tonumber(Me.dodgeReady) or 0) then
+        for index, direction in ipairs(Dodge.directions) do
+            for _, walk in ipairs(Dodge.walkTimes) do
+                local cost = Dodge.cost(samples, px, py, direction, walk, speed, free[index],
+                    true, goal, hold, best)
+                if cost < best then best, bestDirection, dash = cost, index, true end
+            end
+        end
+    end
+
+    Dodge.active = true
+    Dodge.reason = samples[1].hazard.kind
+    Dodge.logFar("dodging", px, py, goal.center)
+    Dodge.lastDirection = bestDirection
+    if bestDirection == 0 then
         releaseKeys()
-        dodgeState = "WAITING FOR POSITION"
         return true
     end
-
-    -- If player is in any active circle, score eight escape directions against ALL circles.
-    local insideAny = false
-    for _, bomb in ipairs(activeBombs) do
-        local d = math.sqrt((px-bomb.x)^2 + (py-bomb.y)^2)
-        if d < bomb.r + CONFIG.BOSS_SAFE_MARGIN then insideAny = true break end
-    end
-    if not insideAny then
-        releaseKeys()
-        dodgeState = "OUTSIDE ALL CIRCLES"
-        return false
-    end
-
-    local bestAngle, bestScore = nil, -math.huge
-    for step = 0, 15 do
-        local angle = (math.pi * 2 * step) / 16
-        local tx = px + math.cos(angle) * 95
-        local ty = py + math.sin(angle) * 95
-        local clearance = math.huge
-        for _, bomb in ipairs(activeBombs) do
-            local d = math.sqrt((tx-bomb.x)^2 + (ty-bomb.y)^2) - (bomb.r + CONFIG.BOSS_SAFE_MARGIN)
-            clearance = math.min(clearance, d)
-        end
-        if clearance > bestScore then
-            bestScore = clearance
-            bestAngle = angle
-        end
-    end
-
-    if bestAngle then
-        local targetX = px + math.cos(bestAngle) * 95
-        local targetY = py + math.sin(bestAngle) * 95
-        moveToward(targetX - px, targetY - py)
-        dodgeState = "ESCAPING " .. tostring(#activeBombs) .. " CIRCLES"
+    local direction = Dodge.directions[bestDirection]
+    moveToward(direction[1] * 100, direction[2] * 100)
+    if dash then
+        task.wait() -- the roll follows the keys held this frame
+        -- In its own thread: called directly, the game's function could take the
+        -- raid loop down with it while the walk keys were still held.
+        task.spawn(function() pcall(Me.dodge) end)
     end
     return true
 end
 
+-- Backs away from a boss that came too close. Near the rim of the arena it
+-- circles around the boss instead of being chased into a wall.
+-- Returns false when we are far enough or there is nowhere better to go.
+function Dodge.backOff(boss, range, center)
+    local px, py = getPosition()
+    if not boss.keep or not px or not py then
+        Dodge.backing = false
+        return false
+    end
+    local distance = distanceTo(boss)
+    -- Start at `keep`, stop just short of the full range, so we do not jitter.
+    if distance >= (Dodge.backing and range - 5 or boss.keep) then
+        Dodge.backing = false
+        return false
+    end
+
+    local free = Dodge.freeDistances(px, py, Dodge.speed() * 3 + 45)
+    local best, bestDirection
+    for index, direction in ipairs(Dodge.directions) do
+        local walk = math.min(free[index], 40)
+        if walk >= 15 then
+            local x, y = px + direction[1] * walk, py + direction[2] * walk
+            local after = math.sqrt((x - boss.x)^2 + (y - boss.y)^2)
+            if after > distance + 2 then
+                local score = math.abs(range - after)
+                    + 0.15 * math.sqrt((x - center.x)^2 + (y - center.y)^2)
+                    + 3 * Dodge.outside(x, y, center)
+                    - (index == Dodge.backDirection and 6 or 0)
+                if not best or score < best then best, bestDirection = score, index end
+            end
+        end
+    end
+    Dodge.backing = bestDirection ~= nil
+    Dodge.backDirection = bestDirection
+    if not bestDirection then return false end
+    Dodge.logFar("backing off", px, py, center)
+    local direction = Dodge.directions[bestDirection]
+    moveToward(direction[1] * 100, direction[2] * 100)
+    return true
+end
+
+-- Replaces the target's info line while attacks are on the ground.
+local function updateDodgePanel()
+    Dodge.prune()
+    if #Dodge.hazards > 0 then
+        UI.targetInfo.Text = string.format("%s %d attack%s",
+            running and Dodge.active and ("Dodging " .. tostring(Dodge.reason) .. ",") or "Nearby:",
+            #Dodge.hazards, #Dodge.hazards == 1 and "" or "s")
+        UI.targetInfo.TextColor3 = THEME.red
+    end
+end
+
 --==============================================================--
--- NAVIGATION DISPLAY
+-- STATISTICS
+-- Read from the profile the game keeps in Store.data:
+--   items = { [uid] = item }, mats = { [stack name] = amount }, slots = bag
+--==============================================================--
+
+local Stats = {
+    raids = 0,
+    gear = 0,
+    runes = 0,
+    startedAt = nil,
+    elapsed = 0,
+    knownItems = {},   -- every uid seen since Start, so nothing counts twice
+    runeAmounts = {},
+    raidZoneAt = -math.huge,
+    checkedAt = 0,
+}
+
+do
+    local ItemConfig, Monetization, ItemUtil
+    pcall(function() ItemConfig = require(ReplicatedStorage.Shared.Config.Items) end)
+    pcall(function() Monetization = require(ReplicatedStorage.Shared.Config.Monetization) end)
+    pcall(function() ItemUtil = require(ReplicatedStorage.Shared.ItemUtil) end)
+
+    -- Same calculation as bagFree() in the game's capsule panel.
+    function Stats.bag()
+        local data = Store.data
+        local used = 0
+        if type(data.slots) == "table" then
+            for _, slot in ipairs(data.slots) do
+                if slot then used = used + 1 end
+            end
+        else
+            used = #(data.bag or {})
+        end
+        return used, ItemConfig.BAG_SIZE + Monetization.bagExtra(data)
+    end
+
+    -- Pets and capsules share the item list with equipment.
+    function Stats.isGear(item)
+        if type(item) ~= "table" or type(item.b) ~= "table" or item.b.g == "pet" then return false end
+        return not (ItemUtil and ItemUtil.isCapsule(item))
+    end
+end
+
+-- Compares the profile with what we knew. New things only count when `count`
+-- is true; otherwise they just become known.
+function Stats.compare(count)
+    local data = Store.data
+    if type(data) ~= "table" then return end
+    if type(data.items) == "table" then
+        for uid, item in pairs(data.items) do
+            if not Stats.knownItems[uid] then
+                Stats.knownItems[uid] = true
+                if count and Stats.isGear(item) then Stats.gear = Stats.gear + 1 end
+            end
+        end
+    end
+    if type(data.mats) == "table" then
+        local amounts = {}
+        for name, amount in pairs(data.mats) do
+            if type(amount) == "number" and string.sub(tostring(name), 1, 5) == "Rune_" then
+                amounts[name] = amount
+                local gained = amount - (Stats.runeAmounts[name] or 0)
+                if count and gained > 0 then Stats.runes = Stats.runes + gained end
+            end
+        end
+        Stats.runeAmounts = amounts
+    end
+end
+
+function Stats.start()
+    Stats.raids, Stats.gear, Stats.runes = 0, 0, 0
+    Stats.startedAt, Stats.elapsed = os.clock(), 0
+    Stats.knownItems, Stats.runeAmounts = {}, {}
+    Stats.raidZoneAt = -math.huge
+    pcall(Stats.compare, false)
+end
+
+function Stats.update()
+    local now = os.clock()
+    if now - Stats.checkedAt < 0.5 then return end
+    Stats.checkedAt = now
+
+    if running and Stats.startedAt then
+        Stats.elapsed = now - Stats.startedAt
+        local zone = getZone()
+        if zone == Raid.ZONE or zone == Raid2.ZONE then Stats.raidZoneAt = now end
+        -- Shopping or storage in Town must not count. The few extra seconds are
+        -- for pickups the server confirms just after we left the raid.
+        pcall(Stats.compare, now - Stats.raidZoneAt <= 3)
+    end
+
+    local ok, used, size = pcall(Stats.bag)
+    if ok then
+        UI.bag.Text = string.format("%d/%d", used, size)
+        UI.bag.TextColor3 = used >= size and THEME.red or (size - used <= 5 and THEME.gold or THEME.text)
+    end
+    local seconds = math.floor(Stats.elapsed)
+    UI.runtime.Text = string.format("%d:%02d:%02d", seconds // 3600, seconds // 60 % 60, seconds % 60)
+    UI.raids.Text = tostring(Stats.raids)
+    UI.gear.Text = tostring(Stats.gear)
+    UI.runes.Text = tostring(Stats.runes)
+end
+
+--==============================================================--
+-- DISPLAY
 --==============================================================--
 
 local function updateDisplay()
-    local x, y = getPosition()
-
-    zoneLabel.Text = "ZONE: " .. getZone()
-
-    if x and y then
-        positionLabel.Text = string.format(
-            "POSITION: %.2f / %.2f",
-            x,
-            y
-        )
-    else
-        positionLabel.Text = "POSITION: UNKNOWN"
-    end
-
-    routeLabel.Text = "ROUTE: " ..
-        (selectedRoute and selectedRoute.name or "NONE")
-
-    stageLabel.Text = "STAGE: " .. stage
-
-    if running and selectedRoute then
-        local target
-
-        if getZone() == selectedRoute.gate.zone then
-            target = selectedRoute.gate
-        elseif getZone() == selectedRoute.boss.zone then
-            local liveBoss = findBossEntity(selectedRoute)
-            local bx, by = entityPosition(liveBoss)
-            target = (bx and by) and {x = bx, y = by} or selectedRoute.boss
-        end
-
-        if target then
-            local distance = distanceTo(target)
-
-            distanceLabel.Text = string.format(
-                "DISTANCE TO TARGET: %.1f",
-                distance
-            )
-        else
-            distanceLabel.Text = "DISTANCE: --"
-        end
-    else
-        distanceLabel.Text = "DISTANCE: --"
-    end
+    UI.light.BackgroundColor3 = running and THEME.green or THEME.muted
+    UI.stage.Text = stage
+    gate1Button.Visible = not running
+    gate2Button.Visible = not running
+    stopButton.Visible = running
 
     updateRaidStatus()
     updateBossPanel(selectedRoute)
-    updateBombPanel()
+    updateDodgePanel()
+    Stats.update()
 end
 
 local function setStatus(message, color)
-    statusLabel.Text = message
-    statusLabel.TextColor3 = color or Color3.fromRGB(180, 190, 210)
+    UI.status.Text = message
+    UI.status.TextColor3 = color or THEME.text
 end
 
 --==============================================================--
@@ -854,6 +1632,12 @@ releaseKeys = function()
     end
 end
 
+-- Sends key-up for every key, even those we believe are already up.
+local function forceReleaseKeys()
+    heldKeys = {}
+    releaseKeys()
+end
+
 moveToward = function(dx, dy)
     local horizontal = math.abs(dx) > CONFIG.AXIS_DEADZONE
     local vertical = math.abs(dy) > CONFIG.AXIS_DEADZONE
@@ -864,24 +1648,218 @@ moveToward = function(dx, dy)
     holdKey("S", vertical and dy > 0)
 end
 
+
+--==============================================================--
+-- LOOT COLLECTION
+--==============================================================--
+
+-- The game's own fight state: "done" once the floor's final boss is dead.
+local function getFightState(floor)
+    local value
+    if floor == 1 then
+        value = workspace:GetAttribute(Raid.ATTR_PHASE)
+    else
+        value = workspace:GetAttribute(Raid2.ATTR_FIGHT)
+    end
+    return type(value) == "string" and value or nil
+end
+
+-- bossResult (scanner based) is only used when the game state is unavailable.
+local function isFightFinished(floor, bossResult)
+    local state = getFightState(floor)
+    if state then return state == "done" end
+    return bossResult == false
+end
+
+local function beginLootCollection()
+    if Loot.collecting then return end
+    Loot.stop()
+    Loot.collecting = true
+    Loot.sweepIndex, Loot.sweepAt = 1, 0
+    Loot.gainKey, Loot.gainAt = nil, os.clock()
+    Dodge.clear() -- the fight is over: leftover attacks must not hold us back
+    releaseKeys()
+    stage = "Collecting loot"
+    -- The floor 2 boss is dead: that is one full raid.
+    if getZone() == Raid2.ZONE and not Loot.raidCounted then
+        Loot.raidCounted = true
+        Stats.raids = Stats.raids + 1
+    end
+end
+
+-- True when neither a drop nor the owed count has changed for too long
+-- (full bag, unticked rarity, drop out of reach).
+local function isLootStalled()
+    local now = os.clock()
+    local key = Loot.cleared .. ":" .. Loot.owedNow
+    if key ~= Loot.gainKey then
+        Loot.gainKey, Loot.gainAt = key, now
+    end
+    return now - Loot.gainAt >= CONFIG.LOOT_GIVE_UP
+end
+
+-- Printed once per floor when the server owes loot that we cannot see.
+local function dumpLoot(owed)
+    if Loot.dumped then return end
+    Loot.dumped = true
+    print(string.format("[PE LOOT] server owed=%d, visible=%d, mine=%d, source=%s",
+        owed, Loot.seen, Loot.mine, Loot.source))
+    for id, entry in pairs(Loot.gameTable or Loot.mirror) do
+        local d = type(entry) == "table" and entry.d
+        if type(d) == "table" then
+            print(string.format("[PE LOOT] id=%s kind=%s own=%s pm=%s toss=%s x=%s y=%s mine=%s",
+                tostring(id), tostring(d.kind), tostring(d.own), tostring(d.pm),
+                tostring(d.toss), tostring(d.x), tostring(d.y), tostring(entry.mine)))
+        end
+    end
+end
+
+-- The server does the pickup by proximity, so walking over the places where
+-- bosses died can collect a drop even if the client never received it.
+local function sweepForLoot(route, now)
+    local spots = {}
+    for _, spot in pairs(Loot.bossSpots) do table.insert(spots, spot) end
+    table.sort(spots, function(a, b) return a.at > b.at end)
+    table.insert(spots, { x = route.boss.x, y = route.boss.y })
+
+    if Loot.sweepAt == 0 then Loot.sweepAt = now end
+    local spot = spots[(Loot.sweepIndex - 1) % #spots + 1]
+    local distance, dx, dy = distanceTo(spot)
+    if distance <= CONFIG.LOOT_ARRIVAL or now - Loot.sweepAt > 8 then
+        releaseKeys()
+        Loot.sweepIndex = Loot.sweepIndex + 1
+        Loot.sweepAt = now
+    else
+        moveToward(dx, dy)
+    end
+end
+
+-- One tick of loot collection. Returns true only when the floor is verified clear.
+local function stepLootCollection(route, floor)
+    local now = os.clock()
+    local px, py = getPosition()
+    if not px or not py then
+        releaseKeys()
+        return false
+    end
+
+    local list = Loot.scan()
+    local owed, owedKnown = Loot.owed(floor)
+    Loot.owedNow = owed
+
+    -- Stay on the current target until its ID is gone.
+    local drop
+    if Loot.targetId ~= nil then
+        for _, candidate in ipairs(list) do
+            if candidate.id == Loot.targetId then drop = candidate break end
+        end
+        if not drop then
+            Loot.cleared = Loot.cleared + 1
+            Loot.setTarget(nil)
+            releaseKeys()
+        end
+    end
+    if not drop then
+        drop = Loot.pick(list, owed, px, py)
+        if drop then Loot.setTarget(drop) end
+    end
+
+    if not drop then
+        stage = "Collecting loot"
+        if owed > 0 then
+            Loot.quietSince = nil
+            Loot.searchSince = Loot.searchSince or now
+            setStatus(string.format("%d of your drops are not visible. Searching the room.", owed),
+                THEME.gold)
+            if now - Loot.searchSince >= CONFIG.LOOT_SEARCH_DELAY then
+                dumpLoot(owed)
+                sweepForLoot(route, now)
+            else
+                releaseKeys()
+            end
+            return false
+        end
+
+        releaseKeys()
+        Loot.searchSince = nil
+        Loot.quietSince = Loot.quietSince or now
+        local settle = owedKnown and CONFIG.LOOT_SETTLE or CONFIG.LOOT_SETTLE_UNKNOWN
+        local left = settle - (now - Loot.quietSince)
+        if left <= 0 then return true end
+        setStatus(string.format("No loot left. Checking again for %.0fs.", left), THEME.gold)
+        return false
+    end
+
+    Loot.quietSince, Loot.searchSince = nil, nil
+    Loot.targetX, Loot.targetY = drop.x, drop.y
+    stage = "Collecting loot"
+    local distance, dx, dy = distanceTo(drop)
+
+    if distance <= CONFIG.LOOT_ARRIVAL then
+        Loot.arrivedAt = Loot.arrivedAt or now
+        local waited = now - Loot.arrivedAt
+        if waited >= (drop.raidItem and CONFIG.LOOT_RETRY_AFTER or CONFIG.LOOT_RETRY_ORDINARY) then
+            releaseKeys()
+            Loot.attempts[drop.id] = (Loot.attempts[drop.id] or 0) + 1
+            Loot.setTarget(nil)
+            setStatus("Drop was not picked up. Is your bag full? Trying again later.", THEME.gold)
+            return false
+        end
+        if waited >= CONFIG.LOOT_CREEP_AFTER and distance > 4 then
+            moveToward(dx, dy)
+            task.wait()
+        end
+        releaseKeys()
+        setStatus(string.format("Waiting for drop %s to be picked up.", tostring(drop.id)),
+            THEME.gold)
+        return false
+    end
+
+    -- Walk to the drop; step sideways when something blocks the straight line.
+    if not Loot.progressX
+        or (px - Loot.progressX)^2 + (py - Loot.progressY)^2 >= CONFIG.STUCK_DISTANCE^2 then
+        Loot.progressX, Loot.progressY, Loot.progressAt = px, py, now
+    elseif now - Loot.progressAt >= CONFIG.LOOT_STUCK_TIME then
+        Loot.sideSteps = Loot.sideSteps + 1
+        Loot.sideUntil = now + math.min(1.6, 0.4 + 0.2 * Loot.sideSteps)
+        Loot.progressX, Loot.progressAt = nil, now
+        if Loot.sideSteps > 8 then
+            releaseKeys()
+            Loot.attempts[drop.id] = (Loot.attempts[drop.id] or 0) + 1
+            Loot.setTarget(nil)
+            setStatus("The way to this drop is blocked. Trying again later.", THEME.gold)
+            return false
+        end
+    end
+    if now < Loot.sideUntil then
+        local side = Loot.sideSteps % 2 == 0 and 1 or -1
+        moveToward(-dy * side, dx * side)
+    else
+        moveToward(dx, dy)
+    end
+    setStatus(string.format("Walking to a drop, %.0f away.", distance),
+        THEME.text)
+    return false
+end
+
 --==============================================================--
 -- STOP
 --==============================================================--
 
 local function stopNavigation(message, completed)
     running = false
+    Loot.stop()
     session = session + 1
     releaseKeys()
-    dodgeState = "IDLE"
     if completed then
-        stage = "FLOOR DONE"
+        stage = "Floor done"
         updateDisplay()
-        setStatus(message or "FLOOR DONE", Color3.fromRGB(100, 230, 155))
+        setStatus(message or "Floor done.", THEME.green)
     else
-        stage = "IDLE"
+        stage = "Idle"
         selectedRoute = nil
         updateDisplay()
-        setStatus(message or "NAVIGATION STOPPED", Color3.fromRGB(255, 115, 120))
+        setStatus(message or "Stopped.", THEME.red)
     end
 end
 
@@ -902,21 +1880,21 @@ local function tryEnter(route)
 
     if not ok then
         setStatus(
-            "ENTRY ERROR: " .. tostring(accepted),
-            Color3.fromRGB(255, 115, 120)
+            "Could not enter: " .. tostring(accepted),
+            THEME.red
         )
         return
     end
 
     if accepted then
         setStatus(
-            "ENTRY REQUEST ACCEPTED - WAITING FOR ZONE",
-            Color3.fromRGB(100, 220, 160)
+            "Entering the gate.",
+            THEME.green
         )
     else
         setStatus(
-            "GATE NOT READY - RETRYING: " .. tostring(reason or "WAITING"),
-            Color3.fromRGB(255, 205, 110)
+            "Gate is not open yet. Retrying (" .. tostring(reason or "waiting") .. ").",
+            THEME.gold
         )
     end
 end
@@ -926,15 +1904,15 @@ end
 --==============================================================--
 
 local function startRoute(startFloor)
-    if running then stopNavigation("RESTARTING AUTO LOOP") end
+    if running then stopNavigation("Restarting.") end
 
     local zone = getZone()
     local floor = startFloor or 1
     if floor == 1 and zone ~= "Town" and zone ~= ROUTES[1].boss.zone then
-        setStatus("START IN TOWN OR FLOOR 1", Color3.fromRGB(255, 120, 120))
+        setStatus("Go to Town or floor 1 first, then press Start.", THEME.red)
         return
     elseif floor == 2 and zone ~= ROUTES[2].gate.zone and zone ~= ROUTES[2].boss.zone then
-        setStatus("START IN FLOOR 1 GATE OR FLOOR 2", Color3.fromRGB(255, 120, 120))
+        setStatus("Go to floor 1 or floor 2 first, then press this button.", THEME.red)
         return
     end
 
@@ -946,205 +1924,312 @@ local function startRoute(startFloor)
     bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
     deadBossIds = {}
     bossTargetsSeen, noBossSince, bossCandidateCount = 0, nil, 0
-    activeBombs = {}
-    dodgeState = "IDLE"
+    finalBossSeen = false
+    Loot.resetFloor()
+    Dodge.clear()
     releaseKeys()
+    Stats.start()
 
     local lastProgressTime = os.clock()
     local lastProgressPosition = nil
+    local detour = { steps = 0, untilTime = 0, zone = nil, best = math.huge }
     local floor1Clear = false
     local floor2Clear = false
 
-    task.spawn(function()
-        while running and session == mySession do
-            updateDisplay()
-            if Me.dead then
-                releaseKeys()
-                setStatus("PLAYER DEAD - WAITING FOR RESPAWN")
-                task.wait(0.5)
-                continue
-            end
+    -- One tick of the raid.
+    local function step()
+        updateDisplay()
+        if Me.dead then
+            releaseKeys()
+            setStatus("You died. Waiting to respawn.")
+            task.wait(0.5)
+            return
+        end
 
-            local currentZone = getZone()
+        local currentZone = getZone()
 
-            -- Detect successful Gate 2 transition into Floor 2.
-            if floor == 1 and currentZone == ROUTES[2].boss.zone then
-                floor = 2
-                bossEntityId, targetBossName = nil, nil
-                bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
-                deadBossIds = {}
-                bossTargetsSeen, noBossSince, bossCandidateCount = 0, nil, 0
-                activeBombs = {}
-                lastProgressPosition = nil
-                setStatus("FLOOR 2 ENTERED - ACQUIRING BOSS", Color3.fromRGB(100, 230, 155))
-            end
+        -- Detect successful Gate 2 transition into Floor 2.
+        if floor == 1 and currentZone == ROUTES[2].boss.zone then
+            floor = 2
+            bossEntityId, targetBossName = nil, nil
+            bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
+            deadBossIds = {}
+            bossTargetsSeen, noBossSince, bossCandidateCount = 0, nil, 0
+            finalBossSeen = false
+            Loot.resetFloor()
+            Dodge.clear()
+            lastProgressPosition = nil
+            setStatus("Entered floor 2. Looking for the boss.", THEME.green)
+        end
 
-            local route = floor == 1 and ROUTES[1] or ROUTES[2]
+        local route = floor == 1 and ROUTES[1] or ROUTES[2]
+        selectedRoute = route
+
+        -- Returning to Town after Floor 2 means the full cycle is complete.
+        if floor == 2 and currentZone == "Town" then
+            releaseKeys()
+            local cycleDone = floor2Clear
+            floor = 1
+            floor1Clear, floor2Clear = false, false
+            bossEntityId, targetBossName = nil, nil
+            bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
+            deadBossIds = {}
+            bossTargetsSeen, noBossSince, bossCandidateCount = 0, nil, 0
+            finalBossSeen = false
+            Loot.resetFloor()
+            Dodge.clear()
+            lastRequest = 0
+            lastProgressPosition = nil
+            route = ROUTES[1]
             selectedRoute = route
-
-            -- Returning to Town after Floor 2 means the full cycle is complete.
-            if floor == 2 and currentZone == "Town" then
-                releaseKeys()
-                floor = 1
-                floor1Clear, floor2Clear = false, false
-                bossEntityId, targetBossName = nil, nil
-                bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
-                deadBossIds = {}
-                bossTargetsSeen, noBossSince, bossCandidateCount = 0, nil, 0
-                activeBombs = {}
-                lastRequest = 0
-                lastProgressPosition = nil
-                route = ROUTES[1]
-                selectedRoute = route
-                setStatus("CYCLE COMPLETE - RESTARTING FROM GATE 1", Color3.fromRGB(100, 230, 155))
-                task.wait(1)
-                continue
-            end
-
-            local target
-            if floor == 1 then
-                if currentZone == "Town" then
-                    target = ROUTES[1].gate
-                    stage = "FLOOR 1: GATE 1"
-                elseif currentZone == ROUTES[1].boss.zone then
-                    if not floor1Clear then
-                        local bossResult = updateBossPanel(ROUTES[1])
-                        if bossResult == false then
-                            floor1Clear = true
-                            releaseKeys()
-                            setStatus("FLOOR 1 CLEAR - MOVING TO GATE 2", Color3.fromRGB(100, 230, 155))
-                            lastProgressPosition = nil
-                        end
-                    end
-                    if floor1Clear then
-                        route = ROUTES[2]
-                        selectedRoute = route
-                        target = route.gate
-                        stage = "FLOOR 1 CLEAR: WAIT GATE 2"
-                    else
-                        local liveBoss = findBossEntity(ROUTES[1])
-                        local bx, by = entityPosition(liveBoss)
-                        target = (bx and by) and {x = bx, y = by} or ROUTES[1].boss
-                        stage = "FLOOR 1: BOSS"
-                    end
-                else
-                    releaseKeys()
-                    setStatus("WAITING FOR FLOOR 1 / TOWN TRANSITION")
-                    task.wait(0.3)
-                    continue
-                end
+            if cycleDone then
+                setStatus("Raid complete. Starting the next one.", THEME.green)
             else
-                if currentZone == ROUTES[2].gate.zone then
-                    target = ROUTES[2].gate
-                    stage = "FLOOR 2: GATE 2"
-                elseif currentZone == ROUTES[2].boss.zone then
-                    local bossResult = updateBossPanel(ROUTES[2])
-                    if bossResult == false then
-                        floor2Clear = true
-                        releaseKeys()
-                        stage = "FLOOR 2 CLEAR: WAIT TOWN"
-                        setStatus("FLOOR 2 CLEAR - WAITING FOR TOWN")
-                        task.wait(0.3)
-                        continue
-                    end
-                    local liveBoss = findBossEntity(ROUTES[2])
-                    local bx, by = entityPosition(liveBoss)
-                    target = (bx and by) and {x = bx, y = by} or ROUTES[2].boss
-                    stage = "FLOOR 2: BOSS"
-                elseif currentZone == "Town" then
-                    -- handled at top of loop
-                    task.wait(0.2)
-                    continue
-                else
-                    releaseKeys()
-                    setStatus("WAITING FOR FLOOR 2 / TOWN TRANSITION")
-                    task.wait(0.3)
-                    continue
+                setStatus("Left floor 2 before it was cleared. Going back in.", THEME.gold)
+            end
+            task.wait(1)
+            return
+        end
+
+        -- Sent back to Town during floor 1 (death or room closed): start the floor fresh.
+        if floor == 1 and currentZone == "Town"
+            and (floor1Clear or Loot.collecting or bossTargetsSeen > 0) then
+            releaseKeys()
+            floor1Clear = false
+            bossEntityId, targetBossName = nil, nil
+            bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
+            deadBossIds = {}
+            bossTargetsSeen, noBossSince, bossCandidateCount = 0, nil, 0
+            finalBossSeen = false
+            Loot.resetFloor()
+            Dodge.clear()
+            lastRequest = 0
+            lastProgressPosition = nil
+        end
+
+        if Loot.collecting then
+            local state = getFightState(floor)
+            if currentZone ~= route.boss.zone or (state and state ~= "done") then
+                Loot.stop()
+                releaseKeys()
+            else
+                local finished = stepLootCollection(route, floor)
+                if not finished and floor == 1 and isLootStalled() then
+                    finished = true
+                    Loot.gaveUp = true
+                    print(string.format("[PE LOOT] gave up: server owed=%d, visible=%d, mine=%d. Going to gate 2.",
+                        Loot.owedNow, Loot.seen, Loot.mine))
                 end
-            end
-
-            if not target then task.wait(0.1) continue end
-            local distance, dx, dy = distanceTo(target)
-            if distance == math.huge then
-                releaseKeys()
-                task.wait(0.2)
-                continue
-            end
-
-            local atGate = (floor == 1 and currentZone == "Town") or
-                (floor == 1 and floor1Clear and currentZone == ROUTES[2].gate.zone) or
-                (floor == 2 and currentZone == ROUTES[2].gate.zone)
-            local atBoss = (floor == 1 and not floor1Clear and currentZone == ROUTES[1].boss.zone) or
-                (floor == 2 and currentZone == ROUTES[2].boss.zone)
-
-            if atGate and distance <= CONFIG.ARRIVAL_DISTANCE then
-                releaseKeys()
-                stage = floor1Clear and "WAITING FOR GATE 2" or (floor == 1 and "WAITING FOR GATE 1" or "WAITING FOR GATE 2")
-                setStatus("AT GATE - REQUESTING ENTRY", Color3.fromRGB(255, 205, 110))
-                tryEnter(floor1Clear and ROUTES[2] or route)
-                task.wait(0.2)
-                continue
-            end
-
-            if atBoss then
-                local bossResult = updateBossPanel(route)
-                if bossResult == false then
+                if finished then
+                    Loot.stop()
+                    releaseKeys()
+                    lastProgressPosition = nil
                     if floor == 1 then
                         floor1Clear = true
-                        releaseKeys()
-                        setStatus("FLOOR 1 CLEAR - MOVING TO GATE 2", Color3.fromRGB(100, 230, 155))
+                        detour.zone = nil -- new destination
+                        setStatus(Loot.gaveUp and "Some loot could not be picked up. Going to gate 2."
+                            or "All loot collected. Going to gate 2.", Loot.gaveUp and THEME.gold or THEME.green)
                     else
                         floor2Clear = true
-                        releaseKeys()
-                        stage = "FLOOR 2 CLEAR: WAIT TOWN"
-                        setStatus("FLOOR 2 CLEAR - WAITING FOR TOWN")
+                        stage = "Floor 2 complete"
+                        setStatus("All loot collected.", THEME.green)
                     end
-                    task.wait(0.2)
-                    continue
                 end
-                local dodging = handleCircleDodge(route)
-                if not dodging then
-                    local liveBoss = findBossEntity(route)
-                    local bx, by = entityPosition(liveBoss)
-                    if bx and by then
-                        target = {x = bx, y = by}
-                        distance, dx, dy = distanceTo(target)
-                    end
-                    if distance <= CONFIG.BOSS_HOLD_DISTANCE then
-                        releaseKeys()
-                        stage = "BOSS FIGHT"
-                        setStatus("BOSS IN RANGE - AUTO-HIT ACTIVE", Color3.fromRGB(100, 230, 155))
-                        task.wait(CONFIG.MOVE_INTERVAL)
-                        continue
-                    end
-                else
-                    task.wait(CONFIG.MOVE_INTERVAL)
-                    continue
-                end
+                task.wait(CONFIG.MOVE_INTERVAL)
+                return
             end
-
-            moveToward(dx, dy)
-            setStatus(string.format("%s | DISTANCE: %.1f", stage, distance), Color3.fromRGB(110, 190, 255))
-
-            local x, y = getPosition()
-            if x and y then
-                if not lastProgressPosition then
-                    lastProgressPosition = Vector2.new(x, y)
-                    lastProgressTime = os.clock()
-                elseif (Vector2.new(x, y) - lastProgressPosition).Magnitude >= CONFIG.STUCK_DISTANCE then
-                    lastProgressPosition = Vector2.new(x, y)
-                    lastProgressTime = os.clock()
-                elseif os.clock() - lastProgressTime >= CONFIG.STUCK_TIMEOUT then
-                    releaseKeys()
-                    setStatus("MOVEMENT BLOCKED - CHECK PATH", Color3.fromRGB(255, 170, 100))
-                    task.wait(1)
-                    lastProgressPosition = nil
-                    lastProgressTime = os.clock()
-                end
-            end
-            task.wait(CONFIG.MOVE_INTERVAL)
         end
-        releaseKeys()
+
+        local target
+        if floor == 1 then
+            if currentZone == "Town" then
+                target = ROUTES[1].gate
+                stage = "Going to gate 1"
+            elseif currentZone == ROUTES[1].boss.zone then
+                if not floor1Clear then
+                    local bossResult = updateBossPanel(ROUTES[1])
+                    if isFightFinished(1, bossResult) then
+                        beginLootCollection()
+                        return
+                    end
+                end
+                -- Looting happens once per floor: later drops are other players' junk.
+                if floor1Clear then
+                    route = ROUTES[2]
+                    selectedRoute = route
+                    target = route.gate
+                    stage = "Going to gate 2"
+                else
+                    local liveBoss = findBossEntity(ROUTES[1])
+                    local bx, by = entityPosition(liveBoss)
+                    target = (bx and by) and {x = bx, y = by} or ROUTES[1].boss
+                    stage = "Floor 1"
+                end
+            else
+                releaseKeys()
+                setStatus("Waiting for the zone to change.")
+                task.wait(0.3)
+                return
+            end
+        else
+            if currentZone == ROUTES[2].gate.zone then
+                target = ROUTES[2].gate
+                stage = "Going to gate 2"
+            elseif currentZone == ROUTES[2].boss.zone then
+                local bossResult = updateBossPanel(ROUTES[2])
+                if isFightFinished(2, bossResult) then
+                    if floor2Clear then -- looted once, ignore later drops
+                        releaseKeys()
+                        stage = "Floor 2 complete"
+                        setStatus("All loot collected. Waiting to return to Town.", THEME.green)
+                        task.wait(0.3)
+                    else
+                        beginLootCollection()
+                    end
+                    return
+                end
+                local liveBoss = findBossEntity(ROUTES[2])
+                local bx, by = entityPosition(liveBoss)
+                target = (bx and by) and {x = bx, y = by} or ROUTES[2].boss
+                stage = "Floor 2"
+            elseif currentZone == "Town" then
+                -- handled at top of loop
+                task.wait(0.2)
+                return
+            else
+                releaseKeys()
+                setStatus("Waiting for the zone to change.")
+                task.wait(0.3)
+                return
+            end
+        end
+
+        if not target then task.wait(0.1) return end
+        local distance, dx, dy = distanceTo(target)
+        if distance == math.huge then
+            releaseKeys()
+            task.wait(0.2)
+            return
+        end
+
+        local atGate = (floor == 1 and currentZone == "Town") or
+            (floor == 1 and floor1Clear and currentZone == ROUTES[2].gate.zone) or
+            (floor == 2 and currentZone == ROUTES[2].gate.zone)
+        local atBoss = (floor == 1 and not floor1Clear and currentZone == ROUTES[1].boss.zone) or
+            (floor == 2 and currentZone == ROUTES[2].boss.zone)
+
+        if atGate and distance <= CONFIG.ARRIVAL_DISTANCE then
+            releaseKeys()
+            stage = floor1Clear and "Waiting for gate 2" or (floor == 1 and "Waiting for gate 1" or "Waiting for gate 2")
+            setStatus("At the gate. Asking to enter.", THEME.gold)
+            tryEnter(floor1Clear and ROUTES[2] or route)
+            task.wait(0.2)
+            return
+        end
+
+        if atBoss then
+            local bossResult = updateBossPanel(route)
+            if isFightFinished(floor, bossResult) then
+                beginLootCollection()
+                return
+            end
+            local liveBoss = findBossEntity(route)
+            local bx, by = entityPosition(liveBoss)
+            if bx and by then
+                target = {x = bx, y = by}
+                distance, dx, dy = distanceTo(target)
+            end
+            local hold = CONFIG.BOSS_HOLD_DISTANCE
+            if bx and by then
+                hold = CONFIG.BOSS_RANGE
+                target.center = route.boss
+                -- Without target.keep we hold our ground when the boss comes closer.
+                if CONFIG.BACK_OFF and hold > 30 then target.keep = hold - CONFIG.BOSS_RANGE_SLACK end
+            end
+            if Dodge.step(target, hold) then
+                stage = "Boss fight"
+                setStatus("Avoiding attacks.", THEME.gold)
+                lastProgressPosition = nil
+                task.wait(CONFIG.MOVE_INTERVAL)
+                return
+            end
+            if Dodge.backOff(target, hold, route.boss) then
+                stage = "Boss fight"
+                setStatus("Boss is too close. Backing off.", THEME.gold)
+                lastProgressPosition = nil
+                task.wait(CONFIG.MOVE_INTERVAL)
+                return
+            end
+            if distance <= hold then
+                releaseKeys()
+                stage = "Boss fight"
+                setStatus(string.format("Holding position, %.0f from the target.", distance), THEME.green)
+                lastProgressPosition = nil
+                task.wait(CONFIG.MOVE_INTERVAL)
+                return
+            end
+        end
+
+        -- Forget old detours in a new zone or once we are clearly getting closer.
+        if detour.zone ~= currentZone or distance < detour.best - 20 then
+            detour.zone, detour.best, detour.steps = currentZone, distance, 0
+        end
+        if os.clock() < detour.untilTime then
+            local side = detour.steps % 2 == 0 and 1 or -1
+            moveToward(-dy * side, dx * side)
+            setStatus("Walking around an obstacle.", THEME.gold)
+        else
+            moveToward(dx, dy)
+            setStatus(string.format("Moving, %.0f away.", distance), THEME.text)
+        end
+
+        local x, y = getPosition()
+        if x and y then
+            if not lastProgressPosition then
+                lastProgressPosition = Vector2.new(x, y)
+                lastProgressTime = os.clock()
+            elseif (Vector2.new(x, y) - lastProgressPosition).Magnitude >= CONFIG.STUCK_DISTANCE then
+                lastProgressPosition = Vector2.new(x, y)
+                lastProgressTime = os.clock()
+            elseif os.clock() - lastProgressTime >= CONFIG.STUCK_TIMEOUT then
+                detour.steps = detour.steps + 1
+                detour.untilTime = os.clock() + math.min(2.5, 0.4 + 0.2 * detour.steps)
+                lastProgressPosition = nil
+                lastProgressTime = os.clock()
+            end
+        end
+        task.wait(CONFIG.MOVE_INTERVAL)
+    end
+
+    -- Runs the ticks and restarts them when they crash or hang. All progress
+    -- lives outside step(), so a restart continues where it left off.
+    task.spawn(function()
+        while running and session == mySession do
+            local beat, problem, ended = os.clock(), nil, false
+            local worker = task.spawn(function()
+                while running and session == mySession and not ended do
+                    beat = os.clock()
+                    local ok, message = pcall(step)
+                    if not ok then
+                        problem = tostring(message)
+                        break
+                    end
+                end
+                ended = true
+            end)
+            while not ended and running and session == mySession
+                and os.clock() - beat < CONFIG.LOOP_TIMEOUT do
+                task.wait(0.1)
+            end
+            if running and session == mySession then
+                ended = true
+                pcall(task.cancel, worker)
+                forceReleaseKeys()
+                warn("[PE ERROR] raid loop restarted: " .. (problem or "no response"))
+                task.wait(0.2)
+            end
+        end
+        if session == mySession or not running then forceReleaseKeys() end
     end)
 end
 
@@ -1161,7 +2246,7 @@ gate2Button.MouseButton1Click:Connect(function()
 end)
 
 stopButton.MouseButton1Click:Connect(function()
-    stopNavigation("MANUALLY STOPPED")
+    stopNavigation("Stopped.")
 end)
 
 --==============================================================--
@@ -1176,275 +2261,13 @@ task.spawn(function()
 end)
 
 --==============================================================--
--- BOSS SKILL REPORT LOGGER (V8)
--- Hooks the game's BossSkillFx.play entry point, plus BossBomb.
---==============================================================--
-
-local SkillReport = {
-    entries = {},
-    total = 0,
-    hooked = false,
-    hookError = "NONE",
-    maxEntries = 120,
-}
-
-local SKILL_NAMES = {
-    S01 = "Rending Quake",
-    S02 = "Mire Flood",
-    S03 = "Reel-In Hook",
-    S04 = "Titan's Hammer",
-    S05 = "Magma Geysers",
-    S06 = "Star Corona",
-    S07 = "Fault Line",
-    S08 = "Tidal Rush",
-    S09 = "Focusing Lens",
-    S10 = "Entangling Moss",
-    S11 = "Tribunal Vines",
-    S12 = "Pressure Torrent",
-    S13 = "Urchin Mortar",
-    S14 = "Shell Spiral",
-    S15 = "Lost Echo",
-    S16 = "Signal Lattice",
-    S17 = "Counterweight Swing",
-    S18 = "Pressure Plates",
-    S19 = "Rib Cage",
-    S20 = "Crushing Leap",
-    S21 = "Dusk Lanterns",
-    S22 = "Storm Hook",
-}
-
-local function scalar(v)
-    local t = typeof(v)
-    if t == "Vector2" then return string.format("(%.2f, %.2f)", v.X, v.Y) end
-    if t == "Vector3" then return string.format("(%.2f, %.2f, %.2f)", v.X, v.Y, v.Z) end
-    if t == "Color3" then return string.format("Color3(%.2f,%.2f,%.2f)", v.R, v.G, v.B) end
-    if t == "Instance" then return v:GetFullName() end
-    if type(v) == "string" then return string.format("%q", v) end
-    if type(v) == "number" or type(v) == "boolean" or v == nil then return tostring(v) end
-    return "<" .. t .. ">"
-end
-
-local function compactTable(value, depth, seen)
-    if type(value) ~= "table" then return scalar(value) end
-    if depth > 2 then return "{...}" end
-    if seen[value] then return "<cycle>" end
-    seen[value] = true
-    local out, count = {}, 0
-    for k, v in pairs(value) do
-        count = count + 1
-        if count > 24 then table.insert(out, "..."); break end
-        table.insert(out, tostring(k) .. "=" .. compactTable(v, depth + 1, seen))
-    end
-    seen[value] = nil
-    table.sort(out)
-    return "{" .. table.concat(out, ", ") .. "}"
-end
-
-local function formatSkillPayload(data)
-    local keys = {}
-    for k in pairs(data) do table.insert(keys, tostring(k)) end
-    table.sort(keys)
-    local out = {}
-    for _, k in ipairs(keys) do
-        local v = data[k]
-        if k ~= "k" then
-            table.insert(out, k .. "=" .. compactTable(v, 0, {}))
-        end
-    end
-    return table.concat(out, " | ")
-end
-
-local function addSkillReport(kind, data)
-    if type(data) ~= "table" then return end
-    local key = tostring(data.k or data.def or kind)
-    local skillId = string.sub(key, 1, 3)
-    local skillName = SKILL_NAMES[skillId] or "Unmapped / Other FX"
-    local bossEntity = data.o and Entities and Entities.get and Entities.get(data.o)
-    local bossName = bossEntity and (bossEntity.name or bossEntity.def) or "Unknown source"
-    local stamp = os.date("%H:%M:%S")
-    local line = string.format(
-        "[%s] %s | %s | ID=%s | BOSS=%s | PAYLOAD: %s",
-        stamp, kind, skillName, key, tostring(bossName), formatSkillPayload(data)
-    )
-    SkillReport.total = SkillReport.total + 1
-    table.insert(SkillReport.entries, 1, line)
-    while #SkillReport.entries > SkillReport.maxEntries do
-        table.remove(SkillReport.entries)
-    end
-end
-
--- Separate compact report window so the navigator layout stays unchanged.
-local ReportGui = Instance.new("Frame")
-ReportGui.Name = "BossSkillReport"
-ReportGui.Size = UDim2.fromOffset(430, 390)
-ReportGui.Position = UDim2.new(1, -450, 0.5, -195)
-ReportGui.BackgroundColor3 = Color3.fromRGB(17, 20, 28)
-ReportGui.BorderSizePixel = 0
-ReportGui.Parent = Gui
-Instance.new("UICorner", ReportGui).CornerRadius = UDim.new(0, 9)
-local reportStroke = Instance.new("UIStroke")
-reportStroke.Color = Color3.fromRGB(75, 95, 130)
-reportStroke.Parent = ReportGui
-
-local reportTitle = Instance.new("TextLabel")
-reportTitle.BackgroundTransparency = 1
-reportTitle.Position = UDim2.fromOffset(12, 7)
-reportTitle.Size = UDim2.new(1, -24, 0, 24)
-reportTitle.Font = Enum.Font.GothamBold
-reportTitle.TextSize = 14
-reportTitle.TextXAlignment = Enum.TextXAlignment.Left
-reportTitle.TextColor3 = Color3.fromRGB(130, 190, 255)
-reportTitle.Text = "BOSS SKILL REPORT | LIVE"
-reportTitle.Parent = ReportGui
-
-local reportStatus = Instance.new("TextLabel")
-reportStatus.BackgroundTransparency = 1
-reportStatus.Position = UDim2.fromOffset(12, 31)
-reportStatus.Size = UDim2.new(1, -24, 0, 18)
-reportStatus.Font = Enum.Font.Gotham
-reportStatus.TextSize = 10
-reportStatus.TextXAlignment = Enum.TextXAlignment.Left
-reportStatus.TextColor3 = Color3.fromRGB(180, 190, 210)
-reportStatus.Text = "Hooking BossSkillFx..."
-reportStatus.Parent = ReportGui
-
-local reportScroll = Instance.new("ScrollingFrame")
-reportScroll.Position = UDim2.fromOffset(10, 54)
-reportScroll.Size = UDim2.new(1, -20, 1, -105)
-reportScroll.BackgroundColor3 = Color3.fromRGB(10, 13, 19)
-reportScroll.BorderSizePixel = 0
-reportScroll.ScrollBarThickness = 5
-reportScroll.CanvasSize = UDim2.new()
-reportScroll.Parent = ReportGui
-Instance.new("UICorner", reportScroll).CornerRadius = UDim.new(0, 6)
-
-local reportText = Instance.new("TextLabel")
-reportText.BackgroundTransparency = 1
-reportText.Position = UDim2.fromOffset(8, 7)
-reportText.Size = UDim2.new(1, -16, 0, 20)
-reportText.Font = Enum.Font.Code
-reportText.TextSize = 10
-reportText.TextColor3 = Color3.fromRGB(220, 225, 235)
-reportText.TextXAlignment = Enum.TextXAlignment.Left
-reportText.TextYAlignment = Enum.TextYAlignment.Top
-reportText.TextWrapped = true
-reportText.Text = "Waiting for boss skill events..."
-reportText.Parent = reportScroll
-
-local function reportButton(text, x, width, color)
-    local b = Instance.new("TextButton")
-    b.Position = UDim2.new(0, x, 1, -42)
-    b.Size = UDim2.fromOffset(width, 32)
-    b.BackgroundColor3 = color
-    b.BorderSizePixel = 0
-    b.Font = Enum.Font.GothamBold
-    b.TextSize = 11
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.Text = text
-    b.Parent = ReportGui
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-    return b
-end
-
-local copyReportButton = reportButton("COPY REPORT", 10, 130, Color3.fromRGB(45, 115, 185))
-local clearReportButton = reportButton("CLEAR", 148, 90, Color3.fromRGB(95, 75, 120))
-
-local function refreshSkillReport()
-    reportStatus.Text = string.format("HOOK: %s | EVENTS: %d | STORED: %d",
-        SkillReport.hooked and "ACTIVE" or "FAILED", SkillReport.total, #SkillReport.entries)
-    reportText.Text = #SkillReport.entries > 0
-        and table.concat(SkillReport.entries, "\n\n")
-        or "Waiting for boss skill events..."
-    task.defer(function()
-        reportScroll.CanvasSize = UDim2.fromOffset(0, reportText.TextBounds.Y + 18)
-    end)
-end
-
-copyReportButton.MouseButton1Click:Connect(function()
-    local content = "PIXEL EMPIRE BOSS SKILL REPORT\nTOTAL EVENTS: " .. SkillReport.total
-        .. "\n\n" .. table.concat(SkillReport.entries, "\n\n")
-    local copied = false
-    if type(setclipboard) == "function" then
-        copied = pcall(setclipboard, content)
-    elseif type(toclipboard) == "function" then
-        copied = pcall(toclipboard, content)
-    end
-    reportStatus.Text = copied and "REPORT COPIED TO CLIPBOARD" or "CLIPBOARD API UNAVAILABLE"
-end)
-
-clearReportButton.MouseButton1Click:Connect(function()
-    table.clear(SkillReport.entries)
-    SkillReport.total = 0
-    refreshSkillReport()
-end)
-
--- Hook BossSkillFx.play: the decompiled client module routes each incoming skill
--- through this function with payload.k (S01...S22 + optional suffix).
-do
-    local ok, result = pcall(function()
-        local module = require(Client:WaitForChild("BossSkillFx"))
-        assert(type(module) == "table" and type(module.play) == "function", "BossSkillFx.play unavailable")
-        if not module.__PE_skill_report_wrapped then
-            local originalPlay = module.play
-            module.play = function(data)
-                pcall(addSkillReport, "BOSS SKILL", data)
-                return originalPlay(data)
-            end
-            module.__PE_skill_report_wrapped = true
-        end
-        return true
-    end)
-    SkillReport.hooked = ok and result == true
-    if not ok then SkillReport.hookError = tostring(result) end
-end
-
--- Also record BossBomb payloads; these may be emitted separately from BossSkillFx.
-pcall(function()
-    Net.event("BossBomb").OnClientEvent:Connect(function(data)
-        pcall(addSkillReport, "BOSS CIRCLE", data)
-    end)
-end)
-
--- Draggable report window.
-do
-    local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
-    ReportGui.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = ReportGui.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
-    end)
-    ReportGui.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input
-        end
-    end)
-    UIS.InputChanged:Connect(function(input)
-        if dragging and input == dragInput then
-            local delta = input.Position - dragStart
-            ReportGui.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-        end
-    end)
-end
-
-task.spawn(function()
-    while Gui.Parent do
-        refreshSkillReport()
-        task.wait(0.25)
-    end
-end)
-
---==============================================================--
 -- CLEANUP
 --==============================================================--
 
 Gui.Destroying:Connect(function()
     running = false
+    for _, connection in ipairs(Loot.connections) do connection:Disconnect() end
+    for _, connection in ipairs(UI.connections) do connection:Disconnect() end
     session = session + 1
     releaseKeys()
 end)
@@ -1455,10 +2278,20 @@ end)
 
 updateDisplay()
 
-print("====================================")
-print(" PIXEL EMPIRE RAID NAVIGATOR V8")
-print(" Room Boss/Mini/Elite Scanner + Nearest Target Rotation + Multi-Circle Dodge + Raid Monitor")
-print(" Floor 1: RaidPhase / RaidWave")
-print(" Floor 2: R2Phase / R2Fight")
-print(" Targets: all boss/mini/elite entities; nearest live target; rotate on die; multiple BossBomb circles")
-print("====================================")
+-- Prints the numbers of our auto-attack, to help choose the boss distance.
+pcall(function()
+    local Config = ReplicatedStorage.Shared.Config
+    local class = require(Config.Classes).list[Store.data.class or "Novice"]
+    local skill = require(Config.Skills).list[class.skills.auto]
+    local fields = {}
+    for key, value in pairs(skill) do
+        if type(value) == "number" then
+            table.insert(fields, tostring(key) .. "=" .. tostring(value))
+        end
+    end
+    table.sort(fields)
+    print(string.format("[PE RANGE] %s %s: %s", tostring(Store.data.class),
+        tostring(class.skills.auto), table.concat(fields, " ")))
+end)
+
+print("[Pixel Empire] Auto Raid V13.3 loaded")
