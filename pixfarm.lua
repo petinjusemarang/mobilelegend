@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.2
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.3
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -10,6 +10,9 @@
 -- Route out : Sunken -> waystone -> Town -> Roman Port -> Gilded Glass
 --             -> Mossbound -> Duskhollow (only as far as there are bosses)
 -- Route back: waystone -> Town -> Roman Port -> Outer Port -> Sunken
+--
+-- Auto boss OFF: for characters that are too weak for bosses. It only farms at the
+-- spot, and walks back there after a death.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -40,6 +43,7 @@ local CONFIG = {
     AFK_X = 346.06,
     AFK_Y = 787,
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
+    AUTO_BOSS = true,          -- start value of the switch in the window
     MIN_MAPS = 3,              -- other maps that need a living boss before we leave
     KILL_MINIS = true,         -- also kill mini-bosses on the maps we visit
     NUDGE_EVERY = 240,         -- seconds between small steps while AFK
@@ -86,11 +90,37 @@ local MAP_NAMES = {
 -- STATE AND LOG
 --==============================================================--
 
-local STOPPED_TEXT = "Press Start. It reads the boss timers in Town first."
+-- The choices made in the window, one file per account.
+local Settings = { file = "pe_afkfarm_" .. Player.UserId .. ".json" }
+
+function Settings.load()
+    pcall(function()
+        if not isfile(Settings.file) then return end
+        local saved = game:GetService("HttpService"):JSONDecode(readfile(Settings.file))
+        if type(saved.autoBoss) == "boolean" then CONFIG.AUTO_BOSS = saved.autoBoss end
+        if tonumber(saved.minMaps) then
+            CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
+        end
+    end)
+end
+
+function Settings.save()
+    pcall(function()
+        writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
+            autoBoss = CONFIG.AUTO_BOSS, minMaps = CONFIG.MIN_MAPS }))
+    end)
+end
+
+Settings.load()
+
+local function stoppedText()
+    return CONFIG.AUTO_BOSS and "Press Start. It reads the boss timers in Town first."
+        or "Press Start. It only farms at the AFK spot."
+end
 local running = false
 local session = 0
 local touring = false
-local stage, status = "Stopped", STOPPED_TEXT
+local stage, status = "Stopped", stoppedText()
 local heldKeys = {}
 local moveToward, releaseKeys
 local keyCodes = {
@@ -1662,7 +1692,7 @@ local function onDeath()
     local fighting = Hunt.target and Hunt.target.slot
     Hunt.deaths[zone] = (Hunt.deaths[zone] or 0) + 1
     Log.add("died at " .. place() .. ", death " .. Hunt.deaths[zone] .. " on this map")
-    if Hunt.deaths[zone] < CONFIG.DEATH_LIMIT then return end
+    if not CONFIG.AUTO_BOSS or Hunt.deaths[zone] < CONFIG.DEATH_LIMIT then return end
     Hunt.deaths[zone] = 0
     for _, slot in ipairs(Timer.slots) do
         if slot.zone == zone and not slot.mini and (slot == fighting or Timer.isLive(slot)) then
@@ -1705,13 +1735,22 @@ local function step()
         Travel.gateAt, Travel.npcAt, Travel.npcDone, Travel.refused = nil, nil, nil, 0
     end
 
-    if table.find(FARM, zone) and Hunt.step(zone) then
+    if not CONFIG.AUTO_BOSS then
+        touring = false
+        if Hunt.target or Hunt.lootUntil then -- switched off during a fight
+            Hunt.reset()
+            Nav.reset()
+            Dodge.clear()
+        end
+    elseif table.find(FARM, zone) and Hunt.step(zone) then
         Hunt.atSpot = false
         return
     end
     Dodge.enabled = false
 
-    if zone == "Town" then
+    if not CONFIG.AUTO_BOSS then
+        -- No boss timers needed: straight to the farm spot.
+    elseif zone == "Town" then
         if Travel.askNpc() then return end
         -- Fresh timers: is the tour still worth it?
         if touring and Timer.liveMaps() < CONFIG.MIN_MAPS then
@@ -1725,7 +1764,7 @@ local function step()
         return
     end
 
-    if not touring and (zone == CONFIG.AFK_ZONE or zone == "Town") and Timer.liveMaps() >= CONFIG.MIN_MAPS then
+    if CONFIG.AUTO_BOSS and not touring and (zone == CONFIG.AFK_ZONE or zone == "Town") and Timer.liveMaps() >= CONFIG.MIN_MAPS then
         touring = true
         Hunt.deaths = {}
         Log.add("tour started, maps with a boss: " .. Timer.liveMaps())
@@ -1753,8 +1792,10 @@ local function step()
         return
     end
     releaseKeys()
-    setStatus("AFK farming", string.format("%d of %d other maps have a boss. Leaving at %d.",
-        Timer.liveMaps(), #FARM - 1, CONFIG.MIN_MAPS))
+    setStatus("AFK farming", CONFIG.AUTO_BOSS
+        and string.format("%d of %d other maps have a boss. Leaving at %d.",
+            Timer.liveMaps(), #FARM - 1, CONFIG.MIN_MAPS)
+        or string.format("Auto boss is off. Deaths so far: %d.", Hunt.deaths[zone] or 0))
     if os.clock() - Hunt.nudgeAt >= CONFIG.NUDGE_EVERY then
         Hunt.nudgeAt = os.clock()
         moveToward(100, 0)
@@ -1772,7 +1813,7 @@ local function stopFarm()
     Dodge.enabled = false
     Dodge.clear()
     releaseKeys()
-    setStatus("Stopped", STOPPED_TEXT)
+    setStatus("Stopped", stoppedText())
 end
 
 local function startFarm()
@@ -1832,7 +1873,7 @@ local ROW_HEIGHT = 19
 local TIMER_HEIGHT = 30 + #Timer.slots * ROW_HEIGHT + 4 * 5 + 6
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -1978,9 +2019,29 @@ do
     end
 end
 
+-- Hunt bosses, or only farm at the spot.
+do
+    local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 8, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Auto boss", 12, 0, 186, 34, 12, THEME.text)
+    local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
+    local function show()
+        switch.Text = CONFIG.AUTO_BOSS and "ON" or "OFF"
+        switch.BackgroundColor3 = CONFIG.AUTO_BOSS and THEME.green or THEME.line
+        switch.TextColor3 = CONFIG.AUTO_BOSS and THEME.goldText or THEME.text
+    end
+    show()
+    switch.MouseButton1Click:Connect(function()
+        CONFIG.AUTO_BOSS = not CONFIG.AUTO_BOSS
+        Log.add("auto boss " .. (CONFIG.AUTO_BOSS and "on" or "off"))
+        show()
+        Settings.save()
+        if not running then status = stoppedText() end
+    end)
+end
+
 -- How many maps need a boss before we leave.
 do
-    local y = 70 + TIMER_HEIGHT + 8
+    local y = 70 + TIMER_HEIGHT + 50
     local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 34)
     makeText(card, "Leave when maps with a boss", 12, 0, 186, 34, 12, THEME.text)
     local less = makeButton(card, "-", 206, 5, 28, 24, THEME.line, THEME.text)
@@ -1990,12 +2051,13 @@ do
     local function change(by)
         CONFIG.MIN_MAPS = math.clamp(CONFIG.MIN_MAPS + by, 1, #FARM - 1)
         value.Text = tostring(CONFIG.MIN_MAPS)
+        Settings.save()
     end
     less.MouseButton1Click:Connect(function() change(-1) end)
     more.MouseButton1Click:Connect(function() change(1) end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 50, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then stopFarm() else startFarm() end
 end)
@@ -2081,7 +2143,9 @@ local function updateDisplay()
     UI.start.BackgroundColor3 = running and THEME.red or THEME.gold
     UI.start.TextColor3 = running and THEME.text or THEME.goldText
 
-    if Timer.updatedAt then
+    if not CONFIG.AUTO_BOSS then
+        UI.source.Text, UI.source.TextColor3 = "Auto boss is off", THEME.muted
+    elseif Timer.updatedAt then
         local age = math.floor(os.clock() - Timer.updatedAt)
         UI.source.Text = "Read " .. (age < 60 and age .. " s ago" or (age // 60) .. " min ago")
         UI.source.TextColor3 = THEME.green
@@ -2108,7 +2172,7 @@ end)
 
 Log.add("loaded at " .. place() .. " RpOpen=" .. tostring(Player:GetAttribute("RpOpen"))
     .. " WsReturn=" .. tostring(Player:GetAttribute("WsReturn"))
-    .. " loot=" .. Loot.source .. " collision=" .. tostring(World.col ~= nil))
+    .. " autoBoss=" .. tostring(CONFIG.AUTO_BOSS) .. " loot=" .. Loot.source .. " collision=" .. tostring(World.col ~= nil))
 
 task.spawn(function()
     while Gui.Parent do
@@ -2124,4 +2188,4 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] AFK Farm V1.2 loaded")
+print("[Pixel Empire] AFK Farm V1.3 loaded")
