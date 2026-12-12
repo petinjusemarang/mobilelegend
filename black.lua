@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 1
+-- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 2
 -- Copy of autofarmraid.lua without Discord, plus the Reduce lag button.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
@@ -441,6 +441,8 @@ round(UI.light, 4)
 makeText(Header, "Auto Raid (test)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
+UI.log = makeButton(Header, "Log", WINDOW_WIDTH - 122, 7, 44, 26, THEME.card, THEME.muted)
+UI.log.TextSize = 12
 UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
 
 local Body = make("Frame", Main, {
@@ -895,6 +897,7 @@ function Dodge.add(from, to, distance, options)
         soft = options.soft or 8, -- extra room we like to have, but do not need
         step = options.step or 0.2,
         id = options.id,
+        center = options.center,
         kind = Dodge.kind or "?",
     })
 end
@@ -1094,7 +1097,7 @@ Dodge.byKey = {
         Dodge.add(windUp - CONFIG.DODGE_LEAD, CONFIG.SPIN_TIME,
             function(px, py)
                 return math.sqrt((px - e.x)^2 + (py - e.y)^2) - CONFIG.SPIN_DISTANCE
-            end, { margin = 0, soft = 0 })
+            end, { margin = 0, soft = 0, center = { x = e.x, y = e.y } })
     end,
     toss = function(e)
         local range, angle = num(e.r, 360), num(e.a, 0)
@@ -1428,12 +1431,46 @@ function Dodge.start(dash, px, py, direction)
                 { px + direction[1] * 100, py + direction[2] * 100 }, true)
         end)
     else
-        task.wait() -- it follows the keys held this frame
-        task.spawn(function() pcall(Me.dodge) end)
+        -- The game's dodge adds up the walk keys and the phone joystick. Keys pressed
+        -- just now may not count yet; then it would roll the way we face, which is
+        -- towards the boss. The joystick value counts at once and outweighs the keys.
+        task.spawn(function()
+            local stick = Me.touch
+            Me.touch = Vector2.new(direction[1], direction[2]) * 100
+            pcall(Me.dodge)
+            Me.touch = stick
+        end)
     end
+    Dodge.dashFrom = { x = px, y = py, at = now }
+    task.delay(dash.time + 0.05, function()
+        local x, y = getPosition()
+        if not x or not y then return end
+        Dodge.log(string.format("%s: %.0f of %.0f the planned way", dash.slot or "Space",
+            (x - px) * direction[1] + (y - py) * direction[2], dash.distance))
+    end)
 end
 
--- Are we inside the reach of the Scissor Spin? Logs how long getting out took.
+-- The server puts us back when it does not accept a movement.
+pcall(function()
+    table.insert(UI.connections, Net.event("ZoneChanged").OnClientEvent:Connect(function(data)
+        local from = Dodge.dashFrom
+        if type(data) == "table" and data.correct and tonumber(data.x) and tonumber(data.y)
+            and from and os.clock() - from.at < 2 then
+            Dodge.log(string.format("server put us back, %.0f from where the dash started",
+                math.sqrt((data.x - from.x)^2 + (data.y - from.y)^2)))
+        end
+    end))
+end)
+
+-- 1 = straight away from the middle of the spin, -1 = straight into it.
+function Dodge.outward(spin, px, py, direction)
+    local dx, dy = px - spin.center.x, py - spin.center.y
+    local length = math.sqrt(dx * dx + dy * dy)
+    if length < 1 then return 1 end
+    return (dx * direction[1] + dy * direction[2]) / length
+end
+
+-- Returns the Scissor Spin we are inside of, or nil. Logs how long getting out took.
 function Dodge.inSpin(px, py)
     local now = os.clock()
     for _, hazard in ipairs(Dodge.hazards) do
@@ -1445,7 +1482,7 @@ function Dodge.inSpin(px, py)
                     Dodge.log(string.format("spin: %.0f to go, hits in %.2f s", depth,
                         hazard.from + CONFIG.DODGE_LEAD - now))
                 end
-                return true
+                return hazard
             elseif Dodge.spin == hazard and Dodge.spinAt then
                 Dodge.log(string.format("spin: out after %.2f s, used: %s", now - Dodge.spinAt,
                     Dodge.used ~= "" and Dodge.used or "walking only"))
@@ -1453,7 +1490,7 @@ function Dodge.inSpin(px, py)
             end
         end
     end
-    return false
+    return nil
 end
 
 -- Cost of walking `walk` seconds in a direction and then standing still.
@@ -1506,10 +1543,13 @@ function Dodge.step(goal, hold)
     local best = Dodge.cost(samples, px, py, Dodge.directions[1], 0, speed, 0, nil, goal, hold, math.huge)
     local bestDirection = 0
     local lastCost = math.huge
+    local spinning = Dodge.inSpin(px, py)
     for index, direction in ipairs(Dodge.directions) do
         -- The last direction is compared below with a small tolerance.
         local tolerance = index == Dodge.lastDirection and 6 or 0
-        for _, walk in ipairs(Dodge.walkTimes) do
+        -- Never back into the spin; sideways is allowed, to get around a wall.
+        local allowed = not spinning or Dodge.outward(spinning, px, py, direction) >= -0.2
+        for _, walk in ipairs(allowed and Dodge.walkTimes or {}) do
             local cost = Dodge.cost(samples, px, py, direction, walk, speed, free[index],
                 nil, goal, hold, best + tolerance)
             if index == Dodge.lastDirection then lastCost = math.min(lastCost, cost) end
@@ -1525,7 +1565,6 @@ function Dodge.step(goal, hold)
     -- Walking is not enough: dash when the hit is close. The Scissor Spin leaves
     -- only half a second, so there we use every dash we have, one after another.
     local dash
-    local spinning = Dodge.inSpin(px, py)
     if spinning or (best >= 400 and samples[1].t <= 0.6) then
         local ready = Dodge.dashes()
         local plan = ready[1]
@@ -1535,7 +1574,10 @@ function Dodge.step(goal, hold)
         if plan then
             if spinning then best = math.huge end
             for index, direction in ipairs(Dodge.directions) do
-                for _, walk in ipairs(Dodge.walkTimes) do
+                -- Out of the spin a dash only goes away from the boss.
+                local allowed = not spinning
+                    or (Dodge.outward(spinning, px, py, direction) >= 0.5 and free[index] >= 30)
+                for _, walk in ipairs(allowed and Dodge.walkTimes or {}) do
                     local cost = Dodge.cost(samples, px, py, direction, walk, speed, free[index],
                         plan, goal, hold, best)
                     if cost < best then best, bestDirection, dash = cost, index, ready[1] end
@@ -3059,6 +3101,52 @@ do
 end
 
 --==============================================================--
+-- DASH LOG WINDOW
+-- The last dashes on screen, for phones where the log file is hard to reach.
+--==============================================================--
+
+do
+    local panel = make("Frame", Body, {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = THEME.window,
+        BorderSizePixel = 0,
+        Active = true, -- the buttons behind it cannot be pressed
+        Visible = false,
+        ZIndex = 50,
+    })
+    local text = makeText(panel, "", 12, 4, WINDOW_WIDTH - 24, 352, 11, THEME.text)
+    text.TextWrapped = true
+    text.TextYAlignment = Enum.TextYAlignment.Bottom
+    text.ZIndex = 51
+    local copy = makeButton(panel, "Copy all", 10, 366, 136, 44, THEME.gold, THEME.goldText)
+    local back = makeButton(panel, "Back", 154, 366, 136, 44, THEME.card, THEME.text)
+    copy.ZIndex, back.ZIndex = 51, 51
+
+    local function refresh()
+        local lines = Dodge.lines or {}
+        text.Text = #lines > 0 and table.concat(lines, "\n", math.max(1, #lines - 15))
+            or "No dash yet. Dashes against the spinning scissors on floor 2 appear here."
+    end
+    UI.log.MouseButton1Click:Connect(function()
+        if UI.minimized then return end
+        panel.Visible = not panel.Visible
+        copy.Text = "Copy all"
+        refresh()
+    end)
+    back.MouseButton1Click:Connect(function() panel.Visible = false end)
+    copy.MouseButton1Click:Connect(function()
+        local ok = pcall(function() setclipboard(table.concat(Dodge.lines or {}, "\n")) end)
+        copy.Text = ok and "Copied" or "Not supported"
+    end)
+    task.spawn(function()
+        while Gui.Parent do
+            if panel.Visible then refresh() end
+            task.wait(0.5)
+        end
+    end)
+end
+
+--==============================================================--
 -- LIVE MONITOR LOOP
 --==============================================================--
 
@@ -3108,4 +3196,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.6 black screen test 1 loaded")
+print("[Pixel Empire] Auto Raid V14.6 black screen test 2 loaded")
