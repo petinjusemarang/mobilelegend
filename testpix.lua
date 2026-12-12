@@ -5833,6 +5833,7 @@ local D = {
     wasOpen = false,
     lastRaidAt = os.time(),    -- last time a gate was open or we were in a raid
     simBusy = false,
+    simQuiet = false,          -- debug: act as if no raid ran for IDLE_MIN
     simGateUntil = 0,
     dry = false,
     leftAt = 0,
@@ -5913,6 +5914,7 @@ end
 --==============================================================--
 
 local function gateOpen()
+    if CFG.DEBUG and D.simQuiet then return false end
     if CFG.DEBUG and os.clock() < D.simGateUntil then return true, "simulated" end
     local ok, open = pcall(RaidMod.gateOpen)
     return ok and open == true
@@ -5932,12 +5934,15 @@ local function streak()
 end
 
 local function raidBusy()
+    if CFG.DEBUG and D.simQuiet then return false end
     if CFG.DEBUG and D.simBusy then return true, "simulated" end
     return streak() >= CFG.BUSY_COUNT
 end
 
 local function idleFor()
-    return os.time() - D.lastRaidAt
+    local idle = os.time() - D.lastRaidAt
+    if CFG.DEBUG and D.simQuiet then return math.max(idle, CFG.IDLE_MIN * 60), true end
+    return idle
 end
 
 -- Other members of our party, as Player objects.
@@ -6366,12 +6371,12 @@ makeSwitch(Body, y, "Debug mode", function()
     return CFG.DEBUG and "ON" or "OFF", CFG.DEBUG
 end, function()
     CFG.DEBUG = not CFG.DEBUG
-    if not CFG.DEBUG then D.simBusy, D.simGateUntil, D.dry = false, 0, false end
+    if not CFG.DEBUG then D.simBusy, D.simQuiet, D.simGateUntil, D.dry = false, false, 0, false end
 end)
 y = y + 38
 
 -- Debug tools.
-local DEBUG_HEIGHT = 32 + 6 + 32 + 6 + 32 + 6 + 92
+local DEBUG_HEIGHT = 32 + 6 + 32 + 6 + 32 + 6 + 32 + 6 + 92
 local DebugCard = make("Frame", Body, {
     Position = UDim2.fromOffset(0, y),
     Size = UDim2.fromOffset(W, DEBUG_HEIGHT),
@@ -6382,6 +6387,7 @@ do
         return D.simBusy and "BUSY" or "OFF", D.simBusy, D.simBusy and THEME.red or nil
     end, function()
         D.simBusy = not D.simBusy
+        if D.simBusy then D.simQuiet = false end
         log(D.simBusy and "DEBUG: raid busy simulated ON" or "DEBUG: raid busy simulated OFF")
     end)
     makeSwitch(DebugCard, 38, "Simulate gate open (60s)", function()
@@ -6393,13 +6399,22 @@ do
             log("DEBUG: gate simulation OFF")
         else
             D.simGateUntil = os.clock() + 60
+            D.simQuiet = false
             log("DEBUG: gate open simulated for 60s")
         end
     end)
-    makeSwitch(DebugCard, 76, "Dry run (decide, do not move)", function()
+    makeSwitch(DebugCard, 76, "Simulate raid quiet (" .. CFG.IDLE_MIN .. " min)", function()
+        return D.simQuiet and "QUIET" or "OFF", D.simQuiet, D.simQuiet and THEME.blue or nil
+    end, function()
+        D.simQuiet = not D.simQuiet
+        if D.simQuiet then D.simBusy, D.simGateUntil = false, 0 end
+        log(D.simQuiet and "DEBUG: raid quiet simulated ON (no gate, no busy, idle done)"
+            or "DEBUG: raid quiet simulated OFF")
+    end)
+    makeSwitch(DebugCard, 114, "Dry run (decide, do not move)", function()
         return D.dry and "ON" or "OFF", D.dry
     end, function() D.dry = not D.dry end)
-    local card = makeCard(DebugCard, 10, 114, W - 20, 86)
+    local card = makeCard(DebugCard, 10, 152, W - 20, 86)
     UIx.debugLog = makeText(card, "", 8, 4, W - 36, 78, 11, THEME.muted)
     UIx.debugLog.TextWrapped = true
     UIx.debugLog.TextYAlignment = Enum.TextYAlignment.Top
@@ -6513,7 +6528,10 @@ local function display()
             n > 0 and (", ends in " .. mmss(reset)) or "")
     UIx.values["Raid busy"].TextColor3 = busy and THEME.red or THEME.text
 
-    UIx.values["No raid for"].Text = string.format("%s / %d:00", mmss(idleFor()), CFG.IDLE_MIN)
+    local idle, simQuiet = idleFor()
+    UIx.values["No raid for"].Text = string.format("%s / %d:00%s", mmss(idle), CFG.IDLE_MIN,
+        simQuiet and " (simulated)" or "")
+    UIx.values["No raid for"].TextColor3 = idle >= CFG.IDLE_MIN * 60 and THEME.blue or THEME.text
 
     local inTower = baseZone() == "Tower"
     local mine = inTower and myFloor() or nil
