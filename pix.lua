@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V13.6
+-- PIXEL EMPIRE | AUTO RAID V13.8
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
 
@@ -511,6 +511,9 @@ do
     UI.gear.Size = UDim2.fromOffset(74, 18)
     UI.viewGear = makeButton(Body, "View", 94, 276, 46, 26, THEME.line, THEME.text)
     UI.viewGear.TextSize = 12
+    UI.runes.Size = UDim2.fromOffset(74, 18)
+    UI.viewRunes = makeButton(Body, "View", 238, 276, 46, 26, THEME.line, THEME.text)
+    UI.viewRunes.TextSize = 12
 end
 
 -- Start buttons while stopped, one Stop button while running.
@@ -1483,9 +1486,10 @@ local function updateDodgePanel()
 end
 
 --==============================================================--
--- EQUIPMENT FOUND
--- A window with the equipment picked up since Start. Weapon Damage is compared
--- with the weapon we wear, at the same + level: a fresh drop is always +0.
+-- EQUIPMENT AND RUNES FOUND
+-- A window with what was picked up since Start, one list for each.
+-- Equipment is sorted by Weapon Damage, which is also compared with the weapon
+-- we wear at the same + level: a fresh drop is always +0.
 -- Names, stats and tooltips come from the game's own ItemUtil and ItemText.
 --==============================================================--
 
@@ -1497,6 +1501,10 @@ local Drops = {
     signature = nil,
     checkedAt = 0,
     detail = nil,      -- the drop whose tooltip is open
+    runes = {},        -- { name = "Rune_...", amount }, newest first
+    runesChanged = false,
+    runeDetail = nil,  -- the rune whose tooltip is open
+    view = "gear",     -- which list the window shows: "gear" or "runes"
 }
 
 do
@@ -1729,6 +1737,21 @@ do
         toggleLock(drop)
     end
 
+    -- The game's tooltip: a list of { text, color, size }.
+    local function addTooltip(lines)
+        if type(lines) ~= "table" then
+            addLine(2, "The game's tooltip could not be read.", THEME.muted, 12)
+            return
+        end
+        for index, line in ipairs(lines) do
+            -- Socket icons and custom rows have no text.
+            if type(line) == "table" and type(line[1]) == "string" and line[1] ~= "" then
+                addLine(index + 1, line[1], typeof(line[2]) == "Color3" and line[2] or THEME.text,
+                    math.min(tonumber(line[3]) or 12, 15))
+            end
+        end
+    end
+
     local function showDetail(drop)
         Drops.detail = drop
         back.Visible = true
@@ -1745,25 +1768,15 @@ do
             addLine(1, drop.note, THEME.gold, 13)
         end
 
-        local lines = ItemText and ask(ItemText.item, drop.item, "en", {
+        addTooltip(ItemText and ask(ItemText.item, drop.item, "en", {
             level = Store.data.level,
             equipped = (wornFor(drop.item)),
-        })
-        if type(lines) ~= "table" then
-            addLine(2, "The game's tooltip could not be read.", THEME.muted, 12)
-            return
-        end
-        for index, line in ipairs(lines) do
-            -- Socket icons and custom rows have no text.
-            if type(line) == "table" and type(line[1]) == "string" and line[1] ~= "" then
-                addLine(index + 1, line[1], typeof(line[2]) == "Color3" and line[2] or THEME.text,
-                    math.min(tonumber(line[3]) or 12, 15))
-            end
-        end
+        }))
     end
 
     local function showList()
-        Drops.detail = nil
+        Drops.view = "gear"
+        Drops.detail, Drops.runeDetail = nil, nil
         back.Visible = false
         detailLock.Visible = false
         title.Text = "Equipment found"
@@ -1784,8 +1797,12 @@ do
             round(row, 8)
             local rarity = Items and Items.RARITY[drop.item.r]
             makeText(row, drop.name, 10, 5, 190, 18, 13, rarity and rarity.color or THEME.text, true)
-            makeText(row, drop.damage > 0 and (commas(drop.damage) .. " Weapon Damage")
-                or readable(drop.item.b.slot), 10, 24, 160, 16, 12, THEME.text)
+            if drop.damage > 0 then
+                makeText(row, commas(drop.damage) .. " damage", 10, 23, 138, 18, 14, THEME.gold, true)
+            else
+                makeText(row, drop.item.b.g == "weapon" and "Damage unknown" or readable(drop.item.b.slot),
+                    10, 24, 138, 16, 12, THEME.muted)
+            end
             local verdict, color = drop.note or "", THEME.muted
             if drop.upgrade then
                 verdict = (drop.percent and percentText(drop.percent) or "Upgrade")
@@ -1808,9 +1825,73 @@ do
         end
     end
 
+    local function runeTooltip(name)
+        return ItemText and ask(ItemText.stack, name, 1, "en")
+    end
+
+    local function showRune(rune)
+        Drops.runeDetail = rune
+        back.Visible = true
+        title.Text = "Details"
+        layout.Padding = UDim.new(0, 2)
+        clearRows()
+        addLine(1, string.format("%d found since Start", rune.amount), THEME.gold, 13)
+        addTooltip(runeTooltip(rune.name))
+    end
+
+    local function showRunes()
+        Drops.view = "runes"
+        Drops.detail, Drops.runeDetail = nil, nil
+        Drops.runesChanged = false
+        back.Visible = false
+        detailLock.Visible = false
+        title.Text = "Runes found"
+        layout.Padding = UDim.new(0, 6)
+        clearRows()
+        if #Drops.runes == 0 then
+            addLine(1, "Nothing yet. Runes picked up in the raid appear here.", THEME.muted, 12)
+            return
+        end
+        for index, rune in ipairs(Drops.runes) do
+            local row = make("TextButton", scroll, {
+                Size = UDim2.new(1, -8, 0, 46),
+                BackgroundColor3 = THEME.card,
+                BorderSizePixel = 0,
+                Text = "",
+                LayoutOrder = index,
+            })
+            round(row, 8)
+            -- Tooltip lines: 1 = name, 2 = rarity, 3 = kind of rune.
+            local lines = runeTooltip(rune.name)
+            local name = type(lines) == "table" and lines[1] or {}
+            local kind = type(lines) == "table" and (lines[3] or lines[2]) or {}
+            makeText(row, type(name[1]) == "string" and name[1] or readable(rune.name), 10, 5, 200, 18, 13,
+                typeof(name[2]) == "Color3" and name[2] or THEME.text, true)
+            makeText(row, type(kind[1]) == "string" and kind[1] or "", 10, 24, 200, 16, 12, THEME.muted)
+            local amount = makeText(row, "x" .. rune.amount, 212, 14, 54, 18, 14, THEME.gold, true)
+            amount.TextXAlignment = Enum.TextXAlignment.Right
+            row.MouseButton1Click:Connect(function() showRune(rune) end)
+        end
+    end
+
     -- Data -------------------------------------------------------
 
+    function Drops.addRune(name, amount)
+        local rune
+        for index, known in ipairs(Drops.runes) do
+            if known.name == name then
+                rune = table.remove(Drops.runes, index)
+                break
+            end
+        end
+        rune = rune or { name = name, amount = 0 }
+        rune.amount = rune.amount + amount
+        table.insert(Drops.runes, 1, rune)
+        Drops.runesChanged = true
+    end
+
     function Drops.clear()
+        Drops.runes, Drops.runesChanged, Drops.runeDetail = {}, true, nil
         Drops.list, Drops.upgrades, Drops.signature = {}, 0, nil
         Drops.detail = nil
     end
@@ -1836,12 +1917,9 @@ do
             autoLock(drop)
             if drop.upgrade then upgrades = upgrades + 1 end
         end
-        -- Upgrades stay on top, the rest is newest first.
+        -- Highest Weapon Damage first; armor and the like follow, newest first.
         table.sort(list, function(a, b)
-            if a.upgrade ~= b.upgrade then return a.upgrade end
-            if a.upgrade and (a.percent or math.huge) ~= (b.percent or math.huge) then
-                return (a.percent or math.huge) > (b.percent or math.huge)
-            end
+            if a.damage ~= b.damage then return a.damage > b.damage end
             return a.order > b.order
         end)
         for index = #list, Drops.max + 1, -1 do list[index] = nil end
@@ -1849,31 +1927,42 @@ do
         Drops.list, Drops.upgrades = list, upgrades
         local parts = {}
         for _, drop in ipairs(list) do
-            table.insert(parts, string.format("%s|%s|%s|%s", tostring(drop.uid), drop.name,
-                tostring(drop.note), drop.percent and percentText(drop.percent) or ""))
+            table.insert(parts, string.format("%s|%s|%s|%s|%s", tostring(drop.uid), drop.name,
+                tostring(drop.damage), tostring(drop.note), drop.percent and percentText(drop.percent) or ""))
         end
         if Drops.detail then paintLock(detailLock, Drops.detail) end
         for button, drop in pairs(lockButtons) do paintLock(button, drop) end
         local signature = table.concat(parts, ";")
-        if signature ~= Drops.signature and panel.Visible and not Drops.detail then
+        if not panel.Visible then return end
+        if Drops.view == "runes" then
+            if Drops.runesChanged and not Drops.runeDetail then showRunes() end
+        elseif signature ~= Drops.signature and not Drops.detail then
             Drops.signature = signature
             showList()
         end
     end
 
-    local function setOpen(open)
+    local function setOpen(open, view)
         panel.Visible = open
-        Drops.detail, Drops.signature = nil, nil
+        Drops.detail, Drops.runeDetail, Drops.signature = nil, nil, nil
         Drops.checkedAt = 0
         if open then
             place()
-            showList()
+            if view == "runes" then showRunes() else showList() end
         end
     end
 
-    UI.viewGear.MouseButton1Click:Connect(function() setOpen(not panel.Visible) end)
+    -- Opens a list, switches to it, or closes it when it is already showing.
+    UI.viewGear.MouseButton1Click:Connect(function()
+        setOpen(not (panel.Visible and Drops.view == "gear"), "gear")
+    end)
+    UI.viewRunes.MouseButton1Click:Connect(function()
+        setOpen(not (panel.Visible and Drops.view == "runes"), "runes")
+    end)
     close.MouseButton1Click:Connect(function() setOpen(false) end)
-    back.MouseButton1Click:Connect(showList)
+    back.MouseButton1Click:Connect(function()
+        if Drops.view == "runes" then showRunes() else showList() end
+    end)
     detailLock.MouseButton1Click:Connect(function()
         if not Drops.detail then return end
         toggleLock(Drops.detail)
@@ -1952,7 +2041,10 @@ function Stats.compare(count)
             if type(amount) == "number" and string.sub(tostring(name), 1, 5) == "Rune_" then
                 amounts[name] = amount
                 local gained = amount - (Stats.runeAmounts[name] or 0)
-                if count and gained > 0 then Stats.runes = Stats.runes + gained end
+                if count and gained > 0 then
+                    Stats.runes = Stats.runes + gained
+                    Drops.addRune(name, gained)
+                end
             end
         end
         Stats.runeAmounts = amounts
@@ -2712,4 +2804,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V13.6 loaded")
+print("[Pixel Empire] Auto Raid V13.8 loaded")
