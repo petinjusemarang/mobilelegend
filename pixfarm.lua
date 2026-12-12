@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.3
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.4
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -58,11 +58,9 @@ local CONFIG = {
     FIGHT_STALL = 120,         -- boss loses no health for this long: skip it
 
     BOSS_RANGE = 100,          -- distance kept from a boss (the game cannot aim past 185)
-    LOOT_RADIUS = 260,         -- drops this close to the dead boss are collected
     LOOT_TIME = 25,            -- at most this long per boss
-    LOOT_PASS = 8,             -- this close counts as passed (the game picks up within 14)
-    LOOT_APPEAR = 2,           -- time the drops get to appear after the kill
-    LOOT_QUIET = 0.3,          -- every drop passed for this long: done
+    LOOT_PASS = 8,             -- this close to where the boss died counts as passed
+    LOOT_APPEAR = 1,           -- time the drops get to appear after the kill
 
     MOVE_INTERVAL = 0.05,
     LOOP_TIMEOUT = 10,         -- farm loop silent for this long: restart it
@@ -493,80 +491,6 @@ function Timer.ask(force)
         Timer.pending = false
     end)
 end
-
---==============================================================--
--- LOOT DATA (the game's own LootView table, event mirror as fallback)
---==============================================================--
-
-local Loot = {
-    mirror = {},
-    source = "EVENTS",
-    gameTable = nil,
-    connections = UI.connections,
-}
-
--- LootView.clear() closes over exactly one table: the live drop list.
-pcall(function()
-    local LootView = require(Client:WaitForChild("LootView", 5))
-    local readUpvalues = (type(debug) == "table" and debug.getupvalues) or getupvalues
-    if type(readUpvalues) ~= "function" or type(LootView.clear) ~= "function" then return end
-    for _, value in pairs(readUpvalues(LootView.clear)) do
-        if type(value) == "table" and value ~= LootView then
-            Loot.gameTable = value
-            Loot.source = "GAME"
-            break
-        end
-    end
-end)
-
-local function isLootMate(userId)
-    local party = Store.party
-    if not userId or type(party) ~= "table" or type(party.members) ~= "table" then return false end
-    if party.share and party.share.loot == false then return false end
-    for _, member in ipairs(party.members) do
-        if member.userId == userId then return true end
-    end
-    return false
-end
-
--- Same ownership rules as LootView.make().
-local function isMyLoot(data)
-    if data.toss then
-        return data.toss ~= Player.UserId and not data.hold
-    end
-    return data.own == nil
-        or data.own == Player.UserId
-        or (data.pm == true and isLootMate(data.own))
-end
-
-local function mirrorAdd(data)
-    if type(data) == "table" and data.id ~= nil then
-        Loot.mirror[data.id] = { d = data, mine = isMyLoot(data) }
-    end
-end
-
--- Payload shapes are taken from LootView.init():
--- add {d}, take/expire/gone {ids}, sync {list} (adds/updates, not a full snapshot), clear
-pcall(function()
-    table.insert(Loot.connections, Net.event("Loot").OnClientEvent:Connect(function(payload)
-        if type(payload) ~= "table" then return end
-        if payload.t == "add" then
-            mirrorAdd(payload.d)
-        elseif payload.t == "sync" then
-            for _, data in ipairs(payload.list or {}) do mirrorAdd(data) end
-        elseif payload.t == "take" or payload.t == "expire" or payload.t == "gone" then
-            for _, id in ipairs(payload.ids or {}) do Loot.mirror[id] = nil end
-        elseif payload.t == "clear" then
-            table.clear(Loot.mirror)
-        end
-    end))
-    -- The game empties its list on a real zone change, so the mirror does too.
-    table.insert(Loot.connections, Net.event("ZoneChanged").OnClientEvent:Connect(function(data)
-        if type(data) == "table" and not data.update and not data.correct then
-            table.clear(Loot.mirror)
-        end
-    end))
-end)
 
 --==============================================================--
 -- DODGE
@@ -1455,15 +1379,14 @@ end
 local Hunt = {
     dead = {},         -- [entity id] = true
     deaths = {},       -- [zone] = how often we died there on this tour
-    passed = {},       -- [drop id] = true, we walked over it once
-    spots = {},        -- where bosses died whose drops we still collect
+    spots = {},        -- where bosses died and we still have to pass: { x, y, at }
     kills = 0,
     target = nil,
 }
 
 function Hunt.reset()
     Hunt.target, Hunt.waitAt, Hunt.lootUntil = nil, nil, nil
-    Hunt.passed, Hunt.spots = {}, {}
+    Hunt.spots = {}
 end
 
 -- The boss we are fighting, or else the nearest one we can see.
@@ -1498,47 +1421,24 @@ function Hunt.avoid(slot, why)
     Log.add("skipping " .. slot.zone .. " " .. slot.title .. ": " .. why)
 end
 
-function Hunt.nearSpot(x, y)
-    for _, spot in ipairs(Hunt.spots) do
-        if (x - spot.x)^2 + (y - spot.y)^2 <= CONFIG.LOOT_RADIUS^2 then return true end
-    end
-    return false
-end
-
--- One step of walking over the drops of the dead bosses. The game picks them up
--- by itself, so each drop is passed once; what stays behind was filtered out.
--- Returns true when done.
+-- One step of passing the places where bosses died, each once. The game picks up
+-- the drops by itself. Returns true when done.
 function Hunt.loot()
     local now = os.clock()
     if now >= Hunt.lootUntil then return true end
     local best, bestDistance
-    for id, entry in pairs(Loot.gameTable or Loot.mirror) do
-        local data = type(entry) == "table" and entry.mine and entry.d
-        if type(data) == "table" and not Hunt.passed[id] then
-            local x, y = tonumber(data.x), tonumber(data.y)
-            if x and y and Hunt.nearSpot(x, y) then
-                local distance = distanceTo(x, y)
-                if distance <= CONFIG.LOOT_PASS then
-                    Hunt.passed[id] = true
-                else
-                    if id == Hunt.lootId then distance = -1 end
-                    if not best or distance < bestDistance then
-                        best, bestDistance = { id = id, x = x, y = y }, distance
-                    end
-                end
-            end
-        end
+    for index, spot in ipairs(Hunt.spots) do
+        local distance = distanceTo(spot.x, spot.y)
+        if not best or distance < bestDistance then best, bestDistance = index, distance end
     end
-    if not best then
-        releaseKeys()
-        Hunt.quietAt = Hunt.quietAt or now
-        return now - Hunt.quietAt >= CONFIG.LOOT_QUIET and now - Hunt.killedAt >= CONFIG.LOOT_APPEAR
-    end
-    if Hunt.lootId ~= best.id then Nav.endPath = nil end -- a new drop gets its own time
-    Hunt.quietAt, Hunt.lootId = nil, best.id
+    if not best then return true end
+    local spot = Hunt.spots[best]
     -- Also true when a wall keeps us from getting closer.
-    if Nav.go(best.x, best.y, CONFIG.LOOT_PASS) then Hunt.passed[best.id] = true end
-    return false
+    if Nav.go(spot.x, spot.y, CONFIG.LOOT_PASS) and now - spot.at >= CONFIG.LOOT_APPEAR then
+        table.remove(Hunt.spots, best)
+        Nav.reset()
+    end
+    return #Hunt.spots == 0
 end
 
 function Hunt.fight(target)
@@ -1576,9 +1476,9 @@ function Hunt.finished(target)
     Log.add("killed " .. target.name .. " on " .. getZone())
     Hunt.kills = Hunt.kills + 1
     Hunt.target = nil
-    table.insert(Hunt.spots, { x = target.x, y = target.y })
     Hunt.killedAt = os.clock()
-    Hunt.lootUntil, Hunt.quietAt, Hunt.lootId = Hunt.killedAt + CONFIG.LOOT_TIME, nil, nil
+    table.insert(Hunt.spots, { x = target.x, y = target.y, at = Hunt.killedAt })
+    Hunt.lootUntil = Hunt.killedAt + CONFIG.LOOT_TIME
     Dodge.clear()
     Nav.reset()
     Timer.nextAt = math.min(Timer.nextAt, os.clock() + 10)
@@ -1605,7 +1505,7 @@ function Hunt.step(zone)
     end
     Dodge.enabled = false
     if Hunt.lootUntil then
-        setStatus("Collecting loot", "Picking up the boss drops.")
+        setStatus("Collecting loot", "Passing the place where the boss died.")
         if Hunt.loot() then
             Log.add(string.format("loot done after %.1f s", now - Hunt.killedAt))
             Hunt.lootUntil, Hunt.spots = nil, {}
@@ -2172,7 +2072,7 @@ end)
 
 Log.add("loaded at " .. place() .. " RpOpen=" .. tostring(Player:GetAttribute("RpOpen"))
     .. " WsReturn=" .. tostring(Player:GetAttribute("WsReturn"))
-    .. " autoBoss=" .. tostring(CONFIG.AUTO_BOSS) .. " loot=" .. Loot.source .. " collision=" .. tostring(World.col ~= nil))
+    .. " autoBoss=" .. tostring(CONFIG.AUTO_BOSS) .. " collision=" .. tostring(World.col ~= nil))
 
 task.spawn(function()
     while Gui.Parent do
@@ -2188,4 +2088,4 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] AFK Farm V1.3 loaded")
+print("[Pixel Empire] AFK Farm V1.4 loaded")
