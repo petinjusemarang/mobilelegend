@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.4
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.6
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -13,6 +13,8 @@
 --
 -- Auto boss OFF: for characters that are too weak for bosses. It only farms at the
 -- spot, and walks back there after a death.
+-- A boss that is still alive after 5 minutes of fighting turns Auto boss OFF by
+-- itself: the script walks back to the spot and only farms there from then on.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -56,8 +58,10 @@ local CONFIG = {
     DEATH_LIMIT = 2,           -- deaths on one map before its bosses are skipped
     DEATH_SKIP = 1200,         -- seconds to skip them
     FIGHT_STALL = 120,         -- boss loses no health for this long: skip it
+    BOSS_GIVE_UP = 300,        -- boss still alive after this many seconds: Auto boss OFF, go home
 
     BOSS_RANGE = 100,          -- distance kept from a boss (the game cannot aim past 185)
+    BOSS_RANGE_SLACK = 10,     -- walk back once the boss is this much closer
     LOOT_TIME = 25,            -- at most this long per boss
     LOOT_PASS = 8,             -- this close to where the boss died counts as passed
     LOOT_APPEAR = 1,           -- time the drops get to appear after the kill
@@ -1004,6 +1008,50 @@ function Dodge.step(goal, hold)
     return true
 end
 
+-- Backs away from a boss that came too close. Near the rim of the arena it
+-- circles around the boss instead of being chased into a wall.
+-- Returns false when we are far enough or there is nowhere better to go.
+function Dodge.backOff(boss, range, center)
+    local px, py = getPosition()
+    if not boss.keep or not px or not py then
+        Dodge.backing = false
+        return false
+    end
+    local distance = distanceTo(boss.x, boss.y)
+    -- Start at `keep`, stop just short of the full range, so we do not jitter.
+    if distance >= (Dodge.backing and range - 5 or boss.keep) then
+        Dodge.backing = false
+        return false
+    end
+
+    local free = Dodge.freeDistances(px, py, Dodge.speed() * 3 + 45)
+    local best, bestDirection
+    -- Only as far as needed: a longer step would make circling look better than
+    -- walking straight back.
+    local need = math.clamp(range - distance, 15, 40)
+    for index, direction in ipairs(Dodge.directions) do
+        local walk = math.min(free[index], need)
+        if walk >= 15 then
+            local x, y = px + direction[1] * walk, py + direction[2] * walk
+            local after = math.sqrt((x - boss.x)^2 + (y - boss.y)^2)
+            if after > distance + 2 then
+                local score = math.abs(range - after)
+                    + 0.15 * math.sqrt((x - center.x)^2 + (y - center.y)^2)
+                    + 3 * Dodge.outside(x, y, center)
+                    - (index == Dodge.backDirection and 6 or 0)
+                if not best or score < best then best, bestDirection = score, index end
+            end
+        end
+    end
+    Dodge.backing = bestDirection ~= nil
+    Dodge.backDirection = bestDirection
+    if not bestDirection then return false end
+    Dodge.logFar("backing off", px, py, center)
+    local direction = Dodge.directions[bestDirection]
+    moveToward(direction[1] * 100, direction[2] * 100)
+    return true
+end
+
 --==============================================================--
 -- PATH FINDING
 -- A* over the game's own collision map. The path only uses the eight directions
@@ -1382,7 +1430,23 @@ local Hunt = {
     spots = {},        -- where bosses died and we still have to pass: { x, y, at }
     kills = 0,
     target = nil,
+    fightSince = {},   -- [entity id] = when we started fighting it
 }
+
+-- The boss takes too long: Auto boss goes OFF and step() walks back to the spot.
+function Hunt.giveUp(target)
+    Log.add(string.format("%s still alive after %d s: auto boss off, back to the AFK spot",
+        target.name, CONFIG.BOSS_GIVE_UP))
+    CONFIG.AUTO_BOSS = false
+    touring = false
+    Hunt.reset()
+    Nav.reset()
+    Dodge.clear()
+    Dodge.enabled = false
+    releaseKeys()
+    Settings.save()
+    if UI.showAutoBoss then pcall(UI.showAutoBoss) end
+end
 
 function Hunt.reset()
     Hunt.target, Hunt.waitAt, Hunt.lootUntil = nil, nil, nil
@@ -1451,6 +1515,11 @@ function Hunt.fight(target)
         Nav.reset()
     end
     Hunt.target, Hunt.seenAt = target, now
+    Hunt.fightSince[target.key] = Hunt.fightSince[target.key] or now
+    if now - Hunt.fightSince[target.key] > CONFIG.BOSS_GIVE_UP then
+        Hunt.giveUp(target)
+        return
+    end
     Dodge.enabled = true
     local health = tonumber(target.entity.hpFrac) or 1
     if health < Hunt.low - 0.001 then Hunt.low, Hunt.lowAt = health, now end
@@ -1463,7 +1532,10 @@ function Hunt.fight(target)
 
     local distance = distanceTo(target.x, target.y)
     setStatus("Boss fight", string.format("%s, %.1f%% health, %.0f away.", target.name, health * 100, distance))
-    if Dodge.step({ x = target.x, y = target.y, center = Hunt.center }, CONFIG.BOSS_RANGE) then
+    local goal = { x = target.x, y = target.y, center = Hunt.center,
+        keep = CONFIG.BOSS_RANGE - CONFIG.BOSS_RANGE_SLACK }
+    if Dodge.step(goal, CONFIG.BOSS_RANGE)
+        or Dodge.backOff(goal, CONFIG.BOSS_RANGE, Hunt.center) then
         Nav.reset()
     elseif distance <= CONFIG.BOSS_RANGE then
         releaseKeys()
@@ -1722,6 +1794,7 @@ local function startFarm()
     local mySession = session
     running, touring = true, false
     Hunt.zone, Hunt.atSpot, Hunt.deaths, Hunt.wasDead = nil, false, {}, false
+    Hunt.fightSince = {}
     Hunt.reset()
     Nav.reset()
     Log.add("start at " .. place())
@@ -1930,6 +2003,7 @@ do
         switch.TextColor3 = CONFIG.AUTO_BOSS and THEME.goldText or THEME.text
     end
     show()
+    UI.showAutoBoss = show
     switch.MouseButton1Click:Connect(function()
         CONFIG.AUTO_BOSS = not CONFIG.AUTO_BOSS
         Log.add("auto boss " .. (CONFIG.AUTO_BOSS and "on" or "off"))
@@ -2088,4 +2162,4 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] AFK Farm V1.4 loaded")
+print("[Pixel Empire] AFK Farm V1.5 loaded")
