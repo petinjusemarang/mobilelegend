@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 7
+-- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 8
 -- Copy of autofarmraid.lua without Discord, plus the Reduce lag button.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
@@ -440,7 +440,7 @@ UI.light = make("Frame", Header, {
 })
 round(UI.light, 4)
 
-makeText(Header, "Auto Raid (test 7)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
+makeText(Header, "Auto Raid (test 8)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.log = makeButton(Header, "Log", WINDOW_WIDTH - 122, 7, 44, 26, THEME.card, THEME.muted)
@@ -742,6 +742,10 @@ local function findBossEntity(route)
             local d = math.huge
             if ex and ey and px and py then
                 d = math.sqrt((ex - px)^2 + (ey - py)^2)
+                -- Floor 2: something in the room goes before something at the far walls.
+                if route == ROUTES[2] and math.sqrt((ex - route.boss.x)^2 + (ey - route.boss.y)^2) > 400 then
+                    d = d + 10000
+                end
             end
             table.insert(ranked, {
                 id = id,
@@ -1645,6 +1649,8 @@ function Dodge.backOff(boss, range, center)
 
     local free = Dodge.freeDistances(px, py, Dodge.speed() * 3 + 45)
     local best, bestDirection
+    -- Already chased out of the room: going around the boss, back in, is fine too.
+    local chased = Dodge.outside(px, py, center) > 40
     -- Only as far as needed: a longer step would make circling look better than
     -- walking straight back.
     local need = math.clamp(range - distance, 15, 40)
@@ -1653,7 +1659,7 @@ function Dodge.backOff(boss, range, center)
         if walk >= 15 then
             local x, y = px + direction[1] * walk, py + direction[2] * walk
             local after = math.sqrt((x - boss.x)^2 + (y - boss.y)^2)
-            if after > distance + 2 then
+            if after > distance + 2 or (chased and after >= 70) then
                 local score = math.abs(range - after)
                     + 0.15 * math.sqrt((x - center.x)^2 + (y - center.y)^2)
                     + 3 * Dodge.outside(x, y, center)
@@ -2380,6 +2386,127 @@ moveToward = function(dx, dy)
     holdKey("S", vertical and dy > 0)
 end
 
+-- Keeps the game's input equal to ours. A walk key or the phone joystick that the
+-- game still counts as held sends us into a wall for good, because we believe it
+-- is released and never release it again. Runs every tick of the raid loop.
+Dodge.input = { wrong = 0, blocked = 0 }
+pcall(function() Dodge.input.kit = require(Client:WaitForChild("UI", 5):WaitForChild("Kit", 5)) end)
+
+-- One line with everything that can make us walk.
+function Dodge.describe()
+    local x, y = getPosition()
+    local ours, real = "", ""
+    for _, name in ipairs({ "W", "A", "S", "D" }) do
+        if heldKeys[name] then ours = ours .. name end
+        pcall(function() if UIS:IsKeyDown(keyCodes[name]) then real = real .. name end end)
+    end
+    local effects = {}
+    pcall(function()
+        for _, effect in ipairs(require(Client:WaitForChild("Status", 1)).mine()) do
+            table.insert(effects, tostring(effect.key))
+        end
+    end)
+    local stick = Me.touch
+    local goal = Dodge.goal
+    return string.format("at %.0f,%.0f | target %s | keys %s, game has %s | stick %.1f,%.1f%s | effects %s | %s",
+        x or 0, y or 0,
+        goal and string.format("%s at %.0f,%.0f", tostring(targetBossName), goal.x, goal.y) or "none",
+        ours ~= "" and ours or "-", real ~= "" and real or "-",
+        typeof(stick) == "Vector2" and stick.X or 0, typeof(stick) == "Vector2" and stick.Y or 0,
+        Dodge.input.kit and Dodge.input.kit.stickTouch and " (finger on it)" or "",
+        #effects > 0 and table.concat(effects, ",") or "none", tostring(UI.status.Text))
+end
+
+function Dodge.repair(reason)
+    local now, input = os.clock(), Dodge.input
+    if now - (input.repairAt or -10) < 2 then return end
+    input.repairAt = now
+    if now - (input.loggedAt or -10) >= 5 then
+        input.loggedAt = now
+        Dodge.log("WALK: " .. reason .. " | " .. Dodge.describe())
+    end
+    -- Press and release: a release alone may be dropped for a key already "up".
+    for name, code in pairs(keyCodes) do
+        local ok, down = pcall(function() return UIS:IsKeyDown(code) end)
+        if ok and down then
+            pcall(function()
+                VIM:SendKeyEvent(true, code, false, game)
+                VIM:SendKeyEvent(false, code, false, game)
+            end)
+        end
+    end
+    forceReleaseKeys()
+    if not (input.kit and input.kit.stickTouch) then Me.touch = Vector2.zero end
+    pcall(function() require(Client:WaitForChild("TapMove", 1)).stop() end)
+end
+
+function Dodge.guard()
+    local now, input = os.clock(), Dodge.input
+    local x, y = getPosition()
+    if not x or not y then return end
+    -- The real joystick never goes past 1; our dash uses 100 for an instant.
+    if typeof(Me.touch) == "Vector2" and Me.touch.Magnitude > 1.5 then Me.touch = Vector2.zero end
+
+    -- 1. The game's keys differ from ours for half a second.
+    local different = {}
+    for name, code in pairs(keyCodes) do
+        local ok, down = pcall(function() return UIS:IsKeyDown(code) end)
+        if ok and down ~= (heldKeys[name] == true) then
+            table.insert(different, name .. (down and " stuck down" or " not pressed"))
+        end
+    end
+    input.keysSince = #different > 0 and (input.keysSince or now) or nil
+    if input.keysSince and now - input.keysSince >= 0.5 then
+        input.keysSince = nil
+        Dodge.repair("key " .. table.concat(different, ", "))
+    end
+
+    -- 2. Where we go is not where the keys point.
+    local zone = getZone()
+    local last = input.last
+    if not last or last.zone ~= zone or now - last.at > 0.5 or now < (Dodge.dashUntil or 0) + 0.2
+        or (input.kit and input.kit.stickTouch) then
+        input.window, input.wrong, input.blocked = nil, 0, 0
+    else
+        local window = input.window or { x = last.x, y = last.y, at = last.at, ex = 0, ey = 0 }
+        input.window = window
+        local dx = (heldKeys.D and 1 or 0) - (heldKeys.A and 1 or 0)
+        local dy = (heldKeys.S and 1 or 0) - (heldKeys.W and 1 or 0)
+        local length = math.max(math.sqrt(dx * dx + dy * dy), 1)
+        local step = Dodge.speed() * (now - last.at)
+        window.ex, window.ey = window.ex + dx / length * step, window.ey + dy / length * step
+        if now - window.at >= 0.6 then
+            input.window = nil
+            local mx, my = x - window.x, y - window.y
+            local moved = math.sqrt(mx * mx + my * my)
+            local wanted = math.sqrt(window.ex^2 + window.ey^2)
+            local along = wanted > 0 and (mx * window.ex + my * window.ey) / wanted or 0
+            local wrong = (wanted < 5 and moved > 20) or (wanted > 20 and along < -10)
+            input.wrong = wrong and input.wrong + 1 or 0
+            input.blocked = (wanted > 20 and moved < 4) and input.blocked + 1 or 0
+            if input.wrong >= 2 then
+                input.wrong = 0
+                Dodge.repair(string.format("moved %.0f,%.0f but wanted %.0f,%.0f", mx, my, window.ex, window.ey))
+            elseif input.blocked >= 4 then
+                input.blocked = 0
+                Dodge.repair("pushing against a wall")
+            end
+        end
+    end
+    input.last = { x = x, y = y, at = now, zone = zone }
+
+    -- 3. Far from the middle of the floor 2 room, after the fight there has begun.
+    if zone ~= Raid2.ZONE then
+        input.arrived = false
+    elseif math.sqrt((x - ROUTES[2].boss.x)^2 + (y - ROUTES[2].boss.y)^2) <= CONFIG.ARENA_RADIUS then
+        input.arrived = true
+    elseif input.arrived and Dodge.outside(x, y, ROUTES[2].boss) > 100
+        and now - (input.farAt or -10) >= 5 then
+        input.farAt = now
+        Dodge.log("FAR: " .. Dodge.describe())
+    end
+end
+
 
 --==============================================================--
 -- LOOT COLLECTION
@@ -2714,6 +2841,7 @@ local function startRoute(startFloor)
             task.wait(0.5)
             return
         end
+        Dodge.guard()
 
         local currentZone = getZone()
 
@@ -2926,6 +3054,7 @@ local function startRoute(startFloor)
                 -- Without target.keep we hold our ground when the boss comes closer.
                 if CONFIG.BACK_OFF and hold > 30 then target.keep = hold - CONFIG.BOSS_RANGE_SLACK end
             end
+            Dodge.goal = target
             if Dodge.step(target, hold) then
                 stage = "Boss fight"
                 setStatus("Avoiding attacks.", THEME.gold)
@@ -3270,4 +3399,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.6 black screen test 7 loaded")
+print("[Pixel Empire] Auto Raid V14.6 black screen test 8 loaded")
