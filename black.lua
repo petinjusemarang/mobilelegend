@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 6
+-- PIXEL EMPIRE | AUTO RAID V14.6 - BLACK SCREEN TEST 7
 -- Copy of autofarmraid.lua without Discord, plus the Reduce lag button.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 --==============================================================--
@@ -440,7 +440,7 @@ UI.light = make("Frame", Header, {
 })
 round(UI.light, 4)
 
-makeText(Header, "Auto Raid (test 6)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
+makeText(Header, "Auto Raid (test 7)", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.log = makeButton(Header, "Log", WINDOW_WIDTH - 122, 7, 44, 26, THEME.card, THEME.muted)
@@ -2632,6 +2632,7 @@ local function tryEnter(route)
     end
 
     lastRequest = os.clock()
+    local zone = getZone()
 
     local ok, accepted, reason = pcall(function()
         return Store.request(route.gate.action)
@@ -2645,7 +2646,10 @@ local function tryEnter(route)
         return
     end
 
-    if accepted then
+    -- The game asks by itself too when we walk up to the gate. When its request was
+    -- first we are already inside, and ours is refused as "too far".
+    local away = distanceTo(Gate.spot(route))
+    if accepted or getZone() ~= zone or away > 100 then
         setStatus(
             "Entering the gate.",
             THEME.green
@@ -2653,7 +2657,7 @@ local function tryEnter(route)
     elseif Gate.isOpen(route) then
         Gate.stepUntil = os.clock() + CONFIG.GATE_STEP_OFF
         Dodge.log(string.format("gate: refused (%s), %.0f from the middle. Stepping off and back on.",
-            tostring(reason or "no reason"), (distanceTo(Gate.spot(route)))))
+            tostring(reason or "no reason"), away))
         setStatus("The gate did not let us in (" .. tostring(reason or "no reason")
             .. "). Stepping back on it.", THEME.gold)
     else
@@ -3266,4 +3270,4 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.6 black screen test 6 loaded")
+print("[Pixel Empire] Auto Raid V14.6 black screen test 7 loaded")
