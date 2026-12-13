@@ -6,11 +6,12 @@
 --   PARTY : GUARDIAN stays in the Tower, joins the raid only when raids are busy
 --           (3 openings in a row, each within 12 min). RAIDER raids and rejoins the
 --           party run when idle; with EFFICIENCY on also for floors 85/90/95/100.
+-- One window with tabs: Director, Raid, Tower.
 -- Debug mode: simulate "raid busy" or an open gate, and a dry run.
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
 
-local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, director = false }
+local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, director = false }
 
 local RaidMod = (function()
 --==============================================================--
@@ -1874,6 +1875,7 @@ do
 
     -- Beside the main window, on the side that has room.
     local function place()
+        if Hooks.placePanel then Hooks.placePanel(panel) return end
         local camera = workspace.CurrentCamera
         local screen = camera and camera.ViewportSize.X or 0
         local position = Main.Position
@@ -3847,6 +3849,9 @@ return {
     gateLeft = function() return getRemaining(Raid.ATTR_UNTIL) end,
     raidZones = { [ROUTES[1].boss.zone] = true, [ROUTES[2].boss.zone] = true },
     floor2Zone = ROUTES[2].boss.zone,
+    gui = Gui,
+    main = Main,
+    hide = { UI.minimize, UI.close },
 }
 end)()
 
@@ -5911,6 +5916,9 @@ return {
     stop = function(text) if running then stopFarm(text) end end,
     running = function() return running end,
     floor = function() return Info.floor end,
+    gui = Gui,
+    main = Main,
+    hide = { UI.minimize, UI.close },
 }
 end)()
 
@@ -5959,6 +5967,7 @@ local D = {
     simQuiet = false,          -- debug: act as if no raid ran for IDLE_MIN
     simGateUntil = 0,
     dry = false,
+    tab = "director",         -- page shown in the window
     leftAt = 0,
     startAt = 0,
     doorFloor = nil,
@@ -5978,7 +5987,7 @@ local function saveSettings()
         writefile(FILE, HttpService:JSONEncode({
             mode = CFG.MODE, role = CFG.ROLE, eff = CFG.EFFICIENCY, debug = CFG.DEBUG,
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
-            openings = D.openings, lastRaid = D.lastRaidAt,
+            openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
         }))
     end)
 end
@@ -5993,6 +6002,7 @@ local function loadSettings()
         if type(saved.eff) == "boolean" then CFG.EFFICIENCY = saved.eff end
         if type(saved.debug) == "boolean" then CFG.DEBUG = saved.debug end
         if type(saved.dry) == "boolean" then D.dry = saved.dry end
+        if saved.tab == "director" or saved.tab == "raid" or saved.tab == "tower" then D.tab = saved.tab end
         if tonumber(saved.idle) then CFG.IDLE_MIN = math.clamp(tonumber(saved.idle), 1, 60) end
         if tonumber(saved.commit) then CFG.COMMIT_FLOOR = math.clamp(tonumber(saved.commit), 1, 100) end
         if type(saved.openings) == "table" then
@@ -6318,8 +6328,9 @@ local THEME = {
     blue = Color3.fromRGB(110, 160, 230),
 }
 
-local W = 310
+local W = 330
 local HEADER = 40
+local TABS = 34             -- tab bar under the header
 local UIx = { connections = {}, minimized = false }
 
 local function make(class, parent, props)
@@ -6411,7 +6422,7 @@ UIx.minimize = makeButton(Header, "-", W - 72, 7, 28, 26, THEME.card, THEME.mute
 UIx.close = makeButton(Header, "X", W - 38, 7, 28, 26, THEME.card, THEME.muted)
 
 local Body = make("Frame", Main, {
-    Position = UDim2.fromOffset(0, HEADER),
+    Position = UDim2.fromOffset(0, HEADER + TABS),
     Size = UDim2.fromOffset(W, 360),
     BackgroundTransparency = 1,
 })
@@ -6557,12 +6568,98 @@ end
 UIx.start = makeButton(Body, "Start", 10, y, W - 20, 42, THEME.gold, THEME.goldText)
 UIx.start.TextSize = 14
 
-local function layout()
+--==============================================================--
+-- TABS
+-- One window: this page, and the raid and Tower windows moved in as pages.
+--==============================================================--
+
+local layout
+local TAB_NAMES = { "director", "raid", "tower" }
+local TAB_TITLES = { director = "Director", raid = "Raid", tower = "Tower" }
+local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
+local pages = {}
+UIx.tabs = {}
+
+do
+    local width = math.floor((W - 20 - 2 * 6) / 3)
+    for index, name in ipairs(TAB_NAMES) do
+        local button = makeButton(Main, TAB_TITLES[name], 10 + (index - 1) * (width + 6), HEADER,
+            width, 26, THEME.card, THEME.text)
+        button.TextSize = 13
+        button.MouseButton1Click:Connect(function()
+            D.tab = name
+            saveSettings()
+            layout()
+        end)
+        UIx.tabs[name] = button
+    end
+end
+
+-- The loot list of the raid page opens beside this window.
+Hooks.placePanel = function(panel)
+    UIx.panel = panel
+    local at, size = Main.AbsolutePosition, Main.AbsoluteSize
+    local width = panel.AbsoluteSize.X > 0 and panel.AbsoluteSize.X or 300
+    local x = at.X - width - 8
+    if x < 0 then x = at.X + size.X + 8 end
+    panel.Position = UDim2.fromOffset(x, at.Y + size.Y / 2)
+end
+table.insert(UIx.connections, Main:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
+    if UIx.panel and UIx.panel.Visible then Hooks.placePanel(UIx.panel) end
+end))
+table.insert(UIx.connections, Main:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+    if UIx.panel and UIx.panel.Visible then Hooks.placePanel(UIx.panel) end
+end))
+
+local function embed(name, module)
+    local frame = type(module) == "table" and module.main
+    if typeof(frame) ~= "Instance" then return end
+    for _, button in ipairs(module.hide or {}) do button.Visible = false end
+    for _, class in ipairs({ "UIScale", "UIStroke" }) do
+        local child = frame:FindFirstChildOfClass(class)
+        if child then child:Destroy() end
+    end
+    frame.BackgroundTransparency = 1
+    frame.AnchorPoint = Vector2.zero
+    local spot = UDim2.fromOffset(math.floor((W - frame.Size.X.Offset) / 2), HEADER + TABS - 6)
+    frame.Position = spot
+    frame.Parent = Main
+    -- Its own header can still be dragged: the page stays where it is.
+    table.insert(UIx.connections, frame:GetPropertyChangedSignal("Position"):Connect(function()
+        if frame.Position ~= spot then frame.Position = spot end
+    end))
+    pages[name] = frame
+end
+for name, module in pairs(TAB_MODULES) do
+    local ok, problem = pcall(embed, name, module)
+    if not ok then warn("[PE DIRECTOR] tab " .. name .. ": " .. tostring(problem)) end
+end
+
+layout = function()
+    local tab = pages[D.tab] and D.tab or "director"
     local startY = y + (CFG.DEBUG and DEBUG_HEIGHT or 0)
     DebugCard.Visible = CFG.DEBUG
     UIx.start.Position = UDim2.fromOffset(10, startY)
-    local height = HEADER + startY + 42 + 10
-    Body.Size = UDim2.fromOffset(W, height - HEADER)
+    Body.Size = UDim2.fromOffset(W, startY + 42 + 10)
+    local height = HEADER + TABS + startY + 42 + 10
+    if tab ~= "director" then
+        height = HEADER + TABS - 6 + pages[tab].Size.Y.Offset + 4
+    end
+    Body.Visible = tab == "director" and not UIx.minimized
+    for name, frame in pairs(pages) do frame.Visible = name == tab and not UIx.minimized end
+    for name, button in pairs(UIx.tabs) do
+        local module = TAB_MODULES[name]
+        local busy = name == "director" and D.on
+        if module then
+            local ok, on = pcall(module.running)
+            busy = ok and on
+        end
+        local active = name == tab
+        button.Visible = name == "director" or pages[name] ~= nil
+        button.BackgroundColor3 = active and THEME.gold or THEME.card
+        button.TextColor3 = active and THEME.goldText or (busy and THEME.green or THEME.text)
+    end
+    if UIx.panel and (tab ~= "raid" or UIx.minimized) then UIx.panel.Visible = false end
     Main.Size = UDim2.fromOffset(W, UIx.minimized and HEADER or height)
     local camera = workspace.CurrentCamera
     local screen = camera and camera.ViewportSize.Y or 0
@@ -6686,6 +6783,10 @@ end
 Gui.Destroying:Connect(function()
     stopAll("Closed.")
     for _, connection in ipairs(UIx.connections) do connection:Disconnect() end
+    -- The raid and Tower modules clean up when their own windows go.
+    for _, module in pairs(TAB_MODULES) do
+        pcall(function() module.gui:Destroy() end)
+    end
     saveSettings()
     saveLog(true)
 end)
