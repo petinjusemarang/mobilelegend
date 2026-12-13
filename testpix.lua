@@ -10,7 +10,7 @@
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
 
-local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, director = false }
+local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, director = false }
 
 local RaidMod = (function()
 --==============================================================--
@@ -3852,7 +3852,7 @@ end)()
 
 local TowerMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TOWER V1.1
+-- PIXEL EMPIRE | AUTO TOWER V1.2
 -- Climbs the Tower by itself:
 --   Town: walks to the Tower keeper, starts a solo run from the highest floor
 --         the game lets you skip to (or floor 1), pays with gold.
@@ -3873,6 +3873,7 @@ local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local VIM = game:GetService("VirtualInputManager")
 local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Player = Players.LocalPlayer
@@ -4883,6 +4884,9 @@ end
 -- Floor and wave are read from the game's Tower text, wherever it shows.
 --==============================================================--
 
+-- Party invites to the Tower; the functions are further down.
+local Invite = { answered = {}, pending = nil, scannedAt = 0, clickedAt = 0 }
+
 local Info = {
     floor = nil, floorMax = nil,
     wave = nil, waveMax = nil,
@@ -4988,6 +4992,7 @@ function Info.message(msg, depth)
         Nav.cells = {}
         Log.add("plates: " .. #plates .. " on floor " .. tostring(msg.floor))
     end
+    if Invite.check then pcall(Invite.check, msg) end
     if tonumber(msg.floor) and not msg.list then Info.floor = tonumber(msg.floor) end
     if tonumber(msg.wave) then Info.wave = tonumber(msg.wave) end
     if tonumber(msg.waves) then Info.waveMax = tonumber(msg.waves) end
@@ -5157,6 +5162,119 @@ function Enter.step()
         else
             setStatus("Start refused", errorText(answer) .. " Trying again.")
         end
+    end
+end
+
+--==============================================================--
+-- PARTY INVITES
+-- "X wants to enter the Tower as a party": accepted by clicking the game's own
+-- Accept button. If the button cannot be found, a Tower message that looks like
+-- the invite is answered with towerAnswer { id, yes = true }.
+-- Who may accept: Hooks.acceptInvite (Raid + Tower script), else while running.
+--==============================================================--
+
+function Invite.allowed()
+    if type(Hooks) == "table" and type(Hooks.acceptInvite) == "function" then
+        local ok, yes = pcall(Hooks.acceptInvite, running)
+        return ok and yes == true
+    end
+    return running
+end
+
+-- A Tower message with a number id that is not an attack or a plate list.
+function Invite.check(msg)
+    local id = tonumber(msg.id)
+    if not id or msg.x ~= nil or msg.list ~= nil or msg.b ~= nil or msg.m ~= nil then return end
+    local kind = string.lower(tostring(msg.t or msg.k or msg.kind or msg.type or ""))
+    local looks = string.find(kind, "ask", 1, true) or string.find(kind, "invit", 1, true)
+        or string.find(kind, "vote", 1, true) or string.find(kind, "party", 1, true)
+        or string.find(kind, "req", 1, true) or msg.leader ~= nil or msg.from ~= nil or msg.by ~= nil
+        or msg.host ~= nil or msg.who ~= nil or msg.name ~= nil or msg.lv ~= nil or msg.minLevel ~= nil
+    if not looks or Invite.answered[id] then return end
+    Invite.pending = { id = id, at = os.clock() }
+    Log.add("invite message: " .. string.sub(Log.describe(msg), 1, 600))
+end
+
+-- The Accept button of the invite window, if it is on screen.
+function Invite.findButton()
+    local gui = Player:FindFirstChildOfClass("PlayerGui")
+    if not gui then return nil end
+    for _, label in ipairs(gui:GetDescendants()) do
+        if label:IsA("TextLabel") and label.Visible
+            and string.find(string.lower(textOf(label)), "enter the tower as a party", 1, true) then
+            local frame = label.Parent
+            for _ = 1, 4 do
+                if not frame then break end
+                for _, button in ipairs(frame:GetDescendants()) do
+                    if button:IsA("GuiButton") and button.Visible then
+                        local text = button:IsA("TextButton") and textOf(button) or ""
+                        if text == "" then
+                            local inner = button:FindFirstChildWhichIsA("TextLabel", true)
+                            text = inner and textOf(inner) or ""
+                        end
+                        if string.lower(text) == "accept" or string.find(string.lower(text), "accept", 1, true) then
+                            return button
+                        end
+                    end
+                end
+                frame = frame.Parent
+            end
+        end
+    end
+    return nil
+end
+
+function Invite.click(button)
+    local fired = false
+    if getconnections then
+        for _, signal in ipairs({ button.MouseButton1Click, button.Activated }) do
+            local ok, list = pcall(getconnections, signal)
+            if ok and type(list) == "table" and #list > 0 then
+                for _, connection in ipairs(list) do
+                    pcall(function() connection:Fire() end)
+                end
+                fired = true
+                break
+            end
+        end
+    end
+    if not fired and firesignal then
+        fired = pcall(firesignal, button.MouseButton1Click)
+    end
+    if not fired then
+        local inset = GuiService:GetGuiInset()
+        local at = button.AbsolutePosition + button.AbsoluteSize / 2 + inset
+        pcall(function()
+            VIM:SendMouseButtonEvent(at.X, at.Y, 0, true, game, 0)
+            task.wait(0.05)
+            VIM:SendMouseButtonEvent(at.X, at.Y, 0, false, game, 0)
+        end)
+    end
+    return fired and "signal" or "mouse"
+end
+
+-- Called twice a second, also while stopped.
+function Invite.step()
+    local now = os.clock()
+    if now - Invite.scannedAt < 0.5 then return end
+    Invite.scannedAt = now
+    if not Invite.allowed() then return end
+    local button = now - Invite.clickedAt > 2 and Invite.findButton()
+    if button then
+        Invite.clickedAt = now
+        local how = Invite.click(button)
+        Log.add("invite: pressed Accept (" .. how .. ")")
+        setStatus("Joining the party", "Accepted the party invite to the Tower.")
+        if Invite.pending then Invite.answered[Invite.pending.id] = true end
+        Invite.pending = nil
+        return
+    end
+    local pending = Invite.pending
+    if pending and not Invite.answered[pending.id] and now - pending.at < 20 then
+        Invite.answered[pending.id] = true
+        Invite.pending = nil
+        local done, answer = requestNow("towerAnswer", { id = pending.id, yes = true })
+        Log.add(string.format("towerAnswer id=%d: %s %s", pending.id, tostring(done), Log.describe(answer)))
     end
 end
 
@@ -5771,6 +5889,11 @@ end
 task.spawn(function()
     while Gui.Parent do
         local ok, problem = pcall(updateDisplay)
+        local asked, trouble = pcall(Invite.step)
+        if not asked and not Invite.warned then
+            Invite.warned = true
+            Log.add("invite error: " .. tostring(trouble))
+        end
         if not ok and not UI.warned then
             UI.warned = true
             warn("[PE TOWER] " .. tostring(problem))
@@ -5781,7 +5904,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Tower V1.1 module loaded")
+print("[Pixel Empire] Auto Tower V1.2 module loaded")
 
 return {
     start = startFarm,
@@ -6051,8 +6174,7 @@ local function decide()
         if CFG.EFFICIENCY and pf and not idleDone then
             return "raid", string.format("Efficiency floor done (party on %d). Back to the raid.", pf)
         end
-        if idleDone then return "tower", "No raid lately. Helping in the Tower." end
-        return "raid", "Back to the raid."
+        return "tower", "In the party run. Leaving when the gate opens."
     end
     if inRaid then return "raid", "In a raid. Finishing it." end
     if effWant then return "tower", string.format("Efficiency: party reaches floor %d. Joining.", pf) end
@@ -6115,6 +6237,16 @@ Hooks.holdDoor = function(floor)
     if #others > 0 and inside >= #others then return false end
     return true, string.format("Efficiency: waiting for the party, %d/%d inside, %ds left.",
         inside, #others, math.ceil(left))
+end
+
+-- Party invite to the Tower ("X wants to enter the Tower as a party").
+-- Raider: yes, unless in a raid or the raid gate is open. Director off: only
+-- while the Tower module runs.
+Hooks.acceptInvite = function(towerRunning)
+    if not D.on or D.dry then return towerRunning and not D.on end
+    if CFG.MODE ~= "party" then return false end
+    if RaidMod.raidZones[baseZone()] then return false end
+    return not gateOpen()
 end
 
 local function stopAll(text)
