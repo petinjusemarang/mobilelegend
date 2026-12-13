@@ -2300,13 +2300,13 @@ function Discord.logsLoot()
 end
 
 function Discord.addGear(drop)
-    if not Discord.logsLoot() then return end
+    if not Discord.logsLoot() and not Hooks.loot then return end
     table.insert(Discord.fresh, { drop = drop, at = os.clock() })
     Discord.changedAt = os.clock()
 end
 
 function Discord.addRune(name, amount)
-    if not Discord.logsLoot() then return end
+    if not Discord.logsLoot() and not Hooks.loot then return end
     table.insert(Discord.fresh, { rune = name, amount = amount, at = os.clock() })
     Discord.changedAt = os.clock()
 end
@@ -2473,7 +2473,7 @@ function Discord.judge(all)
             table.remove(Discord.fresh, index)
             local embed
             if entry.rune then
-                if Discord.isGodRune(entry.rune) and Discord.url("SPECIAL") then
+                if Discord.isGodRune(entry.rune) and (Discord.url("SPECIAL") or Hooks.loot) then
                     -- Kind, stats and effect; the lines after that are general rules.
                     local lines = Drops.runeLines(entry.rune)
                     embed = {
@@ -2492,6 +2492,7 @@ function Discord.judge(all)
                 end
             end
             if embed then
+                if Hooks.loot then pcall(Hooks.loot, entry, embed) end
                 embed.author = { name = Discord.who() }
                 embed.footer = Discord.footer()
                 Discord.post("SPECIAL", { embed }, true)
@@ -10495,6 +10496,45 @@ function Web.matInfo(mats)
     return any and info or nil
 end
 
+-- Special loot: the same as the SPECIAL Discord channel (god tier gear, weapons
+-- from AUTO_LOCK_DAMAGE up, god runes). Waits here until a report carried it;
+-- a new one makes the next report go out within a few seconds.
+Web.loot, Web.lootCount = {}, 0
+Hooks.loot = function(entry, embed)
+    if not Web.link() then return end
+    Web.lootCount = Web.lootCount + 1
+    local record = { at = os.time(), zone = baseZone() }
+    if entry.rune then
+        local lines = {}
+        for line in string.gmatch(tostring(embed and embed.description or ""), "[^\n]+") do
+            table.insert(lines, string.sub(line, 1, 160))
+        end
+        record.kind = "rune"
+        record.id = string.format("rune:%s:%d:%d", tostring(entry.rune), record.at, Web.lootCount)
+        record.name = (string.gsub(tostring(embed and embed.title or entry.rune), " x%d+$", ""))
+        record.amount = tonumber(entry.amount) or 1
+        record.ic = Web.stackIconOf(entry.rune)
+        record.ln = lines
+    else
+        local drop = entry.drop
+        local item = type(drop.item) == "table" and drop.item or {}
+        local rarity = Web.Items and Web.Items.RARITY and Web.Items.RARITY[item.r]
+        record.kind = "gear"
+        record.id = "gear:" .. tostring(drop.uid)
+        record.uid = tostring(drop.uid)
+        record.name = drop.name ~= "" and drop.name or "Unknown item"
+        record.dmg = tonumber(drop.damage) or 0
+        record.r = item.r ~= nil and tostring(item.r) or nil
+        record.rn = type(rarity) == "table" and englishName(rarity.name) or nil
+        record.color = type(rarity) == "table" and hexColor(rarity.color) or nil
+        record.ic = Web.iconOf(item)
+        record.ln = Web.itemLines(item, type(Store.data) == "table" and Store.data.level or nil)
+    end
+    table.insert(Web.loot, record)
+    while #Web.loot > 100 do table.remove(Web.loot, 1) end
+    Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3)
+end
+
 function Web.step()
     local now = os.clock()
     if Web.busy or now - Web.sentAt < Web.EVERY then return end
@@ -10536,6 +10576,10 @@ function Web.step()
     if signature ~= Web.itemsSig or now - Web.itemsAt >= Web.ITEMS_EVERY then
         body.items = Web.itemList(data)
     end
+    if #Web.loot > 0 then
+        body.loot = {}
+        for index = 1, math.min(#Web.loot, 40) do body.loot[index] = Web.loot[index] end
+    end
 
     local send = request or http_request or (type(http) == "table" and http.request)
     if type(send) ~= "function" then
@@ -10566,6 +10610,14 @@ function Web.step()
             if body.items then Web.itemsSig, Web.itemsAt = signature, os.clock() end
             -- Icons the site does not have yet.
             local read, reply = pcall(HttpService.JSONDecode, HttpService, tostring(answer.Body or ""))
+            -- Loot the site stored is forgotten; without the loot table it is kept.
+            if body.loot and read and type(reply) == "table" and reply.loot == true then
+                local sent = {}
+                for _, record in ipairs(body.loot) do sent[record] = true end
+                for index = #Web.loot, 1, -1 do
+                    if sent[Web.loot[index]] then table.remove(Web.loot, index) end
+                end
+            end
             if read and type(reply) == "table" and type(reply.needIcons) == "table" then
                 for _, name in ipairs(reply.needIcons) do
                     if type(name) == "string" and not Web.iconDone[name] then Web.iconQueue[name] = true end
