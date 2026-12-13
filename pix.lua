@@ -233,6 +233,8 @@ local CONFIG = {
     WEBHOOK_NORMAL = "https://discord.com/api/webhooks/1581235540714586254/US_du_tgaF5_n1D3n0W4MTmmuncD4mywV7u0b9ag8X1abEijOjJCsKDqAPjsoxFd57PS",
     WEBHOOK_SPECIAL = "https://discord.com/api/webhooks/1581235659392426014/eCKhNP1QcOUmG8SYig4uBqjYAEWrZx95tMKCDHApzJpFopceHRuII_DZrIzeKuAauYza",
     WEBHOOK_BAG = "https://discord.com/api/webhooks/1581487791106424902/kmI3V06Q_EWuaN2RZ5IRar0MRVb3tedGh8Nq8vsbHFDJAvffuAtf8YqzMuAn7XMb_Mrm", -- bag reminder (All in One / Raid + Tower only)
+    WEB_URL = "https://vezapix-production.up.railway.app",              -- Veza website, e.g. "https://name.vercel.app" (All in One / Raid + Tower only)
+    WEB_KEY = "PZWTm13ZR4x_LpEBfkwqJco46HR7KrnIOlHo8jpiJZo", -- same value as AGENT_KEY on Vercel
     DISCORD_USER_ID = "",      -- your Discord user ID: mentions you for god tier loot
     -- Special equipment: weapons from AUTO_LOCK_DAMAGE up and these item rarities.
     SPECIAL_RARITY = { GOD = true },
@@ -3857,6 +3859,7 @@ return {
     stats = function() return Stats.raids, Stats.gear, Stats.runes end,
     bag = function() return Stats.bag() end,
     who = function() return Discord.who() end,
+    web = function() return CONFIG.WEB_URL or "", CONFIG.WEB_KEY or "" end,
     notify = function(channel, embed)
         if not Discord.url(channel) then return false end
         Discord.post(channel, { embed })
@@ -10318,6 +10321,395 @@ local function resumeStep()
     end
 end
 
+--==============================================================--
+-- WEBSITE (Veza)
+-- Every WEB_EVERY seconds: status, bag, gold, materials and session totals go to
+-- WEB_URL/api/report. The item list only when it changed, or every WEB_ITEMS_EVERY.
+-- WEB_URL and WEB_KEY live in the raid CONFIG; both empty = nothing is sent.
+--==============================================================--
+
+local Web = { busy = false, sentAt = -math.huge, itemsAt = -math.huge, itemsSig = nil,
+    known = {}, failures = 0, EVERY = 30, ITEMS_EVERY = 600,
+    iconQueue = {}, iconDone = {}, iconAt = 0, ICON_EVERY = 4, ICON_BATCH = 15 }
+Web.sentAt = os.clock() - Web.EVERY + 6 -- first report a few seconds after loading
+do
+    local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+    pcall(function() Web.ItemUtil = require(Shared:WaitForChild("ItemUtil", 5)) end)
+    pcall(function() Web.Items = require(Shared.Config.Items) end)
+    pcall(function() Web.ItemText = require(Client:WaitForChild("UI", 5):WaitForChild("ItemText", 5)) end)
+    pcall(function() Web.Assets = require(Shared:WaitForChild("Assets", 5)) end)
+end
+
+-- The icon name the game's bag shows for an item or a material, or nil.
+function Web.iconOf(item)
+    local ok, name = pcall(Web.ItemUtil.icon, item)
+    return ok and type(name) == "string" and name ~= "" and name or nil
+end
+
+function Web.stackIconOf(key)
+    local ok, name = pcall(Web.ItemUtil.stackIcon, key)
+    return ok and type(name) == "string" and name ~= "" and name or nil
+end
+
+function Web.link()
+    local ok, url, key = pcall(RaidMod.web)
+    if not ok or type(url) ~= "string" or url == "" or type(key) ~= "string" or key == "" then return nil end
+    return (string.gsub(url, "/+$", "")), key
+end
+
+local function englishName(value)
+    if type(value) == "table" then value = value.en end
+    return type(value) == "string" and value or nil
+end
+
+local function hexColor(color)
+    if typeof(color) ~= "Color3" then return nil end
+    return string.format("#%02X%02X%02X", math.floor(color.R * 255 + 0.5),
+        math.floor(color.G * 255 + 0.5), math.floor(color.B * 255 + 0.5))
+end
+
+-- Cheap fingerprint of the inventory: which items, locked or not, + level.
+function Web.itemSignature(data)
+    local parts = {}
+    for uid, item in pairs(type(data.items) == "table" and data.items or {}) do
+        if type(item) == "table" then
+            local lines = {}
+            for _, line in ipairs(type(item.a) == "table" and item.a or {}) do
+                if type(line) == "table" then table.insert(lines, tostring(line.id) .. "=" .. tostring(line.v)) end
+            end
+            local runes = {}
+            for _, rune in ipairs(type(item.ru) == "table" and item.ru or {}) do table.insert(runes, tostring(rune)) end
+            table.insert(parts, tostring(uid) .. ":" .. (item.lock and "L" or "") .. tostring(item.enh or 0)
+                .. ":" .. table.concat(lines, ";") .. ":" .. table.concat(runes, ";"))
+        end
+    end
+    table.sort(parts)
+    local worn = {}
+    for slot, uid in pairs(type(data.equip) == "table" and data.equip or {}) do
+        table.insert(worn, tostring(slot) .. "=" .. tostring(uid))
+    end
+    table.sort(worn)
+    return table.concat(parts, ",") .. "|" .. table.concat(worn, ",")
+end
+
+-- The item's tooltip as plain lines, without the name: kind, stats, set bonus...
+function Web.itemLines(item, level)
+    local list = {}
+    if not Web.ItemText then return list end
+    local ok, lines = pcall(Web.ItemText.item, item, "en", { level = level })
+    if not ok or type(lines) ~= "table" then return list end
+    for index, line in ipairs(lines) do
+        if index > 1 and #list < 30 and type(line) == "table" and type(line[1]) == "string" then
+            local text = string.gsub(string.gsub(line[1], "<[^<>]->", ""), "^%s*(.-)%s*$", "%1")
+            if text ~= "" then table.insert(list, string.sub(text, 1, 160)) end
+        end
+    end
+    return list
+end
+
+-- Rune keys socketed in an item.
+function Web.itemRunes(item)
+    local list = {}
+    for _, rune in ipairs(type(item.ru) == "table" and item.ru or {}) do
+        if type(rune) == "string" then table.insert(list, rune) end
+    end
+    return list
+end
+
+-- Runes in the passive tree: { [rune key] = count }.
+function Web.treeRunes(data)
+    local list = {}
+    for _, rune in pairs(type(data.treeRunes) == "table" and data.treeRunes or {}) do
+        if type(rune) == "string" then list[rune] = (list[rune] or 0) + 1 end
+    end
+    return list
+end
+
+function Web.itemList(data)
+    local worn, list = {}, {}
+    for _, uid in pairs(type(data.equip) == "table" and data.equip or {}) do worn[tostring(uid)] = true end
+    local ItemUtil, Items = Web.ItemUtil, Web.Items
+    for uid, item in pairs(type(data.items) == "table" and data.items or {}) do
+        if type(item) == "table" then
+            local rarity = Items and Items.RARITY and Items.RARITY[item.r]
+            local name, damage, numbers
+            if ItemUtil then
+                local ok, text = pcall(ItemUtil.displayName, item, "en")
+                if ok and type(text) == "string" then name = text end
+                local fine, stats = pcall(ItemUtil.stats, item)
+                if fine and type(stats) == "table" then
+                    damage = tonumber(stats.weaponDmg)
+                    numbers = {}
+                    for stat, value in pairs(stats) do
+                        if type(value) == "number" and value ~= 0 then numbers[tostring(stat)] = value end
+                    end
+                end
+            end
+            local base = type(item.b) == "table" and item.b or {}
+            table.insert(list, {
+                uid = tostring(uid),
+                name = name or tostring(item.id or item.base or uid),
+                r = item.r ~= nil and tostring(item.r) or nil,
+                ri = type(rarity) == "table" and tonumber(rarity.idx) or nil,
+                rn = type(rarity) == "table" and englishName(rarity.name) or nil,
+                color = type(rarity) == "table" and hexColor(rarity.color) or nil,
+                slot = base.slot ~= nil and tostring(base.slot) or nil,
+                g = base.g ~= nil and tostring(base.g) or nil,
+                enh = tonumber(item.enh) or 0,
+                dmg = damage or 0,
+                lock = item.lock and true or false,
+                eq = worn[tostring(uid)] == true,
+                ic = Web.iconOf(item),
+                ln = Web.itemLines(item, data.level),
+                ru = Web.itemRunes(item),
+                sv = numbers,
+            })
+        end
+    end
+    return list
+end
+
+-- Names of materials the website does not know yet. Runes also get their kind.
+function Web.matInfo(mats)
+    local info, any = {}, false
+    for key in pairs(mats) do
+        if not Web.known[key] then
+            local name, kind
+            pcall(function() name = englishName(Web.Items.STACK[key].name) end)
+            if Web.ItemText and (not name or string.sub(tostring(key), 1, 5) == "Rune_") then
+                pcall(function()
+                    local lines = Web.ItemText.stack(key, 1, "en")
+                    local first, third = lines[1], lines[3] or lines[2]
+                    if type(first) == "table" and type(first[1]) == "string" then
+                        name = name or (string.gsub(first[1], "<[^<>]->", ""))
+                    end
+                    if type(third) == "table" and type(third[1]) == "string" then
+                        kind = (string.gsub(third[1], "<[^<>]->", ""))
+                    end
+                end)
+            end
+            info[tostring(key)] = { n = name or tostring(key), k = kind, i = Web.stackIconOf(key) }
+            any = true
+        end
+    end
+    return any and info or nil
+end
+
+function Web.step()
+    local now = os.clock()
+    if Web.busy or now - Web.sentAt < Web.EVERY then return end
+    local url, key = Web.link()
+    local data = Store.data
+    if not url or type(data) ~= "table" then return end
+    Web.sentAt = now
+
+    local mats = {}
+    for name, amount in pairs(type(data.mats) == "table" and data.mats or {}) do
+        if tonumber(amount) then mats[tostring(name)] = tonumber(amount) end
+    end
+    local stats = {}
+    for name, value in pairs(D.stats) do stats[name] = value end
+    stats.busyTime = math.floor(D.busyTime)
+
+    local zone = baseZone()
+    local body = {
+        player = { id = Player.UserId, name = Player.Name, display = Player.DisplayName },
+        class = data.class, level = data.level,
+        zone = zone, floor = zone == "Tower" and myFloor() or nil,
+        activity = runningText() or "Idle",
+        bag = { used = D.bag.used, size = D.bag.size },
+        gold = tonumber(data.gold), diamonds = tonumber(data.diamonds),
+        mats = mats, stats = stats,
+    }
+    local named = table.clone(mats)
+    local tree = Web.treeRunes(data)
+    body.treeRunes = tree
+    for rune in pairs(tree) do named[rune] = named[rune] or 0 end
+    for _, item in pairs(type(data.items) == "table" and data.items or {}) do
+        if type(item) == "table" then
+            for _, rune in ipairs(Web.itemRunes(item)) do named[rune] = named[rune] or 0 end
+        end
+    end
+    local info = Web.matInfo(named)
+    body.matInfo = info
+    local signature = Web.itemSignature(data)
+    if signature ~= Web.itemsSig or now - Web.itemsAt >= Web.ITEMS_EVERY then
+        body.items = Web.itemList(data)
+    end
+
+    local send = request or http_request or (type(http) == "table" and http.request)
+    if type(send) ~= "function" then
+        if not Web.noRequest then
+            Web.noRequest = true
+            log("website: this executor cannot send web requests")
+        end
+        return
+    end
+    local ok, json = pcall(HttpService.JSONEncode, HttpService, body)
+    if not ok then
+        log("website: could not encode the report: " .. tostring(json))
+        return
+    end
+    Web.busy = true
+    task.spawn(function()
+        local fine, answer = pcall(send, {
+            Url = url .. "/api/report",
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json", ["x-agent-key"] = key },
+            Body = json,
+        })
+        local code = fine and type(answer) == "table" and tonumber(answer.StatusCode) or 0
+        if code >= 200 and code < 300 then
+            if Web.failures > 0 then log("website: reports arrive again") end
+            Web.failures = 0
+            if info then for name in pairs(info) do Web.known[name] = true end end
+            if body.items then Web.itemsSig, Web.itemsAt = signature, os.clock() end
+            -- Icons the site does not have yet.
+            local read, reply = pcall(HttpService.JSONDecode, HttpService, tostring(answer.Body or ""))
+            if read and type(reply) == "table" and type(reply.needIcons) == "table" then
+                for _, name in ipairs(reply.needIcons) do
+                    if type(name) == "string" and not Web.iconDone[name] then Web.iconQueue[name] = true end
+                end
+            end
+        else
+            Web.failures = Web.failures + 1
+            if Web.failures == 1 or Web.failures % 20 == 0 then
+                -- Never logs the link or the key.
+                log(string.format("website: report refused (code %d)%s", code,
+                    code == 401 and ", WEB_KEY is not the AGENT_KEY of the site" or ""))
+            end
+        end
+        Web.busy = false
+    end)
+end
+
+--------------------------------------------------------------------
+-- ICONS
+-- The game draws an icon as a piece of a sprite sheet: Assets.sprites["I_" .. name]
+-- = { sheet, x, y, w, h, ... } and Assets.sheets[sheet] = "rbxassetid://...".
+-- The sheet is opened as an EditableImage, the piece is read and its pixels go to
+-- WEB_URL/api/icons. Only icons the site asked for, a few at a time.
+--------------------------------------------------------------------
+
+local BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+function Web.base64(data)
+    local out, byte, sub = {}, string.byte, string.sub
+    for i = 1, #data, 3 do
+        local a, b, c = byte(data, i, i + 2)
+        local n = a * 65536 + (b or 0) * 256 + (c or 0)
+        local d1, d2, d3, d4 = n // 262144 % 64, n // 4096 % 64, n // 64 % 64, n % 64
+        out[#out + 1] = sub(BASE64, d1 + 1, d1 + 1) .. sub(BASE64, d2 + 1, d2 + 1)
+            .. (b and sub(BASE64, d3 + 1, d3 + 1) or "=") .. (c and sub(BASE64, d4 + 1, d4 + 1) or "=")
+    end
+    return table.concat(out)
+end
+
+function Web.openSheet(sheet)
+    local AssetService = game:GetService("AssetService")
+    local ok, image = pcall(function()
+        return AssetService:CreateEditableImageAsync(Content.fromUri(sheet))
+    end)
+    if not (ok and image) then
+        local again, other = pcall(function() return AssetService:CreateEditableImageAsync(sheet) end)
+        if again and other then return other end
+        return nil, tostring(image)
+    end
+    return image
+end
+
+-- { name, w, h, px } for each icon that could be read, { name, none = true } for
+-- names the game has no picture for. Names whose sheet cannot be opened are left out.
+function Web.cutIcons(names)
+    local Assets = Web.Assets
+    local images, list, problem = {}, {}, nil
+    for _, name in ipairs(names) do
+        local info = type(Assets) == "table" and type(Assets.sprites) == "table" and Assets.sprites["I_" .. name]
+        local sheet = type(info) == "table" and type(Assets.sheets) == "table" and Assets.sheets[info[1]]
+        if type(sheet) ~= "string" then
+            table.insert(list, { name = name, none = true })
+        else
+            if images[sheet] == nil then
+                local image, why = Web.openSheet(sheet)
+                images[sheet] = image or false
+                problem = problem or why
+            end
+            local image = images[sheet]
+            local w, h = math.floor(tonumber(info[4]) or 0), math.floor(tonumber(info[5]) or 0)
+            if image and w > 0 and h > 0 and w <= 512 and h <= 512 then
+                local ok, pixels = pcall(function()
+                    return image:ReadPixelsBuffer(Vector2.new(info[2], info[3]), Vector2.new(w, h))
+                end)
+                if ok and pixels then
+                    table.insert(list, { name = name, w = w, h = h, px = Web.base64(buffer.tostring(pixels)) })
+                else
+                    problem = problem or tostring(pixels)
+                end
+            end
+        end
+    end
+    for _, image in pairs(images) do
+        if image then pcall(function() image:Destroy() end) end
+    end
+    return list, problem
+end
+
+function Web.iconStep()
+    local now = os.clock()
+    if Web.busy or Web.iconsOff or now - Web.iconAt < Web.ICON_EVERY or next(Web.iconQueue) == nil then return end
+    local url, key = Web.link()
+    local send = request or http_request or (type(http) == "table" and http.request)
+    if not url or type(send) ~= "function" then return end
+    Web.iconAt = now
+    local names = {}
+    for name in pairs(Web.iconQueue) do
+        table.insert(names, name)
+        if #names >= Web.ICON_BATCH then break end
+    end
+    for _, name in ipairs(names) do Web.iconQueue[name] = nil end
+    Web.busy = true
+    task.spawn(function()
+        local ok, list, problem = pcall(Web.cutIcons, names)
+        if not ok then list, problem = {}, tostring(list) end
+        local read = 0
+        for _, icon in ipairs(list) do
+            if icon.px then read = read + 1 end
+        end
+        if read == 0 and #list < #names then
+            -- The sheets cannot be opened here (executor or game rules): stop trying.
+            Web.iconsOff = true
+            log("website: icons cannot be read here: " .. tostring(problem))
+        end
+        if #list > 0 then
+            local fine, json = pcall(HttpService.JSONEncode, HttpService, { icons = list })
+            local answer
+            if fine then
+                fine, answer = pcall(send, {
+                    Url = url .. "/api/icons",
+                    Method = "POST",
+                    Headers = { ["Content-Type"] = "application/json", ["x-agent-key"] = key },
+                    Body = json,
+                })
+            end
+            local code = fine and type(answer) == "table" and tonumber(answer.StatusCode) or 0
+            if code >= 200 and code < 300 then
+                for _, icon in ipairs(list) do Web.iconDone[icon.name] = true end
+                if not Web.iconsLogged then
+                    Web.iconsLogged = true
+                    log(string.format("website: sending icons (%d in the first batch)", read))
+                end
+            else
+                for _, icon in ipairs(list) do Web.iconQueue[icon.name] = true end -- try again later
+                Web.iconFails = (Web.iconFails or 0) + 1
+                log(string.format("website: icons refused (code %d)%s", code,
+                    Web.iconFails >= 3 and ", icons stopped until the script is run again" or ""))
+                if Web.iconFails >= 3 then Web.iconsOff = true end
+            end
+        end
+        Web.busy = false
+    end)
+end
+
 local function tick(dt)
     track()
     pcall(countStats, dt or 0)
@@ -10325,6 +10717,16 @@ local function tick(dt)
     if not ok and not D.bagWarned then
         D.bagWarned = true
         log("bag check error: " .. tostring(problem))
+    end
+    local sent, trouble = pcall(Web.step)
+    if not sent and not D.webWarned then
+        D.webWarned = true
+        log("website error: " .. tostring(trouble))
+    end
+    local cut, problem2 = pcall(Web.iconStep)
+    if not cut and not D.iconWarned then
+        D.iconWarned = true
+        log("website icon error: " .. tostring(problem2))
     end
     resumeStep()
     if not D.on then return end
