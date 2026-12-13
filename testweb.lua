@@ -10329,13 +10329,26 @@ end
 --==============================================================--
 
 local Web = { busy = false, sentAt = -math.huge, itemsAt = -math.huge, itemsSig = nil,
-    known = {}, failures = 0, EVERY = 30, ITEMS_EVERY = 600 }
+    known = {}, failures = 0, EVERY = 30, ITEMS_EVERY = 600,
+    iconQueue = {}, iconDone = {}, iconAt = 0, ICON_EVERY = 4, ICON_BATCH = 15 }
 Web.sentAt = os.clock() - Web.EVERY + 6 -- first report a few seconds after loading
 do
     local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
     pcall(function() Web.ItemUtil = require(Shared:WaitForChild("ItemUtil", 5)) end)
     pcall(function() Web.Items = require(Shared.Config.Items) end)
     pcall(function() Web.ItemText = require(Client:WaitForChild("UI", 5):WaitForChild("ItemText", 5)) end)
+    pcall(function() Web.Assets = require(Shared:WaitForChild("Assets", 5)) end)
+end
+
+-- The icon name the game's bag shows for an item or a material, or nil.
+function Web.iconOf(item)
+    local ok, name = pcall(Web.ItemUtil.icon, item)
+    return ok and type(name) == "string" and name ~= "" and name or nil
+end
+
+function Web.stackIconOf(key)
+    local ok, name = pcall(Web.ItemUtil.stackIcon, key)
+    return ok and type(name) == "string" and name ~= "" and name or nil
 end
 
 function Web.link()
@@ -10400,6 +10413,7 @@ function Web.itemList(data)
                 dmg = damage or 0,
                 lock = item.lock and true or false,
                 eq = worn[tostring(uid)] == true,
+                ic = Web.iconOf(item),
             })
         end
     end
@@ -10425,7 +10439,7 @@ function Web.matInfo(mats)
                     end
                 end)
             end
-            info[tostring(key)] = { n = name or tostring(key), k = kind }
+            info[tostring(key)] = { n = name or tostring(key), k = kind, i = Web.stackIconOf(key) }
             any = true
         end
     end
@@ -10492,12 +10506,146 @@ function Web.step()
             Web.failures = 0
             if info then for name in pairs(info) do Web.known[name] = true end end
             if body.items then Web.itemsSig, Web.itemsAt = signature, os.clock() end
+            -- Icons the site does not have yet.
+            local read, reply = pcall(HttpService.JSONDecode, HttpService, tostring(answer.Body or ""))
+            if read and type(reply) == "table" and type(reply.needIcons) == "table" then
+                for _, name in ipairs(reply.needIcons) do
+                    if type(name) == "string" and not Web.iconDone[name] then Web.iconQueue[name] = true end
+                end
+            end
         else
             Web.failures = Web.failures + 1
             if Web.failures == 1 or Web.failures % 20 == 0 then
                 -- Never logs the link or the key.
                 log(string.format("website: report refused (code %d)%s", code,
                     code == 401 and ", WEB_KEY is not the AGENT_KEY of the site" or ""))
+            end
+        end
+        Web.busy = false
+    end)
+end
+
+--------------------------------------------------------------------
+-- ICONS
+-- The game draws an icon as a piece of a sprite sheet: Assets.sprites["I_" .. name]
+-- = { sheet, x, y, w, h, ... } and Assets.sheets[sheet] = "rbxassetid://...".
+-- The sheet is opened as an EditableImage, the piece is read and its pixels go to
+-- WEB_URL/api/icons. Only icons the site asked for, a few at a time.
+--------------------------------------------------------------------
+
+local BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+function Web.base64(data)
+    local out, byte, sub = {}, string.byte, string.sub
+    for i = 1, #data, 3 do
+        local a, b, c = byte(data, i, i + 2)
+        local n = a * 65536 + (b or 0) * 256 + (c or 0)
+        local d1, d2, d3, d4 = n // 262144 % 64, n // 4096 % 64, n // 64 % 64, n % 64
+        out[#out + 1] = sub(BASE64, d1 + 1, d1 + 1) .. sub(BASE64, d2 + 1, d2 + 1)
+            .. (b and sub(BASE64, d3 + 1, d3 + 1) or "=") .. (c and sub(BASE64, d4 + 1, d4 + 1) or "=")
+    end
+    return table.concat(out)
+end
+
+function Web.openSheet(sheet)
+    local AssetService = game:GetService("AssetService")
+    local ok, image = pcall(function()
+        return AssetService:CreateEditableImageAsync(Content.fromUri(sheet))
+    end)
+    if not (ok and image) then
+        local again, other = pcall(function() return AssetService:CreateEditableImageAsync(sheet) end)
+        if again and other then return other end
+        return nil, tostring(image)
+    end
+    return image
+end
+
+-- { name, w, h, px } for each icon that could be read, { name, none = true } for
+-- names the game has no picture for. Names whose sheet cannot be opened are left out.
+function Web.cutIcons(names)
+    local Assets = Web.Assets
+    local images, list, problem = {}, {}, nil
+    for _, name in ipairs(names) do
+        local info = type(Assets) == "table" and type(Assets.sprites) == "table" and Assets.sprites["I_" .. name]
+        local sheet = type(info) == "table" and type(Assets.sheets) == "table" and Assets.sheets[info[1]]
+        if type(sheet) ~= "string" then
+            table.insert(list, { name = name, none = true })
+        else
+            if images[sheet] == nil then
+                local image, why = Web.openSheet(sheet)
+                images[sheet] = image or false
+                problem = problem or why
+            end
+            local image = images[sheet]
+            local w, h = math.floor(tonumber(info[4]) or 0), math.floor(tonumber(info[5]) or 0)
+            if image and w > 0 and h > 0 and w <= 512 and h <= 512 then
+                local ok, pixels = pcall(function()
+                    return image:ReadPixelsBuffer(Vector2.new(info[2], info[3]), Vector2.new(w, h))
+                end)
+                if ok and pixels then
+                    table.insert(list, { name = name, w = w, h = h, px = Web.base64(buffer.tostring(pixels)) })
+                else
+                    problem = problem or tostring(pixels)
+                end
+            end
+        end
+    end
+    for _, image in pairs(images) do
+        if image then pcall(function() image:Destroy() end) end
+    end
+    return list, problem
+end
+
+function Web.iconStep()
+    local now = os.clock()
+    if Web.busy or Web.iconsOff or now - Web.iconAt < Web.ICON_EVERY or next(Web.iconQueue) == nil then return end
+    local url, key = Web.link()
+    local send = request or http_request or (type(http) == "table" and http.request)
+    if not url or type(send) ~= "function" then return end
+    Web.iconAt = now
+    local names = {}
+    for name in pairs(Web.iconQueue) do
+        table.insert(names, name)
+        if #names >= Web.ICON_BATCH then break end
+    end
+    for _, name in ipairs(names) do Web.iconQueue[name] = nil end
+    Web.busy = true
+    task.spawn(function()
+        local ok, list, problem = pcall(Web.cutIcons, names)
+        if not ok then list, problem = {}, tostring(list) end
+        local read = 0
+        for _, icon in ipairs(list) do
+            if icon.px then read = read + 1 end
+        end
+        if read == 0 and #list < #names then
+            -- The sheets cannot be opened here (executor or game rules): stop trying.
+            Web.iconsOff = true
+            log("website: icons cannot be read here: " .. tostring(problem))
+        end
+        if #list > 0 then
+            local fine, json = pcall(HttpService.JSONEncode, HttpService, { icons = list })
+            local answer
+            if fine then
+                fine, answer = pcall(send, {
+                    Url = url .. "/api/icons",
+                    Method = "POST",
+                    Headers = { ["Content-Type"] = "application/json", ["x-agent-key"] = key },
+                    Body = json,
+                })
+            end
+            local code = fine and type(answer) == "table" and tonumber(answer.StatusCode) or 0
+            if code >= 200 and code < 300 then
+                for _, icon in ipairs(list) do Web.iconDone[icon.name] = true end
+                if not Web.iconsLogged then
+                    Web.iconsLogged = true
+                    log(string.format("website: sending icons (%d in the first batch)", read))
+                end
+            else
+                for _, icon in ipairs(list) do Web.iconQueue[icon.name] = true end -- try again later
+                Web.iconFails = (Web.iconFails or 0) + 1
+                log(string.format("website: icons refused (code %d)%s", code,
+                    Web.iconFails >= 3 and ", icons stopped until the script is run again" or ""))
+                if Web.iconFails >= 3 then Web.iconsOff = true end
             end
         end
         Web.busy = false
@@ -10516,6 +10664,11 @@ local function tick(dt)
     if not sent and not D.webWarned then
         D.webWarned = true
         log("website error: " .. tostring(trouble))
+    end
+    local cut, problem2 = pcall(Web.iconStep)
+    if not cut and not D.iconWarned then
+        D.iconWarned = true
+        log("website icon error: " .. tostring(problem2))
     end
     resumeStep()
     if not D.on then return end
