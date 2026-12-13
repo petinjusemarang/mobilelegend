@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V1.0
+-- PIXEL EMPIRE | ALL IN ONE V1.1
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -7,10 +7,12 @@
 --   AFK     : AFK Farm V1.7          Forge   : Auto Reforge V1.0
 --   Passive : Auto Passive V1.1
 -- Only one script walks at a time: starting Raid, Tower or AFK stops the others.
+-- After a reload or reconnect it resumes what was running (Home > Resume).
+-- Bag 90% full or more: a reminder goes to the BAG Discord channel.
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
 
-local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, claim = nil, fromDirector = false, director = false }
+local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, claim = nil, userStop = nil, fromDirector = false, director = false }
 
 local RaidMod = (function()
 --==============================================================--
@@ -230,6 +232,7 @@ local CONFIG = {
     -- links can post to the channels. Empty ("") = use the link saved on the device.
     WEBHOOK_NORMAL = "https://discord.com/api/webhooks/1581235540714586254/US_du_tgaF5_n1D3n0W4MTmmuncD4mywV7u0b9ag8X1abEijOjJCsKDqAPjsoxFd57PS",
     WEBHOOK_SPECIAL = "https://discord.com/api/webhooks/1581235659392426014/eCKhNP1QcOUmG8SYig4uBqjYAEWrZx95tMKCDHApzJpFopceHRuII_DZrIzeKuAauYza",
+    WEBHOOK_BAG = "https://discord.com/api/webhooks/1581487791106424902/kmI3V06Q_EWuaN2RZ5IRar0MRVb3tedGh8Nq8vsbHFDJAvffuAtf8YqzMuAn7XMb_Mrm", -- bag reminder (All in One / Raid + Tower only)
     DISCORD_USER_ID = "",      -- your Discord user ID: mentions you for god tier loot
     -- Special equipment: weapons from AUTO_LOCK_DAMAGE up and these item rarities.
     SPECIAL_RARITY = { GOD = true },
@@ -2265,7 +2268,8 @@ do
         Discord.firstTime = true -- the window asks for the links
     end
     -- Links written in CONFIG win over the saved ones.
-    for channel, link in pairs({ NORMAL = CONFIG.WEBHOOK_NORMAL, SPECIAL = CONFIG.WEBHOOK_SPECIAL }) do
+    for channel, link in pairs({ NORMAL = CONFIG.WEBHOOK_NORMAL, SPECIAL = CONFIG.WEBHOOK_SPECIAL,
+        BAG = CONFIG.WEBHOOK_BAG or "" }) do
         if link ~= "" then
             Discord.links[channel] = link
             Discord.firstTime = nil
@@ -3532,6 +3536,7 @@ gate2Button.MouseButton1Click:Connect(function()
 end)
 
 stopButton.MouseButton1Click:Connect(function()
+    if Hooks.userStop then Hooks.userStop("raid") end
     stopNavigation("Stopped.")
 end)
 
@@ -3849,6 +3854,14 @@ return {
     gateLeft = function() return getRemaining(Raid.ATTR_UNTIL) end,
     raidZones = { [ROUTES[1].boss.zone] = true, [ROUTES[2].boss.zone] = true },
     floor2Zone = ROUTES[2].boss.zone,
+    stats = function() return Stats.raids, Stats.gear, Stats.runes end,
+    bag = function() return Stats.bag() end,
+    who = function() return Discord.who() end,
+    notify = function(channel, embed)
+        if not Discord.url(channel) then return false end
+        Discord.post(channel, { embed })
+        return true
+    end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -5795,7 +5808,12 @@ end
 
 UI.start = makeButton(Body, "Start", 10, 300, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
-    if running then stopFarm("Stopped by you.") else startFarm() end
+    if running then
+        if Hooks.userStop then Hooks.userStop("tower") end
+        stopFarm("Stopped by you.")
+    else
+        startFarm()
+    end
 end)
 
 UI.minimize.MouseButton1Click:Connect(function()
@@ -5917,6 +5935,7 @@ return {
     stop = function(text) if running then stopFarm(text) end end,
     running = function() return running end,
     floor = function() return Info.floor end,
+    stats = function() return Enter.runs, Run.floorsDone, Run.deaths, Info.best end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -7992,7 +8011,12 @@ end
 
 UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
-    if running then stopFarm() else startFarm() end
+    if running then
+        if Hooks.userStop then Hooks.userStop("afk") end
+        stopFarm()
+    else
+        startFarm()
+    end
 end)
 
 UI.minimize.MouseButton1Click:Connect(function()
@@ -8130,6 +8154,7 @@ return {
     start = startFarm,
     stop = function() if running then stopFarm() end end,
     running = function() return running end,
+    kills = function() return Hunt.kills end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -9752,6 +9777,11 @@ local CFG = {
     SETTLE = 3,                -- a new choice must hold this many seconds before we switch
     LEAVE_RETRY = 6,           -- seconds between towerLeave requests
     START_RETRY = 3,           -- seconds between start attempts of a module
+    RESUME = true,             -- after a reload or reconnect, start again what was running
+    RESUME_DELAY = 8,          -- seconds after loading before it resumes (time to press Stop)
+    BAG_WARN = 0.9,            -- bag this full: reminder to the BAG Discord channel
+    BAG_REARM = 0.85,          -- emptied below this: the next reminder can go out
+    BAG_REPEAT_MIN = 30,       -- still full after this many minutes: remind again
 }
 
 local D = {
@@ -9776,6 +9806,15 @@ local D = {
     fileLines = {},
     changed = false,
     savedAt = 0,
+    resume = nil,              -- "director" / "raid" / "tower" / "afk": what to start after a reload
+    resumeTower = nil,         -- Tower mode of a resumed "tower"
+    resumeAt = nil,            -- os.clock() when the resume starts
+    loadedAt = os.clock(),
+    stats = {},                -- session totals, see countStats()
+    seen = {},                 -- last value read from each module counter
+    busySince = nil,
+    busyTime = 0,              -- seconds something walked since loading
+    bag = { used = 0, size = 0, warned = false, full = false, at = 0, checkedAt = 0 },
 }
 
 local FILE = "pe_raidtower_" .. Player.UserId .. ".json"
@@ -9788,6 +9827,7 @@ local function saveSettings()
             mode = CFG.MODE, tower = CFG.TOWER, role = CFG.ROLE, eff = CFG.EFFICIENCY, debug = CFG.DEBUG,
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
+            resumeOn = CFG.RESUME, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -9812,6 +9852,13 @@ local function loadSettings()
             end
         end
         if tonumber(saved.lastRaid) then D.lastRaidAt = tonumber(saved.lastRaid) end
+        if type(saved.resumeOn) == "boolean" then CFG.RESUME = saved.resumeOn end
+        local resume = saved.resume
+        if resume == "director" or resume == "raid" or resume == "tower"
+            or (resume == "afk" and ExtraMods.afk) then
+            D.resume = resume
+        end
+        if saved.resumeTower == "solo" or saved.resumeTower == "party" then D.resumeTower = saved.resumeTower end
     end)
 end
 loadSettings()
@@ -10075,7 +10122,26 @@ end
 local MOVERS = { raid = RaidMod, tower = TowerMod, afk = ExtraMods.afk }
 local MOVER_NAMES = { raid = "Raid", tower = "Tower", afk = "AFK Farm" }
 
-local stopAll
+local stopAll, startDirector
+
+local function isRunning(module)
+    if type(module) ~= "table" or type(module.running) ~= "function" then return false end
+    local ok, on = pcall(module.running)
+    return ok and on == true
+end
+
+-- What to start again after a reload. nil: nothing (stopped by you).
+local function setResume(name, towerMode)
+    if D.resume == name and D.resumeTower == towerMode then return end
+    D.resume, D.resumeTower = name, towerMode
+    D.resumeAt = nil -- a choice made now wins over a pending resume
+    saveSettings()
+end
+
+-- A Stop pressed by you: do not start it again after a reload.
+Hooks.userStop = function(name)
+    if name == nil or D.resume == name then setResume(nil) end
+end
 
 -- A script that walks is starting: every other one that walks stops. Started by
 -- hand (not by the Director) while the Director is on: the Director stops too.
@@ -10083,6 +10149,9 @@ Hooks.claim = function(name)
     if D.on and not Hooks.fromDirector then
         stopAll((MOVER_NAMES[name] or name) .. " was started by hand. Director stopped.")
         log("stopped: " .. tostring(name) .. " started by hand")
+    end
+    if not Hooks.fromDirector then
+        setResume(name, name == "tower" and (Hooks.towerMode or "solo") or nil)
     end
     for other, module in pairs(MOVERS) do
         if other ~= name then pcall(module.stop, "Another script started.") end
@@ -10116,8 +10185,137 @@ local function track()
     end
 end
 
-local function tick()
+--==============================================================--
+-- SESSION TOTALS
+-- The modules count on their own (the raid resets its numbers at every Start),
+-- so only what was added since the last look is summed here.
+--==============================================================--
+
+local function bump(key, value)
+    value = tonumber(value)
+    if not value then return end
+    local last = D.seen[key]
+    local added = (last == nil or value >= last) and value - (last or 0) or value
+    D.seen[key] = value
+    D.stats[key] = (D.stats[key] or 0) + math.max(0, added)
+end
+
+local function countStats(dt)
+    pcall(function()
+        local raids, gear, runes = RaidMod.stats()
+        bump("raids", raids) bump("gear", gear) bump("runes", runes)
+    end)
+    pcall(function()
+        local runs, floors, deaths, best = TowerMod.stats()
+        bump("towerRuns", runs) bump("floors", floors) bump("deaths", deaths)
+        if tonumber(best) then D.stats.best = tonumber(best) end
+    end)
+    if ExtraMods.afk then pcall(function() bump("bosses", ExtraMods.afk.kills()) end) end
+    for _, module in pairs(MOVERS) do
+        if isRunning(module) then
+            D.busyTime = D.busyTime + dt
+            break
+        end
+    end
+end
+
+-- "Raid + Tower: TOWER", "AFK Farm", "Idle" ...
+local function runningText()
+    local parts = {}
+    if D.on then
+        table.insert(parts, (CFG.TOWER and "Auto: " or "Raid only: ") .. (D.want and string.upper(D.want) or "..."))
+    else
+        if isRunning(RaidMod) then table.insert(parts, "Raid") end
+        if isRunning(TowerMod) then table.insert(parts, "Tower") end
+    end
+    if isRunning(ExtraMods.afk) then table.insert(parts, "AFK Farm") end
+    if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
+    if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
+    return #parts > 0 and table.concat(parts, " + ") or nil
+end
+
+--==============================================================--
+-- BAG REMINDER
+-- 90% full or more: one message to the BAG Discord channel. Again when it is
+-- completely full, and every BAG_REPEAT_MIN while it stays above 90%.
+--==============================================================--
+
+local function checkBag()
+    local bag, now = D.bag, os.clock()
+    if now - bag.checkedAt < 5 then return end
+    bag.checkedAt = now
+    local ok, used, size = pcall(RaidMod.bag)
+    if not ok or not tonumber(used) or not tonumber(size) or size <= 0 then return end
+    bag.used, bag.size = used, size
+    local share, full = used / size, used >= size
+    if share < CFG.BAG_REARM then
+        bag.warned, bag.full = false, false
+        return
+    end
+    if share < CFG.BAG_WARN then return end
+    local again = bag.warned and now - bag.at >= CFG.BAG_REPEAT_MIN * 60
+    if bag.warned and not again and not (full and not bag.full) then return end
+    bag.warned, bag.full, bag.at = true, full, now
+
+    local who = "?"
+    pcall(function() who = RaidMod.who() end)
+    local zone = baseZone()
+    local floor = zone == "Tower" and myFloor() or nil
+    local sent = false
+    pcall(function()
+        sent = RaidMod.notify("BAG", {
+            author = { name = who },
+            title = full and string.format("Bag FULL (%d/%d)", used, size)
+                or string.format("Bag %d%% full (%d/%d)", math.floor(share * 100), used, size),
+            description = string.format("%s\nNow: %s, at %s%s.",
+                full and "Loot is no longer picked up. Sell or store items."
+                    or "Almost full. Sell or store items soon.",
+                runningText() or "idle", zone, floor and (" floor " .. floor) or ""),
+            color = full and 0xDE5458 or 0xE8B85C,
+        })
+    end)
+    log(string.format("bag %d/%d%s", used, size, sent and ", reminder sent to Discord" or ", no BAG link set"))
+end
+
+--==============================================================--
+-- RESUME AFTER A RELOAD
+--==============================================================--
+
+local function resumeStep()
+    if not D.resumeAt or os.clock() < D.resumeAt then return end
+    if not Store.data or not (Me.zone or Store.zone) then
+        D.resumeAt = os.clock() + 1 -- the game is still loading
+        return
+    end
+    D.resumeAt = nil
+    local what = D.resume
+    if not what or not CFG.RESUME or D.on then return end
+    for _, module in pairs(MOVERS) do
+        if isRunning(module) then return end -- you started something yourself
+    end
+    log("resuming " .. what)
+    if what == "director" then
+        startDirector()
+    elseif what == "raid" then
+        RaidMod.start(baseZone() == RaidMod.floor2Zone and 2 or 1)
+    elseif what == "tower" then
+        Hooks.towerMode = (D.resumeTower == "party" and inParty()) and "party" or "solo"
+        Hooks.rejoinOnly = false
+        TowerMod.start()
+    elseif what == "afk" and ExtraMods.afk then
+        ExtraMods.afk.start()
+    end
+end
+
+local function tick(dt)
     track()
+    pcall(countStats, dt or 0)
+    local ok, problem = pcall(checkBag)
+    if not ok and not D.bagWarned then
+        D.bagWarned = true
+        log("bag check error: " .. tostring(problem))
+    end
+    resumeStep()
     if not D.on then return end
     local want, reason = decide()
     local now = os.clock()
@@ -10485,8 +10683,9 @@ end
 -- The main buttons of every tab on one page.
 --==============================================================--
 
-local function startDirector()
+startDirector = function()
     if ExtraMods.afk then pcall(ExtraMods.afk.stop) end
+    setResume("director")
     D.on = true
     Hooks.director = true
     D.want, D.candidate = nil, nil
@@ -10495,13 +10694,7 @@ local function startDirector()
         CFG.MODE == "party" and CFG.EFFICIENCY and " efficiency" or ""))
 end
 
-local function isRunning(module)
-    if type(module) ~= "table" or type(module.running) ~= "function" then return false end
-    local ok, on = pcall(module.running)
-    return ok and on == true
-end
-
-local HOME_H = 384
+local HOME_H = 438
 local Home = make("Frame", Main, {
     Position = UDim2.fromOffset(0, HEADER + TABS),
     Size = UDim2.fromOffset(W, HOME_H),
@@ -10512,7 +10705,7 @@ local home = { buttons = {} }
 
 do
     local half = math.floor((W - 28) / 2)
-    local third = math.floor((W - 20 - 24 - 16) / 3)
+    local quarter = math.floor((W - 20 - 16 - 24) / 4)
 
     -- What runs now.
     local card = makeCard(Home, 10, 0, W - 20, 78)
@@ -10521,6 +10714,11 @@ do
     home.detail.TextWrapped = true
     home.detail.TextYAlignment = Enum.TextYAlignment.Top
     home.detail.TextTruncate = Enum.TextTruncate.None
+
+    -- What this session brought in.
+    local session = makeCard(Home, 10, 86, W - 20, 46)
+    home.session1 = makeText(session, "", 12, 4, W - 44, 18, 12, THEME.text, true)
+    home.session2 = makeText(session, "", 12, 23, W - 44, 18, 11, THEME.muted)
 
     -- A button that starts something, or stops it while it runs.
     local function action(x, y, width, title, isOn, toggle, primary)
@@ -10536,11 +10734,12 @@ do
         return button
     end
 
-    makeText(Home, "START", 14, 86, 200, 16, 11, THEME.muted, true)
+    makeText(Home, "START", 14, 140, 200, 16, 11, THEME.muted, true)
     local function setTower(on)
         return function(running)
             if running then
                 stopAll("Stopped from Home.")
+                Hooks.userStop("director")
                 log("stopped from Home")
                 return
             end
@@ -10549,10 +10748,11 @@ do
             if not D.on then startDirector() end
         end
     end
-    action(10, 104, half, "Raid + Tower", function() return D.on and CFG.TOWER end, setTower(true), true)
-    action(18 + half, 104, half, "Raid only", function() return D.on and not CFG.TOWER end, setTower(false))
-    action(10, 154, half, "Tower only", function() return isRunning(TowerMod) and not D.on end, function(running)
+    action(10, 158, half, "Raid + Tower", function() return D.on and CFG.TOWER end, setTower(true), true)
+    action(18 + half, 158, half, "Raid only", function() return D.on and not CFG.TOWER end, setTower(false))
+    action(10, 208, half, "Tower only", function() return isRunning(TowerMod) and not D.on end, function(running)
         if running then
+            Hooks.userStop("tower")
             TowerMod.stop("Stopped from Home.")
             return
         end
@@ -10562,19 +10762,24 @@ do
         TowerMod.start()
     end)
     if ExtraMods.afk then
-        action(18 + half, 154, half, "AFK Farm", function() return isRunning(ExtraMods.afk) end, function(running)
-            if running then ExtraMods.afk.stop() else ExtraMods.afk.start() end
+        action(18 + half, 208, half, "AFK Farm", function() return isRunning(ExtraMods.afk) end, function(running)
+            if running then
+                Hooks.userStop("afk")
+                ExtraMods.afk.stop()
+            else
+                ExtraMods.afk.start()
+            end
         end)
     end
 
     -- Mode, role and efficiency.
-    makeText(Home, "PARTY SETTINGS", 14, 206, 200, 16, 11, THEME.muted, true)
-    local settings = makeCard(Home, 10, 224, W - 20, 56)
+    makeText(Home, "SETTINGS", 14, 260, 200, 16, 11, THEME.muted, true)
+    local settings = makeCard(Home, 10, 278, W - 20, 56)
     home.settings = {}
     local function setting(index, title, getText, onClick)
-        local x = 8 + (index - 1) * (third + 8)
-        makeText(settings, title, x + 2, 4, third, 16, 11, THEME.muted)
-        local button = makeButton(settings, "", x, 22, third, 26, THEME.line, THEME.text)
+        local x = 8 + (index - 1) * (quarter + 8)
+        makeText(settings, title, x + 2, 4, quarter, 16, 11, THEME.muted)
+        local button = makeButton(settings, "", x, 22, quarter, 26, THEME.line, THEME.text)
         button.MouseButton1Click:Connect(function()
             onClick()
             saveSettings()
@@ -10593,20 +10798,27 @@ do
     setting(3, "Efficiency", function()
         return CFG.EFFICIENCY and "ON" or "OFF", CFG.EFFICIENCY and CFG.MODE == "party" and THEME.green
     end, function() CFG.EFFICIENCY = not CFG.EFFICIENCY end)
+    setting(4, "Resume", function()
+        return CFG.RESUME and "ON" or "OFF", CFG.RESUME and THEME.green
+    end, function()
+        CFG.RESUME = not CFG.RESUME
+        if not CFG.RESUME then D.resumeAt = nil end
+    end)
 
     -- Tools.
-    makeText(Home, "TOOLS", 14, 288, 200, 16, 11, THEME.muted, true)
+    makeText(Home, "TOOLS", 14, 342, 200, 16, 11, THEME.muted, true)
     local stopX, stopWidth = 10, W - 20
     if ExtraMods.passive then
-        action(10, 306, half, "Fill passive tree", function() return isRunning(ExtraMods.passive) end,
+        action(10, 360, half, "Fill passive tree", function() return isRunning(ExtraMods.passive) end,
             function(running)
                 if running then ExtraMods.passive.stop() else ExtraMods.passive.start() end
             end)
         stopX, stopWidth = 18 + half, half
     end
-    local stopEverything = makeButton(Home, "Stop everything", stopX, 306, stopWidth, 44, THEME.red, THEME.text)
+    local stopEverything = makeButton(Home, "Stop everything", stopX, 360, stopWidth, 44, THEME.red, THEME.text)
     stopEverything.TextSize = 13
     stopEverything.MouseButton1Click:Connect(function()
+        Hooks.userStop(nil)
         if D.on then
             stopAll("Stopped from Home.")
             log("stopped from Home")
@@ -10617,32 +10829,43 @@ do
         pcall(UIx.homeUpdate)
     end)
     local hint = makeText(Home, ExtraMods.passive and "Fill uses the focus chosen in the Tree tab. Everything else is in the other tabs."
-        or "Everything else is in the other tabs.", 14, 356, W - 28, 28, 11, THEME.muted)
+        or "Everything else is in the other tabs.", 14, 410, W - 28, 28, 11, THEME.muted)
     hint.TextWrapped = true
 
     UIx.homeUpdate = function()
         if not Home.Visible then return end
-        local parts = {}
-        if D.on then
-            table.insert(parts, (CFG.TOWER and "Auto: " or "Raid only: ") .. (D.want and string.upper(D.want) or "..."))
+        local running = runningText()
+        local resumeIn = D.resumeAt and D.resume and math.max(0, math.ceil(D.resumeAt - os.clock()))
+        local NAMES = { director = CFG.TOWER and "Raid + Tower" or "Raid only", raid = "Raid",
+            tower = "Tower only", afk = "AFK Farm" }
+        if resumeIn and not running then
+            home.now.Text = string.format("Resuming %s in %ds", NAMES[D.resume] or D.resume, resumeIn)
+            home.now.TextColor3 = THEME.blue
         else
-            if isRunning(RaidMod) then table.insert(parts, "Raid") end
-            if isRunning(TowerMod) then table.insert(parts, "Tower") end
+            home.now.Text = running or "Idle"
+            home.now.TextColor3 = running and THEME.green or THEME.gold
         end
-        if isRunning(ExtraMods.afk) then table.insert(parts, "AFK Farm") end
-        if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
-        if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
-        home.now.Text = #parts > 0 and table.concat(parts, " + ") or "Idle"
-        home.now.TextColor3 = #parts > 0 and THEME.green or THEME.gold
+
+        local s = D.stats
+        local bag = D.bag
+        local bagText = bag.size > 0 and string.format("bag %d/%d", bag.used, bag.size) or "bag --"
+        home.session1.Text = string.format("Raids %d  |  Gear %d  |  Runes %d  |  %s",
+            s.raids or 0, s.gear or 0, s.runes or 0, bagText)
+        home.session1.TextColor3 = bag.size > 0 and bag.used / bag.size >= CFG.BAG_WARN and THEME.red or THEME.text
+        local busy = math.floor(D.busyTime)
+        home.session2.Text = string.format("Tower %d runs, %d floors, %d deaths%s%s  |  ran %d:%02d:%02d",
+            s.towerRuns or 0, s.floors or 0, s.deaths or 0, s.best and (", best " .. s.best) or "",
+            ExtraMods.afk and string.format("  |  AFK %d bosses", s.bosses or 0) or "",
+            busy // 3600, busy // 60 % 60, busy % 60)
 
         local open, sim = gateOpen()
-        local busy = raidBusy()
+        local raidsBusy = raidBusy()
         local inTower = baseZone() == "Tower"
         local floor = inTower and myFloor() or nil
         local where = baseZone() .. (floor and (", floor " .. floor) or "")
         home.detail.Text = string.format("%s | gate %s | raids %s\n%s", where,
             open and (sim and "open (sim)" or "open") or "closed",
-            busy and "busy" or string.format("%d/%d", math.min(streak(), 99), CFG.BUSY_COUNT),
+            raidsBusy and "busy" or string.format("%d/%d", math.min(streak(), 99), CFG.BUSY_COUNT),
             D.on and D.reason or "Pick what to run below.")
 
         for _, entry in ipairs(home.buttons) do
@@ -10703,6 +10926,7 @@ end
 UIx.start.MouseButton1Click:Connect(function()
     if D.on then
         stopAll("Stopped by you.")
+        Hooks.userStop("director")
         log("stopped")
     else
         startDirector()
@@ -10818,8 +11042,11 @@ Gui.Destroying:Connect(function()
 end)
 
 task.spawn(function()
+    local last = os.clock()
     while Gui.Parent do
-        local ok, problem = pcall(tick)
+        local now = os.clock()
+        local ok, problem = pcall(tick, now - last)
+        last = now
         if not ok then
             log("error: " .. tostring(problem))
             warn("[PE DIRECTOR] " .. tostring(problem))
@@ -10835,4 +11062,8 @@ task.spawn(function()
 end)
 
 log("loaded, zone " .. baseZone())
-print("[Pixel Empire] " .. (FULL and "All in One V1.0" or "Auto Raid + Tower V1.1") .. " loaded")
+if CFG.RESUME and D.resume then
+    D.resumeAt = os.clock() + CFG.RESUME_DELAY
+    log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
+end
+print("[Pixel Empire] " .. (FULL and "All in One V1.1" or "Auto Raid + Tower V1.2") .. " loaded")
