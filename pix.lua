@@ -9772,6 +9772,7 @@ local CFG = {
     BUSY_GAP_MIN = 12,         -- ... each at most this many minutes apart = raids are busy
     COMMIT_FLOOR = 80,         -- solo: from this floor on, finish the Tower even when the gate opens
     GUARD_FLOOR = 95,          -- from this floor on, stay even when raids are busy
+    RAID_FIRST = true,         -- gate open: everyone leaves the Tower at once, guardian too, any floor
     MILESTONES = { [85] = true, [90] = true, [95] = true, [100] = true },
     DOOR_WAIT = 60,            -- guardian: seconds at the door before a milestone, waiting for raiders
     SETTLE = 3,                -- a new choice must hold this many seconds before we switch
@@ -9824,7 +9825,7 @@ local function saveSettings()
     pcall(function()
         if not writefile then return end
         writefile(FILE, HttpService:JSONEncode({
-            mode = CFG.MODE, tower = CFG.TOWER, role = CFG.ROLE, eff = CFG.EFFICIENCY, debug = CFG.DEBUG,
+            mode = CFG.MODE, tower = CFG.TOWER, role = CFG.ROLE, eff = CFG.EFFICIENCY, raidFirst = CFG.RAID_FIRST, debug = CFG.DEBUG,
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             resumeOn = CFG.RESUME, resume = D.resume or "", resumeTower = D.resumeTower or "",
@@ -9841,6 +9842,7 @@ local function loadSettings()
         if type(saved.tower) == "boolean" then CFG.TOWER = saved.tower end
         if saved.role == "guardian" or saved.role == "raider" then CFG.ROLE = saved.role end
         if type(saved.eff) == "boolean" then CFG.EFFICIENCY = saved.eff end
+        if type(saved.raidFirst) == "boolean" then CFG.RAID_FIRST = saved.raidFirst end
         if type(saved.debug) == "boolean" then CFG.DEBUG = saved.debug end
         if type(saved.dry) == "boolean" then D.dry = saved.dry end
         if type(saved.tab) == "string" then D.tab = saved.tab end
@@ -9993,6 +9995,15 @@ local function decide()
         if inTower then return "raid", "Auto Tower is OFF. Leaving the Tower for the raid." end
         if inRaid then return "raid", "In a raid. Finishing it." end
         return "raid", "Auto Tower is OFF: raid only."
+    end
+
+    -- Raid first: the gate opens, everyone goes, whatever the floor or role.
+    if CFG.RAID_FIRST then
+        if gate then
+            return "raid", inTower and string.format("Raid first: gate open, leaving the Tower at floor %d.", f)
+                or "Raid first: the raid gate is open."
+        end
+        if inRaid then return "raid", "Raid first: in a raid. Finishing it." end
     end
 
     if CFG.MODE ~= "party" then
@@ -10323,7 +10334,8 @@ local function tick(dt)
         D.candidate, D.candidateSince = want, now
     end
     D.reason = reason
-    if want ~= D.want and (D.want == nil or now - D.candidateSince >= CFG.SETTLE) then
+    local urgent = want == "raid" and CFG.RAID_FIRST and gateOpen()
+    if want ~= D.want and (D.want == nil or urgent or now - D.candidateSince >= CFG.SETTLE) then
         log(string.format("%s -> %s: %s", tostring(D.want or "start"), want, reason))
         D.want = want
     end
@@ -10519,6 +10531,11 @@ end
 makeSwitch(Body, y, "Auto Tower", function()
     return CFG.TOWER and "ON" or "OFF (raid only)", CFG.TOWER
 end, function() CFG.TOWER = not CFG.TOWER end)
+y = y + 38
+
+makeSwitch(Body, y, "Raid first (leave Tower)", function()
+    return CFG.RAID_FIRST and "ON" or "OFF", CFG.RAID_FIRST
+end, function() CFG.RAID_FIRST = not CFG.RAID_FIRST end)
 y = y + 38
 
 makeSwitch(Body, y, "Mode", function()
@@ -10919,7 +10936,7 @@ layout = function()
     local tower = CFG.TOWER
     roleRow.label.TextColor3 = party and tower and THEME.text or THEME.muted
     effRow.label.TextColor3 = party and tower and THEME.text or THEME.muted
-    commitRow.label.TextColor3 = tower and not party and THEME.text or THEME.muted
+    commitRow.label.TextColor3 = tower and not party and not CFG.RAID_FIRST and THEME.text or THEME.muted
     idleRow.label.TextColor3 = tower and THEME.text or THEME.muted
 end
 
