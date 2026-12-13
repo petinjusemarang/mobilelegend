@@ -236,7 +236,7 @@ local CONFIG = {
     WEB_URL = "https://vezapix-production.up.railway.app",              -- Veza website, e.g. "https://name.vercel.app" (All in One / Raid + Tower only)
     WEB_KEY = "PZWTm13ZR4x_LpEBfkwqJco46HR7KrnIOlHo8jpiJZo", -- same value as AGENT_KEY on Vercel
     DISCORD_USER_ID = "",      -- your Discord user ID: mentions you for god tier loot
-    -- Special equipment: weapons from AUTO_LOCK_DAMAGE up and these item rarities.
+    -- Special equipment: weapons from SPECIAL_DAMAGE up and these item rarities.
     SPECIAL_RARITY = { GOD = true },
     -- Every rune goes to the special channel; these kinds at once, with a mention.
     GOD_RUNES = { "Shadow God", "Lumen God", "Elite God" },
@@ -275,7 +275,8 @@ local CONFIG = {
     LOOT_SETTLE_UNKNOWN = 6,   -- same, when the owed attribute is not set
     LOOT_SEARCH_DELAY = 2,     -- loot owed but not visible: wait, then walk the boss spots
     LOOT_STUCK_TIME = 1.5,
-    AUTO_LOCK_DAMAGE = 360000, -- lock found weapons with at least this Weapon Damage; nil = off
+    SPECIAL_DAMAGE = 360000,   -- weapons with at least this Weapon Damage count as special loot
+    AUTO_LOCK_DAMAGE = nil,    -- lock found weapons with at least this Weapon Damage; nil = off (you sort them)
 }
 
 local ROUTES = {
@@ -2446,7 +2447,7 @@ end
 -- Loot -----------------------------------------------------------
 
 function Discord.isSpecialGear(drop)
-    local minimum = CONFIG.AUTO_LOCK_DAMAGE
+    local minimum = CONFIG.SPECIAL_DAMAGE
     if minimum and drop.damage >= minimum then return true end
     return type(drop.item) == "table" and CONFIG.SPECIAL_RARITY[tostring(drop.item.r)] == true
 end
@@ -10503,7 +10504,7 @@ function Web.matInfo(mats)
 end
 
 -- Special loot: the same as the SPECIAL Discord channel (god tier gear, weapons
--- from AUTO_LOCK_DAMAGE up, god runes). Waits here until a report carried it;
+-- from SPECIAL_DAMAGE up, god runes). Waits here until a report carried it;
 -- a new one makes the next report go out within a few seconds.
 Web.loot, Web.lootCount = {}, 0
 Hooks.loot = function(entry, embed)
@@ -10603,8 +10604,9 @@ function Web.runCommands()
         table.insert(Web.results, answer)
         log(string.format("website: %s %s %s%s", command.kind, command.uid, answer.ok and "done" or "failed",
             answer.why and (" (" .. answer.why .. ")") or ""))
-        Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 2) -- tell the site soon
-        task.wait(1)
+        -- Tell the site soon, once the queue is done (not after every item of a bulk lock).
+        if #Web.commands == 0 then Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 2) end
+        task.wait(0.25)
         Web.cmdBusy = false
     end)
 end
