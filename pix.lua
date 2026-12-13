@@ -5939,6 +5939,9 @@ return {
     stop = function(text) if running then stopFarm(text) end end,
     running = function() return running end,
     floor = function() return Info.floor end,
+    -- Path finding for the Director (salvage trip): true once there.
+    walk = function(x, y, arrive) return Nav.go(x, y, arrive) end,
+    halt = function() releaseKeys() Nav.reset() end,
     stats = function() return Enter.runs, Run.floorsDone, Run.deaths, Info.best end,
     gui = Gui,
     main = Main,
@@ -10155,12 +10158,14 @@ end
 
 -- A Stop pressed by you: do not start it again after a reload.
 Hooks.userStop = function(name)
+    D.tripStopped = true -- a salvage trip does not start it again
     if name == nil or D.resume == name then setResume(nil) end
 end
 
 -- A script that walks is starting: every other one that walks stops. Started by
 -- hand (not by the Director) while the Director is on: the Director stops too.
 Hooks.claim = function(name)
+    if not Hooks.fromDirector then D.tripStopped = true end
     if D.on and not Hooks.fromDirector then
         stopAll((MOVER_NAMES[name] or name) .. " was started by hand. Director stopped.")
         log("stopped: " .. tostring(name) .. " started by hand")
@@ -10246,6 +10251,7 @@ local function runningText()
     if isRunning(ExtraMods.afk) then table.insert(parts, "AFK Farm") end
     if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
     if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
+    if D.paused then table.insert(parts, 1, D.paused) end
     return #parts > 0 and table.concat(parts, " + ") or nil
 end
 
@@ -10535,6 +10541,279 @@ Hooks.loot = function(entry, embed)
     Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3)
 end
 
+-- Commands from the website, handed out with the answer to a report: "lock",
+-- "unlock" and "salvage". The game's lock request is a toggle, so "lock" is only
+-- sent while the item is unlocked and "unlock" only while it is locked, and a
+-- command id is never carried out twice.
+Web.commands, Web.results, Web.doneIds = {}, {}, {}
+
+function Web.lock(command)
+    local function result(ok, why) return { id = command.id, ok = ok, why = why } end
+    local want = command.kind == "lock"
+    if command.kind ~= "lock" and command.kind ~= "unlock" then return result(false, "unknown command") end
+    local data = Store.data
+    local key, item
+    for uid, value in pairs(type(data) == "table" and type(data.items) == "table" and data.items or {}) do
+        if tostring(uid) == command.uid then key, item = uid, value break end
+    end
+    if type(item) ~= "table" then return result(false, "not in the bag any more") end
+    if (item.lock and true or false) == want then return result(true, want and "already locked" or "already unlocked") end
+    for _, worn in pairs(type(data.equip) == "table" and data.equip or {}) do
+        if tostring(worn) == command.uid then return result(false, "equipped") end
+    end
+    local ok, done, problem = pcall(Store.act, "lock", { uid = key })
+    if not (ok and done) then return result(false, "refused: " .. tostring(ok and problem or done)) end
+    local deadline = os.clock() + 5
+    while os.clock() < deadline do
+        local now = data.items and data.items[key]
+        if not now then return result(false, "item gone") end
+        if (now.lock and true or false) == want then return result(true, nil) end
+        task.wait(0.1)
+    end
+    return result(false, "no answer from the game")
+end
+
+-- One command at a time, in its own thread. Salvage commands are gathered for
+-- one trip to the Blacksmith (see SALVAGE).
+function Web.runCommands()
+    for index = #Web.commands, 1, -1 do
+        local command = Web.commands[index]
+        if command.kind == "salvage" then
+            table.remove(Web.commands, index)
+            if Web.doneIds[command.id] then
+                table.insert(Web.results, Web.doneIds[command.id])
+            elseif not Web.salvageIds[command.id] then
+                Web.salvageIds[command.id] = true
+                table.insert(Web.salvage, command)
+            end
+        end
+    end
+    if Web.cmdBusy or #Web.commands == 0 then return end
+    local command = table.remove(Web.commands, 1)
+    local earlier = Web.doneIds[command.id]
+    if earlier then -- sent again: only report the result again
+        table.insert(Web.results, earlier)
+        return
+    end
+    Web.cmdBusy = true
+    task.spawn(function()
+        local ok, answer = pcall(Web.lock, command)
+        if not ok then answer = { id = command.id, ok = false, why = "error: " .. tostring(answer) } end
+        Web.doneIds[command.id] = answer
+        table.insert(Web.results, answer)
+        log(string.format("website: %s %s %s%s", command.kind, command.uid, answer.ok and "done" or "failed",
+            answer.why and (" (" .. answer.why .. ")") or ""))
+        Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 2) -- tell the site soon
+        task.wait(1)
+        Web.cmdBusy = false
+    end)
+end
+
+--------------------------------------------------------------------
+-- SALVAGE FROM THE WEBSITE
+-- The website sends one "salvage" command per item. They are broken down
+-- together with the game's own salvage request, in batches of SMITH.batch.
+-- First it is tried where we stand. If the game refuses, the character walks to
+-- the Blacksmith the next time it is in Town with the raid gate closed: what
+-- runs is stopped for the trip and started again afterwards.
+-- Never salvages a locked or equipped item, a pet or a capsule.
+--------------------------------------------------------------------
+
+local SMITH = { zone = "Town", x = 445.8, y = 856.0, reach = 10, batch = 40, walkFor = 60 }
+Web.salvage, Web.salvageIds = {}, {}
+Web.salvageWalk = false    -- the game wants us at the Blacksmith
+Web.salvageBusy = false
+Web.salvageAt = -math.huge
+
+function Web.salvageAnswer(command, ok, why)
+    local answer = { id = command.id, ok = ok, why = why }
+    Web.doneIds[command.id] = answer
+    Web.salvageIds[command.id] = nil
+    table.insert(Web.results, answer)
+end
+
+-- Takes the waiting commands; those that may not be salvaged get their answer.
+-- Returns { command, key } for the rest.
+function Web.salvageReady()
+    local data = type(Store.data) == "table" and Store.data or {}
+    local byText, worn = {}, {}
+    for uid in pairs(type(data.items) == "table" and data.items or {}) do byText[tostring(uid)] = uid end
+    for _, uid in pairs(type(data.equip) == "table" and data.equip or {}) do worn[tostring(uid)] = true end
+    local ready, list = {}, Web.salvage
+    Web.salvage = {}
+    for _, command in ipairs(list) do
+        local key = byText[command.uid]
+        local item = key ~= nil and data.items[key]
+        local capsule = false
+        pcall(function() capsule = item and Web.ItemUtil.isCapsule(item) end)
+        if type(item) ~= "table" then
+            Web.salvageAnswer(command, false, "not in the bag any more")
+        elseif item.lock then
+            Web.salvageAnswer(command, false, "locked")
+        elseif worn[command.uid] then
+            Web.salvageAnswer(command, false, "equipped")
+        elseif type(item.b) ~= "table" or item.b.g == "pet" or capsule then
+            Web.salvageAnswer(command, false, "not equipment")
+        else
+            table.insert(ready, { command = command, key = key })
+        end
+    end
+    return ready
+end
+
+-- Salvages in batches and waits until the items are gone. Returns what is left,
+-- the game's last refusal, and whether anything was salvaged at all.
+function Web.salvageBatches(list, size)
+    local left, refusal, any, gained = {}, nil, false, {}
+    for first = 1, #list, size do
+        local batch, uids = {}, {}
+        for index = first, math.min(#list, first + size - 1) do
+            table.insert(batch, list[index])
+            table.insert(uids, list[index].key)
+        end
+        local ok, accepted, answer = pcall(Store.act, "salvage", { uids = uids })
+        if not ok then
+            refusal = "error: " .. tostring(accepted)
+        elseif not accepted then
+            refusal = tostring(answer)
+        elseif type(answer) == "table" then
+            for mat, amount in pairs(answer) do
+                if tonumber(amount) then gained[mat] = (gained[mat] or 0) + tonumber(amount) end
+            end
+        end
+        local deadline = os.clock() + (ok and accepted and 5 or 1)
+        while true do
+            local items = Store.data and Store.data.items or {}
+            local still = 0
+            for _, entry in ipairs(batch) do
+                if items[entry.key] then still = still + 1 end
+            end
+            if still == 0 or os.clock() > deadline then break end
+            task.wait(0.1)
+        end
+        local items = Store.data and Store.data.items or {}
+        for _, entry in ipairs(batch) do
+            if items[entry.key] then
+                table.insert(left, entry)
+            else
+                any = true
+                Web.salvageAnswer(entry.command, true, nil)
+            end
+        end
+        task.wait(0.3)
+    end
+    local parts = {}
+    for mat, amount in pairs(gained) do table.insert(parts, "+" .. amount .. " " .. tostring(mat)) end
+    table.sort(parts)
+    if #parts > 0 then log("website: salvage gave " .. table.concat(parts, ", ")) end
+    return left, refusal, any
+end
+
+-- Salvages what is ready. With `final` the leftovers fail; else they wait for
+-- the trip to the Blacksmith. Returns true when the game refused everything.
+function Web.salvageRun(final)
+    local ready = Web.salvageReady()
+    if #ready == 0 then return false end
+    local count = #ready
+    local left, refusal, any = Web.salvageBatches(ready, SMITH.batch)
+    if #left > 0 and any then
+        -- Some went through: maybe the batch was too big. Once more, smaller.
+        left, refusal = Web.salvageBatches(left, 10)
+        any = true
+    end
+    log(string.format("website: salvaged %d of %d items%s", count - #left, count,
+        refusal and (" (game: " .. refusal .. ")") or ""))
+    if #left > 0 and not any and not final then
+        for _, entry in ipairs(left) do table.insert(Web.salvage, entry.command) end
+        return true, refusal
+    end
+    for _, entry in ipairs(left) do
+        Web.salvageAnswer(entry.command, false, "still in the bag" .. (refusal and (": " .. refusal) or ""))
+    end
+    Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 2) -- new item list soon
+    return false
+end
+
+-- Walks to the Blacksmith, salvages, and starts again what ran before.
+function Web.salvageTrip()
+    local was = {
+        director = D.on,
+        raid = not D.on and isRunning(RaidMod),
+        tower = not D.on and isRunning(TowerMod),
+        afk = isRunning(ExtraMods.afk),
+    }
+    D.paused, D.tripStopped = "Salvaging", false
+    pcall(RaidMod.stop, "Salvaging at the Blacksmith.")
+    pcall(TowerMod.stop, "Salvaging at the Blacksmith.")
+    if ExtraMods.afk then pcall(ExtraMods.afk.stop) end
+    log(string.format("website: walking to the Blacksmith to salvage %d items", #Web.salvage))
+    local arrived, why = false, "the raid gate opened"
+    local deadline = os.clock() + SMITH.walkFor
+    while os.clock() < deadline do
+        if baseZone() ~= SMITH.zone then why = "left Town" break end
+        if Me.dead then why = "died" break end
+        if gateOpen() then break end
+        local ok, there = pcall(TowerMod.walk, SMITH.x, SMITH.y, SMITH.reach)
+        if not ok then why = tostring(there) break end
+        if there then arrived = true break end
+        task.wait(0.05)
+    end
+    pcall(TowerMod.halt)
+    if arrived then
+        task.wait(0.5)
+        Web.salvageRun(true)
+    else
+        if os.clock() >= deadline then why = "the way was too long" end
+        log("website: salvage trip stopped (" .. why .. "), trying again later")
+    end
+    D.paused = nil
+    D.startAt = 0
+    if not was.director and not D.tripStopped then
+        Hooks.fromDirector = true
+        if was.raid then
+            pcall(RaidMod.start, 1)
+        elseif was.tower then
+            pcall(TowerMod.start)
+        elseif was.afk then
+            pcall(ExtraMods.afk.start)
+        end
+        Hooks.fromDirector = false
+    end
+end
+
+-- Called from tick.
+function Web.salvageStep()
+    if Web.salvageBusy or #Web.salvage == 0 or D.dry then return end
+    local now = os.clock()
+    if Web.salvageWalk then
+        if baseZone() ~= SMITH.zone or Me.dead or gateOpen() or now - Web.salvageAt < 20 then return end
+    elseif now - Web.salvageAt < 5 then
+        return
+    end
+    Web.salvageAt = now
+    Web.salvageBusy = true
+    task.spawn(function()
+        local ok, problem
+        if Web.salvageWalk then
+            ok, problem = pcall(Web.salvageTrip)
+        else
+            local refused, reason
+            ok, refused, reason = pcall(Web.salvageRun, false)
+            problem = refused
+            if ok and refused then
+                Web.salvageWalk = true
+                log("website: the game wants us at the Blacksmith (" .. tostring(reason)
+                    .. "), going there the next time we are in Town")
+            end
+        end
+        if not ok then
+            D.paused = nil
+            log("website: salvage error: " .. tostring(problem))
+        end
+        Web.salvageBusy = false
+    end)
+end
+
 function Web.step()
     local now = os.clock()
     if Web.busy or now - Web.sentAt < Web.EVERY then return end
@@ -10580,6 +10859,7 @@ function Web.step()
         body.loot = {}
         for index = 1, math.min(#Web.loot, 40) do body.loot[index] = Web.loot[index] end
     end
+    if #Web.results > 0 then body.results = table.clone(Web.results) end
 
     local send = request or http_request or (type(http) == "table" and http.request)
     if type(send) ~= "function" then
@@ -10616,6 +10896,27 @@ function Web.step()
                 for _, record in ipairs(body.loot) do sent[record] = true end
                 for index = #Web.loot, 1, -1 do
                     if sent[Web.loot[index]] then table.remove(Web.loot, index) end
+                end
+            end
+            if body.results then
+                local sent = {}
+                for _, entry in ipairs(body.results) do sent[entry] = true end
+                for index = #Web.results, 1, -1 do
+                    if sent[Web.results[index]] then table.remove(Web.results, index) end
+                end
+            end
+            if read and type(reply) == "table" and type(reply.commands) == "table" then
+                for _, command in ipairs(reply.commands) do
+                    local cid = type(command) == "table" and tonumber(command.id)
+                    if cid and type(command.uid) == "string" and type(command.kind) == "string" then
+                        local queued = false
+                        for _, other in ipairs(Web.commands) do
+                            if other.id == cid then queued = true break end
+                        end
+                        if not queued and #Web.commands < 500 then
+                            table.insert(Web.commands, { id = cid, kind = command.kind, uid = command.uid })
+                        end
+                    end
                 end
             end
             if read and type(reply) == "table" and type(reply.needIcons) == "table" then
@@ -10775,13 +11076,23 @@ local function tick(dt)
         D.webWarned = true
         log("website error: " .. tostring(trouble))
     end
+    local ran, problem3 = pcall(Web.runCommands)
+    if not ran and not D.cmdWarned then
+        D.cmdWarned = true
+        log("website command error: " .. tostring(problem3))
+    end
+    local broke, problem4 = pcall(Web.salvageStep)
+    if not broke and not D.salvageWarned then
+        D.salvageWarned = true
+        log("website salvage error: " .. tostring(problem4))
+    end
     local cut, problem2 = pcall(Web.iconStep)
     if not cut and not D.iconWarned then
         D.iconWarned = true
         log("website icon error: " .. tostring(problem2))
     end
     resumeStep()
-    if not D.on then return end
+    if not D.on or D.paused then return end
     local want, reason = decide()
     local now = os.clock()
     if want ~= D.candidate then
