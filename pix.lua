@@ -1,11 +1,11 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V1.6
+-- PIXEL EMPIRE | ALL IN ONE V1.8
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
---   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.2
---   AFK     : AFK Farm V1.9          Sea     : Sea Boss Farm V1.5 (+ ritual, mining, dodge)
---   Mine    : Auto Mine V1.0         Forge   : Auto Reforge V1.0
+--   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
+--   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.7 (+ ritual, mining, dodge)
+--   Mine    : Auto Mine V1.1         Forge   : Auto Reforge V1.0
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.1 (auto Bond Forge)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
@@ -13,6 +13,7 @@
 -- Only one script walks at a time: starting Raid, Tower, AFK, Sea or Mine stops the others.
 -- After a reload or reconnect it resumes what was running (Home > Resume).
 -- Bag 90% full or more: a reminder goes to the BAG Discord channel.
+-- Walking (mining, sea, AFK travel, Town) uses the dash skill + Space on long straight paths.
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
 
@@ -3943,7 +3944,7 @@ end)()
 
 local TowerMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TOWER V1.2
+-- PIXEL EMPIRE | AUTO TOWER V1.3
 -- Climbs the Tower by itself:
 --   Town: walks to the Tower keeper, starts a solo run from the highest floor
 --         the game lets you skip to (or floor 1), pays with gold.
@@ -3955,6 +3956,9 @@ local TowerMod = (function()
 -- Floor and wave come from the game's own Tower text ("Floor 12/100",
 -- "Wave 2/3"). Turn on Settings > "Tower: wait between waves" > Always skip.
 -- Bring Phoenix Potions: a death ends the run.
+--
+-- Dash (V1.3, CONFIG.SPRINT): outside the Tower (Town, the way to the keeper)
+-- long straight walks use the dash skill and the dodge roll (Space).
 --
 -- What happened is saved in tower_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid or AFK script: all press the walk keys.
@@ -4016,6 +4020,7 @@ local CONFIG = {
     CELL = 16,
     BODY = 6,
     STUCK_TIME = 1.5,
+    SPRINT = true,             -- dash (skill + Space) on long straight walks
     DODGE_MARGIN = 10,
     DODGE_LEAD = 0.25,
     DODGE_HORIZON = 3.2,
@@ -4755,6 +4760,117 @@ end
 -- WASD can produce, so we really follow it.
 --==============================================================--
 
+--==============================================================--
+-- SPRINT (dash while walking)
+-- On a long straight piece of the path the dash skill of the class (E/R/Q,
+-- e.g. the Ranger's roll) and the game's dodge roll (Space) carry us further
+-- than walking. Only along the path the path finder found, and never past its
+-- next corner, so a dash does not end in a wall. Sprint.allowed() says when
+-- (not while fighting: then Space and the dash are kept for dodging).
+--==============================================================--
+
+local Sprint = { skills = 0, rolls = 0, skillAt = 0, rollAt = 0, busyUntil = 0, mods = nil }
+
+function Sprint.allowed() return true end
+
+function Sprint.modules()
+    if Sprint.mods ~= nil then return Sprint.mods end
+    local ok, mods = pcall(function()
+        return {
+            input = require(Client:WaitForChild("Input", 2)),
+            ui = require(Client:WaitForChild("UI", 2)),
+            skills = require(Shared.Config.Skills),
+            classes = require(Shared.Config.Classes),
+            units = require(Shared.Units),
+        }
+    end)
+    if ok then
+        pcall(function() mods.avatar = require(Client:FindFirstChild("Avatar")) end)
+        Sprint.mods = mods
+    else
+        Sprint.mods = false
+        Log.add("sprint: dash skill not usable: " .. tostring(mods))
+    end
+    return Sprint.mods
+end
+
+-- The dash skill of our class when it can be used now: { slot, distance }, or nil.
+function Sprint.skill()
+    local mods = Sprint.modules()
+    if not mods then return nil end
+    local found, ready
+    local ok, problem = pcall(function()
+        local data = Store.data or {}
+        local class = mods.classes.list[data.class or "Novice"]
+        for _, slot in ipairs({ "E", "R", "Q" }) do
+            local id = (mods.avatar and mods.avatar.skillFor(slot)) or (class and class.skills[slot])
+            local skill = id and mods.skills.list[id]
+            if skill and skill.kind == "dash" then
+                found = { slot = slot, id = id, mana = tonumber(skill.mana) or 0,
+                    distance = mods.units.s(skill.distance or 16) * (tonumber(Player:GetAttribute("DashMult")) or 1) }
+                break
+            end
+        end
+        if found then
+            local vitals = data.vitals
+            ready = mods.ui.slotOpen(found.slot) and mods.ui.skillReady(found.slot)
+                and not (vitals and tonumber(vitals.mp) and vitals.mp < found.mana)
+        end
+    end)
+    if not ok and not Sprint.warned then
+        Sprint.warned = true
+        Log.add("sprint: " .. tostring(problem))
+    end
+    if found and Sprint.skillId ~= found.id then
+        Sprint.skillId = found.id
+        Log.add(string.format("sprint: dash skill %s on %s, %.0f far", tostring(found.id), found.slot, found.distance))
+    end
+    return ready and found or nil
+end
+
+-- Called by Nav.go while it walks from (px, py) straight to the corner (cx, cy).
+-- keep: how far from the corner the dash must end (the arrive distance at the goal).
+function Sprint.step(px, py, cx, cy, keep)
+    if not CONFIG.SPRINT then return end
+    local now = os.clock()
+    if now < Sprint.busyUntil or Me.dead or World.loading then return end
+    local dx, dy = cx - px, cy - py
+    local length = math.sqrt(dx * dx + dy * dy)
+    local room = length - math.max(keep or 0, 12)
+    if room < 50 then return end
+    local okAllowed, allowed = pcall(Sprint.allowed)
+    if not (okAllowed and allowed) then return end
+    dx, dy = dx / length, dy / length
+
+    if now >= Sprint.skillAt then
+        local skill = Sprint.skill()
+        if skill and skill.distance <= room then
+            Sprint.skillAt = now + 1 -- until the game shows the cooldown
+            Sprint.busyUntil = now + 0.3
+            Sprint.skills = Sprint.skills + 1
+            local mods = Sprint.mods
+            task.spawn(function()
+                pcall(mods.input.useSkill, skill.slot,
+                    { px + dx * skill.distance, py + dy * skill.distance }, true)
+            end)
+            return
+        end
+    end
+    if room >= 50 and now >= Sprint.rollAt and now >= (tonumber(Me.dodgeReady) or 0) then
+        Sprint.rollAt = now + 0.5
+        Sprint.busyUntil = now + 0.3
+        Sprint.rolls = Sprint.rolls + 1
+        -- The roll goes where the walk keys and the phone stick point; the stick
+        -- value counts at once, keys pressed this frame may not yet.
+        task.spawn(function()
+            local stick = Me.touch
+            Me.touch = Vector2.new(dx, dy) * 100
+            pcall(Me.dodge)
+            Me.touch = stick
+        end)
+    end
+end
+
 local Nav = { path = nil, index = 1, cells = {}, cellsOf = nil }
 
 function Nav.reset()
@@ -4952,6 +5068,7 @@ function Nav.go(x, y, arrive)
     if point then
         Nav.endPath = nil
         moveToward(point[1] - px, point[2] - py)
+        Sprint.step(px, py, point[1], point[2], Nav.index == #path and arrive or 0)
         return false
     end
     -- End of the path: the last bit is a straight line, unless a wall stops us.
@@ -5372,6 +5489,11 @@ end
 --==============================================================--
 -- FIGHT AND FLOOR
 --==============================================================--
+
+-- Dash while walking: only outside the Tower (in it Space is for dodging).
+function Sprint.allowed()
+    return getZone() ~= "Tower"
+end
 
 local Run = {
     dead = {},         -- [entity id] = true
@@ -6001,7 +6123,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Tower V1.2 module loaded")
+print("[Pixel Empire] Auto Tower V1.3 module loaded")
 
 return {
     start = startFarm,
@@ -6020,7 +6142,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.9
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.1
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6045,6 +6167,13 @@ local AfkMod = (function()
 -- Aurelian Reef (the Sea tab does the fighting, with its own choices). Only with
 -- Auto boss ON or PORT, so PORT is the four maps Outer Port, Sunken, Tidegrave
 -- and Aurelian Reef.
+--
+-- Dash (V2.0, CONFIG.SPRINT): on long straight walks between maps the dash skill
+-- of the class and the dodge roll (Space) are used to get there faster. Not
+-- during a boss fight: then they are kept for dodging.
+--
+-- V2.1: Auto boss SEA+PORT (All in One) = PORT + the "Tidegrave + Aurelian
+-- bosses" switch in one click: OFF -> ON -> EASY -> PORT -> SEA+PORT -> OFF.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -6104,6 +6233,7 @@ local CONFIG = {
     CELL = 16,                 -- size of a path finding square
     BODY = 6,                  -- our radius for path finding
     STUCK_TIME = 1.5,
+    SPRINT = true,             -- dash (skill + Space) on long straight walks
     DODGE_MARGIN = 10,         -- distance kept from the edge of an attack
     DODGE_LEAD = 0.25,         -- be out this many seconds before the hit (lag)
     DODGE_HORIZON = 3.2,       -- plan this many seconds ahead
@@ -7117,6 +7247,117 @@ end
 -- WASD can produce, so we really follow it.
 --==============================================================--
 
+--==============================================================--
+-- SPRINT (dash while walking)
+-- On a long straight piece of the path the dash skill of the class (E/R/Q,
+-- e.g. the Ranger's roll) and the game's dodge roll (Space) carry us further
+-- than walking. Only along the path the path finder found, and never past its
+-- next corner, so a dash does not end in a wall. Sprint.allowed() says when
+-- (not while fighting: then Space and the dash are kept for dodging).
+--==============================================================--
+
+local Sprint = { skills = 0, rolls = 0, skillAt = 0, rollAt = 0, busyUntil = 0, mods = nil }
+
+function Sprint.allowed() return true end
+
+function Sprint.modules()
+    if Sprint.mods ~= nil then return Sprint.mods end
+    local ok, mods = pcall(function()
+        return {
+            input = require(Client:WaitForChild("Input", 2)),
+            ui = require(Client:WaitForChild("UI", 2)),
+            skills = require(Shared.Config.Skills),
+            classes = require(Shared.Config.Classes),
+            units = require(Shared.Units),
+        }
+    end)
+    if ok then
+        pcall(function() mods.avatar = require(Client:FindFirstChild("Avatar")) end)
+        Sprint.mods = mods
+    else
+        Sprint.mods = false
+        Log.add("sprint: dash skill not usable: " .. tostring(mods))
+    end
+    return Sprint.mods
+end
+
+-- The dash skill of our class when it can be used now: { slot, distance }, or nil.
+function Sprint.skill()
+    local mods = Sprint.modules()
+    if not mods then return nil end
+    local found, ready
+    local ok, problem = pcall(function()
+        local data = Store.data or {}
+        local class = mods.classes.list[data.class or "Novice"]
+        for _, slot in ipairs({ "E", "R", "Q" }) do
+            local id = (mods.avatar and mods.avatar.skillFor(slot)) or (class and class.skills[slot])
+            local skill = id and mods.skills.list[id]
+            if skill and skill.kind == "dash" then
+                found = { slot = slot, id = id, mana = tonumber(skill.mana) or 0,
+                    distance = mods.units.s(skill.distance or 16) * (tonumber(Player:GetAttribute("DashMult")) or 1) }
+                break
+            end
+        end
+        if found then
+            local vitals = data.vitals
+            ready = mods.ui.slotOpen(found.slot) and mods.ui.skillReady(found.slot)
+                and not (vitals and tonumber(vitals.mp) and vitals.mp < found.mana)
+        end
+    end)
+    if not ok and not Sprint.warned then
+        Sprint.warned = true
+        Log.add("sprint: " .. tostring(problem))
+    end
+    if found and Sprint.skillId ~= found.id then
+        Sprint.skillId = found.id
+        Log.add(string.format("sprint: dash skill %s on %s, %.0f far", tostring(found.id), found.slot, found.distance))
+    end
+    return ready and found or nil
+end
+
+-- Called by Nav.go while it walks from (px, py) straight to the corner (cx, cy).
+-- keep: how far from the corner the dash must end (the arrive distance at the goal).
+function Sprint.step(px, py, cx, cy, keep)
+    if not CONFIG.SPRINT then return end
+    local now = os.clock()
+    if now < Sprint.busyUntil or Me.dead or World.loading then return end
+    local dx, dy = cx - px, cy - py
+    local length = math.sqrt(dx * dx + dy * dy)
+    local room = length - math.max(keep or 0, 12)
+    if room < 50 then return end
+    local okAllowed, allowed = pcall(Sprint.allowed)
+    if not (okAllowed and allowed) then return end
+    dx, dy = dx / length, dy / length
+
+    if now >= Sprint.skillAt then
+        local skill = Sprint.skill()
+        if skill and skill.distance <= room then
+            Sprint.skillAt = now + 1 -- until the game shows the cooldown
+            Sprint.busyUntil = now + 0.3
+            Sprint.skills = Sprint.skills + 1
+            local mods = Sprint.mods
+            task.spawn(function()
+                pcall(mods.input.useSkill, skill.slot,
+                    { px + dx * skill.distance, py + dy * skill.distance }, true)
+            end)
+            return
+        end
+    end
+    if room >= 50 and now >= Sprint.rollAt and now >= (tonumber(Me.dodgeReady) or 0) then
+        Sprint.rollAt = now + 0.5
+        Sprint.busyUntil = now + 0.3
+        Sprint.rolls = Sprint.rolls + 1
+        -- The roll goes where the walk keys and the phone stick point; the stick
+        -- value counts at once, keys pressed this frame may not yet.
+        task.spawn(function()
+            local stick = Me.touch
+            Me.touch = Vector2.new(dx, dy) * 100
+            pcall(Me.dodge)
+            Me.touch = stick
+        end)
+    end
+end
+
 local Nav = { path = nil, index = 1, cells = {}, cellsOf = nil }
 
 function Nav.reset()
@@ -7311,6 +7552,7 @@ function Nav.go(x, y, arrive)
     if point then
         Nav.endPath = nil
         moveToward(point[1] - px, point[2] - py)
+        Sprint.step(px, py, point[1], point[2], Nav.index == #path and arrive or 0)
         return false
     end
     -- End of the path: the last bit is a straight line, unless a wall stops us.
@@ -7508,6 +7750,11 @@ function Hunt.giveUp(target)
         Settings.save()
         if UI.showAutoBoss then pcall(UI.showAutoBoss) end
     end
+end
+
+-- Dash while walking: not during a boss fight.
+function Sprint.allowed()
+    return Hunt.target == nil and not Dodge.enabled
 end
 
 function Hunt.reset()
@@ -7847,7 +8094,7 @@ local function step()
     releaseKeys()
     setStatus("AFK farming", CONFIG.AUTO_BOSS
         and string.format("%s%d other maps have a boss. Leaving at %d.",
-            CONFIG.PORT_ONLY and "PORT: " or CONFIG.EASY_ONLY and "EASY: " or "", Timer.liveMaps(), Timer.needMaps())
+            CONFIG.PORT_ONLY and (SeaLink and SeaLink.get() == true and "SEA+PORT: " or "PORT: ") or CONFIG.EASY_ONLY and "EASY: " or "", Timer.liveMaps(), Timer.needMaps())
         or string.format("Auto boss is off. Deaths so far: %d.", Hunt.deaths[zone] or 0))
     if os.clock() - Hunt.nudgeAt >= CONFIG.NUDGE_EVERY then
         Hunt.nudgeAt = os.clock()
@@ -8081,29 +8328,37 @@ do
     makeText(card, "Auto boss", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
     -- ON = every map, EASY = only Gilded Glass, Mossbound, Duskhollow,
-    -- PORT = only Outer Port and Sunken.
+    -- PORT = only Outer Port and Sunken, SEA+PORT = PORT + trips to the Tidegrave
+    -- and Aurelian bosses (All in One only: the sea switch below turned on).
+    local function seaOn() return SeaLink ~= nil and SeaLink.get() == true end
     local function show()
         local easy = CONFIG.AUTO_BOSS and CONFIG.EASY_ONLY
         local port = CONFIG.AUTO_BOSS and CONFIG.PORT_ONLY
-        switch.Text = not CONFIG.AUTO_BOSS and "OFF" or port and "PORT" or easy and "EASY" or "ON"
+        switch.Text = not CONFIG.AUTO_BOSS and "OFF" or port and (seaOn() and "SEA+PORT" or "PORT")
+            or easy and "EASY" or "ON"
         switch.BackgroundColor3 = not CONFIG.AUTO_BOSS and THEME.line or (easy or port) and THEME.gold or THEME.green
         switch.TextColor3 = CONFIG.AUTO_BOSS and THEME.goldText or THEME.text
     end
     show()
     UI.showAutoBoss = show
-    -- Click: OFF -> ON -> EASY -> PORT -> OFF
+    -- Click: OFF -> ON -> EASY -> PORT -> SEA+PORT -> OFF (no SEA+PORT without the sea page)
     switch.MouseButton1Click:Connect(function()
         if not CONFIG.AUTO_BOSS then
             CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = true, false, false
+        elseif CONFIG.PORT_ONLY and SeaLink and not seaOn() then
+            SeaLink.set(true) -- PORT -> SEA+PORT
         elseif CONFIG.PORT_ONLY then
             CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = false, false, false
+            if seaOn() then SeaLink.set(false) end -- SEA+PORT -> OFF
         elseif CONFIG.EASY_ONLY then
             CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = false, true
+            if seaOn() then SeaLink.set(false) end -- plain PORT first
         else
             CONFIG.EASY_ONLY = true
         end
-        Log.add("auto boss " .. (not CONFIG.AUTO_BOSS and "off" or CONFIG.PORT_ONLY and "port"
+        Log.add("auto boss " .. (not CONFIG.AUTO_BOSS and "off" or CONFIG.PORT_ONLY and (seaOn() and "sea+port" or "port")
             or CONFIG.EASY_ONLY and "easy" or "on"))
+        if UI.showSea then pcall(UI.showSea) end
         show()
         Settings.save()
         if not running then status = stoppedText() end
@@ -8138,6 +8393,7 @@ if SeaLink then
         switch.Text = on and "ON" or "OFF"
         switch.BackgroundColor3 = on and THEME.green or THEME.line
         switch.TextColor3 = on and THEME.goldText or THEME.text
+        if UI.showAutoBoss then pcall(UI.showAutoBoss) end -- PORT <-> SEA+PORT
     end
     show()
     UI.showSea = show
@@ -8289,7 +8545,7 @@ task.spawn(function()
 end)
 
 Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
-print("[Pixel Empire] AFK Farm V1.9 module loaded")
+print("[Pixel Empire] AFK Farm V2.1 module loaded")
 
 return {
     start = startFarm,
@@ -8308,7 +8564,7 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V1.5
+-- PIXEL EMPIRE | SEA BOSS FARM V1.7
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -8349,6 +8605,15 @@ local SeaMod = (function()
 -- the sea bosses and most attacks of the Wyrm (see DODGE below). Projectiles are
 -- not dodged yet. Files: seaboss_dodge.txt (each attack kind once, and how far
 -- from the edge we were when it hit) and seaboss_events.txt (raw attack events).
+--
+-- Dash (V1.6, switch "Dash while walking"): on long straight walks (travel,
+-- mining, patrol, loot) the dash skill of the class and the dodge roll (Space)
+-- are used to get there faster. Not while fighting or while attacks are on the
+-- ground: then they are kept for dodging.
+--
+-- V1.7: a sea boss that Leefaan calls "ready" appears the moment someone walks
+-- into its map, so "ready" counts as up: the trip goes there at once. No warn
+-- within 20 s of walking in = someone else killed it, it is dropped for the trip.
 --
 -- Travel: Town -> fountain (wsReturn, or rpGo) -> Nerio -> CV1 -> gate -> UW1.
 -- The sea Waystone is not touched on purpose (a detour for nothing).
@@ -8418,6 +8683,7 @@ local CONFIG = {
     NPC_REACH = 55,
     BOSS_COOLDOWN = 1200,      -- Config.Difficulty.TIMED_ZONE: 1200-1500 s after a kill
     MINI_COOLDOWN = 900,       -- Config.Difficulty.TIMED.mini
+    READY_WAIT = 20,           -- Leefaan "ready" boss: no warn this long after we walk in = gone
     DUE_WAIT = 240,            -- a "due" boss that does not come: try elsewhere after this
 
     -- Tialis' ritual and the Crimson Devil-Ray Wyrm.
@@ -8462,6 +8728,7 @@ local CONFIG = {
     CELL = 16,
     BODY = 6,
     STUCK_TIME = 1.5,
+    SPRINT = true,             -- dash (skill + Space) on long straight walks
 }
 
 local SEA = { CV1 = true, UW1 = true }
@@ -8531,6 +8798,7 @@ function Settings.load()
         if type(saved.mineWait) == "boolean" then CONFIG.MINE_WAIT = saved.mineWait end
         if type(saved.afkLink) == "boolean" then CONFIG.AFK_LINK = saved.afkLink end
         if type(saved.dodge) == "boolean" then CONFIG.DODGE = saved.dodge end
+        if type(saved.sprint) == "boolean" then CONFIG.SPRINT = saved.sprint end
     end)
 end
 
@@ -8538,7 +8806,8 @@ function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({ maps = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
             eyes = CONFIG.EYE_MOBS, roam = CONFIG.ROAMING, timers = CONFIG.READ_TIMERS,
-            ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE }))
+            ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE,
+            sprint = CONFIG.SPRINT }))
     end)
 end
 
@@ -8663,6 +8932,117 @@ end
 -- PATH FINDING (same as the AFK script)
 -- A* over the game's own collision map, in the eight WASD directions.
 --==============================================================--
+
+--==============================================================--
+-- SPRINT (dash while walking)
+-- On a long straight piece of the path the dash skill of the class (E/R/Q,
+-- e.g. the Ranger's roll) and the game's dodge roll (Space) carry us further
+-- than walking. Only along the path the path finder found, and never past its
+-- next corner, so a dash does not end in a wall. Sprint.allowed() says when
+-- (not while fighting: then Space and the dash are kept for dodging).
+--==============================================================--
+
+local Sprint = { skills = 0, rolls = 0, skillAt = 0, rollAt = 0, busyUntil = 0, mods = nil }
+
+function Sprint.allowed() return true end
+
+function Sprint.modules()
+    if Sprint.mods ~= nil then return Sprint.mods end
+    local ok, mods = pcall(function()
+        return {
+            input = require(Client:WaitForChild("Input", 2)),
+            ui = require(Client:WaitForChild("UI", 2)),
+            skills = require(Shared.Config.Skills),
+            classes = require(Shared.Config.Classes),
+            units = require(Shared.Units),
+        }
+    end)
+    if ok then
+        pcall(function() mods.avatar = require(Client:FindFirstChild("Avatar")) end)
+        Sprint.mods = mods
+    else
+        Sprint.mods = false
+        Log.add("sprint: dash skill not usable: " .. tostring(mods))
+    end
+    return Sprint.mods
+end
+
+-- The dash skill of our class when it can be used now: { slot, distance }, or nil.
+function Sprint.skill()
+    local mods = Sprint.modules()
+    if not mods then return nil end
+    local found, ready
+    local ok, problem = pcall(function()
+        local data = Store.data or {}
+        local class = mods.classes.list[data.class or "Novice"]
+        for _, slot in ipairs({ "E", "R", "Q" }) do
+            local id = (mods.avatar and mods.avatar.skillFor(slot)) or (class and class.skills[slot])
+            local skill = id and mods.skills.list[id]
+            if skill and skill.kind == "dash" then
+                found = { slot = slot, id = id, mana = tonumber(skill.mana) or 0,
+                    distance = mods.units.s(skill.distance or 16) * (tonumber(Player:GetAttribute("DashMult")) or 1) }
+                break
+            end
+        end
+        if found then
+            local vitals = data.vitals
+            ready = mods.ui.slotOpen(found.slot) and mods.ui.skillReady(found.slot)
+                and not (vitals and tonumber(vitals.mp) and vitals.mp < found.mana)
+        end
+    end)
+    if not ok and not Sprint.warned then
+        Sprint.warned = true
+        Log.add("sprint: " .. tostring(problem))
+    end
+    if found and Sprint.skillId ~= found.id then
+        Sprint.skillId = found.id
+        Log.add(string.format("sprint: dash skill %s on %s, %.0f far", tostring(found.id), found.slot, found.distance))
+    end
+    return ready and found or nil
+end
+
+-- Called by Nav.go while it walks from (px, py) straight to the corner (cx, cy).
+-- keep: how far from the corner the dash must end (the arrive distance at the goal).
+function Sprint.step(px, py, cx, cy, keep)
+    if not CONFIG.SPRINT then return end
+    local now = os.clock()
+    if now < Sprint.busyUntil or Me.dead or World.loading then return end
+    local dx, dy = cx - px, cy - py
+    local length = math.sqrt(dx * dx + dy * dy)
+    local room = length - math.max(keep or 0, 12)
+    if room < 50 then return end
+    local okAllowed, allowed = pcall(Sprint.allowed)
+    if not (okAllowed and allowed) then return end
+    dx, dy = dx / length, dy / length
+
+    if now >= Sprint.skillAt then
+        local skill = Sprint.skill()
+        if skill and skill.distance <= room then
+            Sprint.skillAt = now + 1 -- until the game shows the cooldown
+            Sprint.busyUntil = now + 0.3
+            Sprint.skills = Sprint.skills + 1
+            local mods = Sprint.mods
+            task.spawn(function()
+                pcall(mods.input.useSkill, skill.slot,
+                    { px + dx * skill.distance, py + dy * skill.distance }, true)
+            end)
+            return
+        end
+    end
+    if room >= 50 and now >= Sprint.rollAt and now >= (tonumber(Me.dodgeReady) or 0) then
+        Sprint.rollAt = now + 0.5
+        Sprint.busyUntil = now + 0.3
+        Sprint.rolls = Sprint.rolls + 1
+        -- The roll goes where the walk keys and the phone stick point; the stick
+        -- value counts at once, keys pressed this frame may not yet.
+        task.spawn(function()
+            local stick = Me.touch
+            Me.touch = Vector2.new(dx, dy) * 100
+            pcall(Me.dodge)
+            Me.touch = stick
+        end)
+    end
+end
 
 local Nav = { path = nil, index = 1, cells = {}, cellsOf = nil }
 
@@ -8853,6 +9233,7 @@ function Nav.go(x, y, arrive)
     if point then
         Nav.endPath = nil
         moveToward(point[1] - px, point[2] - py)
+        Sprint.step(px, py, point[1], point[2], Nav.index == #path and arrive or 0)
         return false
     end
     local last = path[#path]
@@ -9248,7 +9629,9 @@ function Timer.best()
                 score = nil
             elseif state == "due" then
                 if slot.zone == zone then slot.dueSince = slot.dueSince or now end
-                local stale = slot.dueSince and now - slot.dueSince > CONFIG.DUE_WAIT
+                -- A "ready" boss shows up the moment we walk in: no warn soon after = someone killed it.
+                local patience = slot.state == "ready" and CONFIG.READY_WAIT or CONFIG.DUE_WAIT
+                local stale = slot.dueSince and now - slot.dueSince > patience
                 if stale and Link.trip then
                     -- A trip does not wait for it forever: forget it until the next read.
                     Log.add(slot.title .. " did not come after " .. CONFIG.DUE_WAIT .. " s, forgotten for this trip")
@@ -10037,6 +10420,11 @@ local Hunt = {
     fightSince = {},
 }
 
+-- Dash while walking: not while fighting or while attacks are on the ground.
+function Sprint.allowed()
+    return Hunt.target == nil and #Dodge.hazards == 0
+end
+
 function Hunt.reset()
     Hunt.target, Hunt.lootUntil, Hunt.waitAt = nil, nil, nil
     Hunt.spots = {}
@@ -10717,6 +11105,8 @@ local function mainBosses()
         if slot.kind == "boss" and Timer.wantedSlot(slot) then
             count = count + 1
             local state = Timer.state(slot)
+            -- Leefaan "ready": the boss appears as soon as someone walks into its map.
+            if state == "due" and slot.state == "ready" then state = "alive" end
             if (Hunt.skip[slot.def or ""] or 0) > now then state = "skipped" end
             if state ~= "alive" and state ~= "soon" then
                 allUp = false
@@ -10739,6 +11129,10 @@ local function tripBusy()
         if Timer.wantedSlot(slot) and (Hunt.skip[slot.def or ""] or 0) <= now then
             local state = Timer.state(slot)
             if state == "alive" or state == "soon" then return true, slot.title .. " is up" end
+            -- "ready" at Leefaan: it spawns when we walk in (not minis: they need monsters first).
+            if state == "due" and slot.state == "ready" and slot.kind ~= "mini" then
+                return true, slot.title .. " spawns when we walk in"
+            end
         end
     end
     return false
@@ -11097,7 +11491,7 @@ end)
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ROW = 38
-local SWITCHES = Link.full and 9 or 8
+local SWITCHES = Link.full and 10 or 9
 local TIMER_HEIGHT = 28 + 5 * 18 + 6
 local SWITCH_TOP = 178 + TIMER_HEIGHT + 8
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 100 + 8 + TIMER_HEIGHT + 8 + ROW * SWITCHES + 42 + 10
@@ -11308,8 +11702,10 @@ switchRow(8, "Dodge attacks", onOff, function() return CONFIG.DODGE end, functio
     CONFIG.DODGE = v
     if not v then Dodge.clear() end
 end)
+switchRow(9, "Dash while walking", onOff, function() return CONFIG.SPRINT end,
+    function(v) CONFIG.SPRINT = v end)
 if Link.full then
-    UI.showLink = switchRow(9, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
+    UI.showLink = switchRow(10, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
         CONFIG.AFK_LINK = v
         if Link.onChange then pcall(Link.onChange) end
     end)
@@ -11467,7 +11863,7 @@ Hooks.seaLinkSet = function(on)
 end
 Link.onChange = function() if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end end
 if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end
-print("[Pixel Empire] Sea Boss Farm V1.5 module loaded")
+print("[Pixel Empire] Sea Boss Farm V1.7 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -11492,7 +11888,7 @@ end)()
 
 local MineMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE V1.0
+-- PIXEL EMPIRE | AUTO MINE V1.1
 -- Mines ore rocks in Tidegrave Caverns (zone CV1).
 --
 -- Travel: Town -> fountain (wsReturn to the cave, or rpGo to the Roman Port)
@@ -11515,6 +11911,9 @@ local MineMod = (function()
 -- The server flags a player after 300 prompts when more than 98% are perfect,
 -- or when the answer times barely differ. So the answers are spread over the
 -- perfect window and some are "good" on purpose, to hold PERFECT_TARGET.
+--
+-- Dash (V1.1): on long straight walks it uses the dash skill of the class and
+-- the dodge roll (Space) to get there faster. Switch "Dash while walking".
 --
 -- What happened is saved in mine_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid, tower or AFK script: all press WASD.
@@ -11582,6 +11981,7 @@ local CONFIG = {
     CELL = 16,                 -- size of a path finding square
     BODY = 6,                  -- our radius for path finding
     STUCK_TIME = 1.5,
+    SPRINT = true,             -- dash (skill + Space) on long straight walks
 }
 
 local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
@@ -11601,13 +12001,14 @@ function Settings.load()
         end
         if saved.pick == "best" or saved.pick == "nearest" then CONFIG.PICK = saved.pick end
         if tonumber(saved.saveEvery) then CONFIG.SAVE_EVERY = math.max(0, tonumber(saved.saveEvery)) end
+        if type(saved.sprint) == "boolean" then CONFIG.SPRINT = saved.sprint end
     end)
 end
 
 function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({ perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK,
-            saveEvery = CONFIG.SAVE_EVERY }))
+            saveEvery = CONFIG.SAVE_EVERY, sprint = CONFIG.SPRINT }))
     end)
 end
 
@@ -11715,6 +12116,117 @@ end
 -- PATH FINDING (same as the AFK script)
 -- A* over the game's own collision map, in the eight WASD directions.
 --==============================================================--
+
+--==============================================================--
+-- SPRINT (dash while walking)
+-- On a long straight piece of the path the dash skill of the class (E/R/Q,
+-- e.g. the Ranger's roll) and the game's dodge roll (Space) carry us further
+-- than walking. Only along the path the path finder found, and never past its
+-- next corner, so a dash does not end in a wall. Sprint.allowed() says when
+-- (not while fighting: then Space and the dash are kept for dodging).
+--==============================================================--
+
+local Sprint = { skills = 0, rolls = 0, skillAt = 0, rollAt = 0, busyUntil = 0, mods = nil }
+
+function Sprint.allowed() return true end
+
+function Sprint.modules()
+    if Sprint.mods ~= nil then return Sprint.mods end
+    local ok, mods = pcall(function()
+        return {
+            input = require(Client:WaitForChild("Input", 2)),
+            ui = require(Client:WaitForChild("UI", 2)),
+            skills = require(Shared.Config.Skills),
+            classes = require(Shared.Config.Classes),
+            units = require(Shared.Units),
+        }
+    end)
+    if ok then
+        pcall(function() mods.avatar = require(Client:FindFirstChild("Avatar")) end)
+        Sprint.mods = mods
+    else
+        Sprint.mods = false
+        Log.add("sprint: dash skill not usable: " .. tostring(mods))
+    end
+    return Sprint.mods
+end
+
+-- The dash skill of our class when it can be used now: { slot, distance }, or nil.
+function Sprint.skill()
+    local mods = Sprint.modules()
+    if not mods then return nil end
+    local found, ready
+    local ok, problem = pcall(function()
+        local data = Store.data or {}
+        local class = mods.classes.list[data.class or "Novice"]
+        for _, slot in ipairs({ "E", "R", "Q" }) do
+            local id = (mods.avatar and mods.avatar.skillFor(slot)) or (class and class.skills[slot])
+            local skill = id and mods.skills.list[id]
+            if skill and skill.kind == "dash" then
+                found = { slot = slot, id = id, mana = tonumber(skill.mana) or 0,
+                    distance = mods.units.s(skill.distance or 16) * (tonumber(Player:GetAttribute("DashMult")) or 1) }
+                break
+            end
+        end
+        if found then
+            local vitals = data.vitals
+            ready = mods.ui.slotOpen(found.slot) and mods.ui.skillReady(found.slot)
+                and not (vitals and tonumber(vitals.mp) and vitals.mp < found.mana)
+        end
+    end)
+    if not ok and not Sprint.warned then
+        Sprint.warned = true
+        Log.add("sprint: " .. tostring(problem))
+    end
+    if found and Sprint.skillId ~= found.id then
+        Sprint.skillId = found.id
+        Log.add(string.format("sprint: dash skill %s on %s, %.0f far", tostring(found.id), found.slot, found.distance))
+    end
+    return ready and found or nil
+end
+
+-- Called by Nav.go while it walks from (px, py) straight to the corner (cx, cy).
+-- keep: how far from the corner the dash must end (the arrive distance at the goal).
+function Sprint.step(px, py, cx, cy, keep)
+    if not CONFIG.SPRINT then return end
+    local now = os.clock()
+    if now < Sprint.busyUntil or Me.dead or World.loading then return end
+    local dx, dy = cx - px, cy - py
+    local length = math.sqrt(dx * dx + dy * dy)
+    local room = length - math.max(keep or 0, 12)
+    if room < 50 then return end
+    local okAllowed, allowed = pcall(Sprint.allowed)
+    if not (okAllowed and allowed) then return end
+    dx, dy = dx / length, dy / length
+
+    if now >= Sprint.skillAt then
+        local skill = Sprint.skill()
+        if skill and skill.distance <= room then
+            Sprint.skillAt = now + 1 -- until the game shows the cooldown
+            Sprint.busyUntil = now + 0.3
+            Sprint.skills = Sprint.skills + 1
+            local mods = Sprint.mods
+            task.spawn(function()
+                pcall(mods.input.useSkill, skill.slot,
+                    { px + dx * skill.distance, py + dy * skill.distance }, true)
+            end)
+            return
+        end
+    end
+    if room >= 50 and now >= Sprint.rollAt and now >= (tonumber(Me.dodgeReady) or 0) then
+        Sprint.rollAt = now + 0.5
+        Sprint.busyUntil = now + 0.3
+        Sprint.rolls = Sprint.rolls + 1
+        -- The roll goes where the walk keys and the phone stick point; the stick
+        -- value counts at once, keys pressed this frame may not yet.
+        task.spawn(function()
+            local stick = Me.touch
+            Me.touch = Vector2.new(dx, dy) * 100
+            pcall(Me.dodge)
+            Me.touch = stick
+        end)
+    end
+end
 
 local Nav = { path = nil, index = 1, cells = {}, cellsOf = nil }
 
@@ -11905,6 +12417,7 @@ function Nav.go(x, y, arrive)
     if point then
         Nav.endPath = nil
         moveToward(point[1] - px, point[2] - py)
+        Sprint.step(px, py, point[1], point[2], Nav.index == #path and arrive or 0)
         return false
     end
     local last = path[#path]
@@ -12568,7 +13081,7 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -12763,7 +13276,26 @@ do
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 286, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- Dash skill + Space on long straight walks.
+do
+    local card = makeCard(Body, 10, 286, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Dash while walking", 12, 0, 186, 34, 12, THEME.text)
+    local switch = makeButton(card, "", 196, 5, 102, 24, THEME.green, THEME.goldText)
+    local function show()
+        switch.Text = CONFIG.SPRINT and "ON" or "OFF"
+        switch.BackgroundColor3 = CONFIG.SPRINT and THEME.green or THEME.line
+        switch.TextColor3 = CONFIG.SPRINT and THEME.goldText or THEME.text
+    end
+    show()
+    switch.MouseButton1Click:Connect(function()
+        CONFIG.SPRINT = not CONFIG.SPRINT
+        show()
+        Settings.save()
+        Log.add("dash while walking " .. (CONFIG.SPRINT and "on" or "off"))
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 328, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then
         if Hooks.userStop then Hooks.userStop("mine") end
@@ -12877,7 +13409,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine V1.0 module loaded")
+print("[Pixel Empire] Auto Mine V1.1 module loaded")
 
 return {
     ores = function() return Mine.ores end,
@@ -17416,4 +17948,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V1.6" or "Auto Raid + Tower V1.2") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V1.8" or "Auto Raid + Tower V1.3") .. " loaded")
