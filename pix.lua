@@ -7612,6 +7612,7 @@ function Hunt.finished(target)
     Hunt.kills = Hunt.kills + 1
     Hunt.target = nil
     Hunt.killedAt = os.clock()
+    Hunt.killedZone = getZone()
     table.insert(Hunt.spots, { x = target.x, y = target.y, at = Hunt.killedAt })
     Hunt.lootUntil = Hunt.killedAt + CONFIG.LOOT_TIME
     Dodge.clear()
@@ -7652,6 +7653,23 @@ function Hunt.step(zone)
     -- Bosses are visible from far away (seen at 826). From the farm spot we see
     -- every arena of Sunken Ruins, and from the middle of a map all of it.
     if zone == CONFIG.AFK_ZONE or not Timer.zoneLive(zone) then return false end
+    -- Only "due" left (an old timer ran out, no warn or spawn seen): just after a kill
+    -- on this map we already see its arenas, so do not walk to the middle to wait.
+    local sure = false
+    for _, slot in ipairs(Timer.slots) do
+        local state = slot.zone == zone and not slot.mini and Timer.state(slot)
+        if state == "alive" or state == "soon" then sure = true end
+    end
+    if not sure and Hunt.killedAt and Hunt.killedZone == zone and now - Hunt.killedAt < 120 then
+        for _, slot in ipairs(Timer.slots) do
+            if slot.zone == zone and not slot.mini and Timer.isLive(slot) then
+                slot.skipUntil = now + CONFIG.RECHECK
+                Log.add("not waiting for " .. zone .. " " .. slot.title .. " (" .. Timer.state(slot) .. ", not announced)")
+            end
+        end
+        Hunt.waitAt = nil
+        return false
+    end
     setStatus("Looking for the boss", MAP_NAMES[zone] .. ", going to the middle of the map.")
     if not Nav.go((World.map.w or 1536) / 2, (World.map.h or 1536) / 2, 110) then
         Hunt.waitAt = nil
@@ -8429,7 +8447,14 @@ local CONFIG = {
     DIG_ROUND = 600,           -- no boss timer known: a round over the learned boss spots this often
 
     AFK_LINK = true,           -- window switch "While AFK Farm"
-    LINK_LEAD = 150,           -- leave the AFK spot this many seconds before a timer ends
+    -- A trip starts only when the big boss of BOTH sea maps (cave + reef; not minis, not
+    -- the roaming boss) is up. Boss events only reach the map we stand on, so when the
+    -- timers say both are due, the trip first asks Leefaan in Town (on the way anyway).
+    LINK_CHECK = 120,          -- seconds between two such checks that found a boss not up yet
+    LINK_FRESH = 60,           -- a Leefaan answer younger than this needs no new check
+    -- Sea page started on its own while the AFK switch is on: when it would only wait
+    -- for a timer, it hands over to the AFK Farm (EXP) and comes back as a trip.
+    LINK_IDLE_AFK = true,
 
     MOVE_INTERVAL = 0.05,
     LOOP_TIMEOUT = 15,
@@ -10682,32 +10707,72 @@ end
 Link.activeAt, Link.coolUntil = 0, 0
 local LINK_IDLE, LINK_COOL = 600, 600
 
--- Is a trip worth it now? Returns true and why.
-function Link.wants()
-    local now = os.clock()
-    if now < Link.coolUntil and not Link.trip then return false end
-    Rite.poll() -- also while the AFK Farm runs: a Wyrm woken by others counts too
+-- The big boss of both sea maps (only the allowed ones). Returns
+-- "up" (all alive or announced), "due" (all alive or past their timer: ask Leefaan)
+-- or nil, and the boss we still wait for.
+Link.checkedAt, Link.verify = -math.huge, false
+local function mainBosses()
+    local now, count, allUp, allDue, waitFor = os.clock(), 0, true, true, nil
+    for _, slot in ipairs(Timer.slots) do
+        if slot.kind == "boss" and Timer.wantedSlot(slot) then
+            count = count + 1
+            local state = Timer.state(slot)
+            if (Hunt.skip[slot.def or ""] or 0) > now then state = "skipped" end
+            if state ~= "alive" and state ~= "soon" then
+                allUp = false
+                if state ~= "due" then allDue, waitFor = false, waitFor or slot end
+            end
+        end
+    end
+    if count == 0 then return nil end
+    return (allUp and "up") or (allDue and "due") or nil, waitFor
+end
+
+-- During a trip: anything to fight right now (no waiting for timers)?
+local function tripBusy()
     local goal, why = Rite.goal()
     if goal then return true, "ritual: " .. why end
     local fresh = freshBoss()
     if fresh then return true, bossName(fresh.def) .. " announced" end
-    if CONFIG.READ_TIMERS and not Timer.updatedAt and not Timer.giveUpRead then
-        return true, "boss timers not read yet"
-    end
+    local now = os.clock()
     for _, slot in ipairs(Timer.slots) do
         if Timer.wantedSlot(slot) and (Hunt.skip[slot.def or ""] or 0) <= now then
             local state = Timer.state(slot)
             if state == "alive" or state == "soon" then return true, slot.title .. " is up" end
-            -- Mini-bosses only when they are up: they may need monsters killed first.
-            if slot.kind ~= "mini" then
-                if state == "due" then return true, slot.title .. " is ready" end
-                if state == "waiting" and slot.readyAt - now <= CONFIG.LINK_LEAD then
-                    return true, slot.title .. " is ready soon"
-                end
-            end
         end
     end
     return false
+end
+
+-- Is a trip worth it now? Returns true and why.
+function Link.wants()
+    local now = os.clock()
+    if Link.trip then return tripBusy() end
+    if now < Link.coolUntil then return false end
+    Rite.poll() -- also while the AFK Farm runs: a Wyrm woken by others counts too
+    local goal, why = Rite.goal()
+    if goal then return true, "ritual: " .. why end
+    if CONFIG.READ_TIMERS and not Timer.updatedAt and not Timer.giveUpRead then
+        return true, "boss timers not read yet"
+    end
+    -- Only when the cave boss AND the reef boss are up (minis and the roaming boss
+    -- are fought during the trip, but never start one).
+    local state = mainBosses()
+    if not state then return false end
+    local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead
+    local fresh = Timer.updatedAt and now - Timer.updatedAt <= CONFIG.LINK_FRESH
+    if state == "up" and (fresh or not canRead) then return true, "both bosses are up" end
+    if not canRead then return false end -- no Leefaan: never guess from a timer
+    if now - Link.checkedAt < CONFIG.LINK_CHECK then return false end
+    return true, "both bosses should be up: checking at Leefaan"
+end
+
+-- Started on its own (not a trip) and only waiting for a timer that is not near:
+-- the All in One then runs the AFK Farm meanwhile (EXP) and sends a trip later.
+function Link.idle()
+    if Link.trip or not CONFIG.AFK_LINK or not CONFIG.LINK_IDLE_AFK then return false end
+    if not Link.waitAt or os.clock() - Link.waitAt > 2 then return false end
+    return not Link.wants()
 end
 
 -- During a trip: is it over? Then Link.done tells the All in One.
@@ -10804,6 +10869,39 @@ local function step()
         return
     end
 
+    -- A trip for the two big bosses: first make sure at Leefaan that both are up.
+    if Link.trip and Link.verify then
+        local now = os.clock()
+        local fresh = Timer.updatedAt and now - Timer.updatedAt <= CONFIG.LINK_FRESH
+        if ritual or fresh or not CONFIG.READ_TIMERS or Timer.giveUpRead then
+            Link.verify = false
+        elseif zone == "Town" then
+            if Travel.readTimers() then return end
+            Link.verify = false
+        else
+            Travel.waystone()
+            setStatus("Going to Town", "Asking Leefaan if both sea bosses are up.")
+            return
+        end
+        if not Link.verify and not ritual then
+            Link.checkedAt = os.clock()
+            local state, waitFor = mainBosses()
+            if state == "up" then
+                Log.add("both sea bosses are up: going")
+            else
+                local left = waitFor and waitFor.readyAt and math.max(0, waitFor.readyAt - os.clock())
+                Log.add("not both sea bosses up yet" .. (waitFor and (": " .. waitFor.title .. " "
+                    .. Timer.state(waitFor) .. (left and string.format(" (%d s)", left) or "")) or "")
+                    .. ", back to the AFK Farm")
+                Link.done = true
+                releaseKeys()
+                setStatus("Trip done", "Not both bosses up yet. Going back to the AFK Farm.")
+                task.wait(0.3)
+                return
+            end
+        end
+    end
+
     if tripOver() then return end
 
     -- The boss timers are only told in Town.
@@ -10868,6 +10966,7 @@ local function step()
 
     if slot then
         if slot.zone ~= zone then
+            if state == "waiting" then Link.waitAt = now end
             if not Travel.to(slot.zone) then
                 setStatus("Going to " .. (MAP_NAMES[slot.zone] or slot.zone),
                     slot.title .. " is " .. (state == "waiting" and "next" or state) .. ".")
@@ -10891,6 +10990,7 @@ local function step()
         local map = World.map
         local at = Spots.forKind(zone, slot.kind)
         local x, y = at and at.x or (map.w or 1536) / 2, at and at.y or (map.h or 1536) / 2
+        if state == "waiting" then Link.waitAt = now end
         setStatus(state == "waiting" and "Waiting for the timer" or "Waiting for a boss",
             text .. (at and " At its spot." or ""))
         if Nav.go(x, y, at and 80 or 110) then task.wait(0.15) end
@@ -10941,6 +11041,7 @@ local function startFarm(trip)
     State.zone, State.wasDead, State.home, State.seenAt = nil, false, nil, os.clock()
     Timer.giveUpRead, Travel.npcAt = false, nil
     Link.trip, Link.done, Link.activeAt, Link.reason = trip == true, false, os.clock(), nil
+    Link.waitAt, Link.verify = nil, trip == true
     Rite.searchAt, Rite.askAt = nil, -math.huge
     Hunt.reset()
     Nav.reset()
@@ -11374,6 +11475,7 @@ return {
     running = function() return running end,
     wants = function() return Link.wants() end,
     tripDone = function() return Link.done end,
+    idle = function() return running and Link.idle() end,
     linkOn = function() return CONFIG.AFK_LINK end,
     timerRows = Timer.fromRows,
     kills = function()
@@ -15452,6 +15554,7 @@ end
 -- A Stop pressed by you: do not start it again after a reload.
 Hooks.userStop = function(name)
     D.tripStopped = true -- a salvage trip does not start it again
+    D.seaHome = nil
     if name == "sea" and D.seaTrip then
         D.seaTrip = nil
         setResume(nil)
@@ -15462,7 +15565,7 @@ end
 -- A script that walks is starting: every other one that walks stops. Started by
 -- hand (not by the Director) while the Director is on: the Director stops too.
 Hooks.claim = function(name)
-    if not Hooks.fromDirector then D.tripStopped = true end
+    if not Hooks.fromDirector then D.tripStopped = true; D.seaHome = nil end
     if D.on and not Hooks.fromDirector then
         stopAll((MOVER_NAMES[name] or name) .. " was started by hand. Director stopped.")
         log("stopped: " .. tostring(name) .. " started by hand")
@@ -16461,11 +16564,27 @@ local function seaLinkStep()
         return
     end
     local ok, on = pcall(sea.linkOn)
+    -- The Sea page on its own, only waiting for a timer that is still far: run the
+    -- AFK Farm meanwhile (EXP). A trip brings it back before the boss comes.
+    if ok and on and isRunning(sea) and not isRunning(afk) then
+        local asked, idle = pcall(sea.idle)
+        if asked and idle then
+            log("sea: no boss soon, AFK Farm meanwhile")
+            Hooks.fromDirector = true
+            pcall(sea.stop)
+            pcall(afk.start)
+            Hooks.fromDirector = false
+            D.seaHome = true
+            D.seaTripEnd = os.clock()
+        end
+        return
+    end
     if not (ok and on) or not isRunning(afk) or os.clock() - (D.seaTripEnd or -math.huge) < 20 then return end
     local free, busy = pcall(afk.busy)
     if free and busy then return end
     local allowed, ok2 = pcall(afk.seaOk)
-    if allowed and ok2 == false then return end -- Auto boss OFF or EASY
+    -- Auto boss OFF or EASY: no trips, unless the Sea page itself handed over to the AFK Farm.
+    if allowed and ok2 == false and not D.seaHome then return end
     local asked, want, why = pcall(sea.wants)
     if asked and want then
         D.seaTrip = true
