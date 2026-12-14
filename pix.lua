@@ -9073,6 +9073,10 @@ function Timer.best()
             local score
             if state == "alive" or state == "soon" then
                 score = 0
+            elseif slot.kind == "mini" then
+                -- A mini-boss whose timer ran out may still need monsters killed first:
+                -- not worth waiting for. Its warn event (state "soon") brings us there.
+                score = nil
             elseif state == "due" then
                 if slot.zone == zone then slot.dueSince = slot.dueSince or now end
                 local stale = slot.dueSince and now - slot.dueSince > CONFIG.DUE_WAIT
