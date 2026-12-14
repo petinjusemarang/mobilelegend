@@ -6,7 +6,7 @@
 --   Raid    : Auto Raid V14.8        Tower   : Auto Tower V1.2
 --   AFK     : AFK Farm V1.7          Sea     : Sea Boss Farm V1.5 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.0         Forge   : Auto Reforge V1.0
---   Tree    : Auto Passive V1.1
+--   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.0 (Bond Forge)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
 -- it comes back by itself (Sea tab, "While AFK Farm runs").
@@ -11241,6 +11241,10 @@ local MineMod = (function()
 --         -> Nerio on the east pier -> "caveEnter" -> CV1.
 -- On the first visit it touches the cave Waystone, so a death or the next
 -- trip comes straight back to the cave.
+-- Save at the Waystone: every few minutes (SAVE_EVERY) it walks back to the
+-- Waystone when the game says some loot is not secured yet (Store.data.unsecured),
+-- so a death does not lose it. Cave ores and bond stones are safe at once, so
+-- with nothing unsecured the walk is skipped.
 --
 -- Mining follows the game's own client (Client.Mining):
 --   Store.request("mineStart", { id = rock })      start on a rock (range 40)
@@ -11304,6 +11308,9 @@ local CONFIG = {
     IDLE_LIMIT = 20,           -- mining without any answer for this long: next rock
     SWING_JITTER = 0.08,       -- added to RULES.SWING at random
     SPOT_VISIT = 300,          -- seconds before an empty rock spot is checked again
+    SAVE_EVERY = 300,          -- seconds between Waystone saves (0 = off)
+    SAVE_CHOICES = { 0, 120, 180, 300, 600 },
+    SAVE_FINISH = 60,          -- a rock still being mined may finish for this long first
 
     -- Answer times (seconds after the prompt appears).
     -- Game windows: good 0.45-0.60, perfect 0.60-0.76, good 0.76-0.85.
@@ -11335,12 +11342,14 @@ function Settings.load()
             CONFIG.PERFECT_TARGET = math.clamp(tonumber(saved.perfect), CONFIG.PERFECT_MIN, CONFIG.PERFECT_MAX)
         end
         if saved.pick == "best" or saved.pick == "nearest" then CONFIG.PICK = saved.pick end
+        if tonumber(saved.saveEvery) then CONFIG.SAVE_EVERY = math.max(0, tonumber(saved.saveEvery)) end
     end)
 end
 
 function Settings.save()
     pcall(function()
-        writefile(Settings.file, HttpService:JSONEncode({ perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK }))
+        writefile(Settings.file, HttpService:JSONEncode({ perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK,
+            saveEvery = CONFIG.SAVE_EVERY }))
     end)
 end
 
@@ -12070,7 +12079,69 @@ end
 -- MAIN LOOP
 --==============================================================--
 
-local State = { zone = nil, wasDead = false, waystoneDone = false }
+local State = { zone = nil, wasDead = false, waystoneDone = false, savedAt = 0, saves = 0 }
+
+-- How many kinds of loot the game marks as not secured yet.
+-- nil: the game gives no list, so we cannot tell.
+local function unsecuredCount()
+    local data = Store.data
+    local list = type(data) == "table" and data.unsecured
+    if type(list) ~= "table" then return nil end
+    local count = 0
+    for _, value in pairs(list) do
+        if type(value) == "table" then
+            for _, amount in pairs(value) do
+                if type(amount) ~= "number" or amount > 0 then count = count + 1 end
+            end
+        elseif type(value) == "number" then
+            if value > 0 then count = count + 1 end
+        elseif value then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+-- Every SAVE_EVERY seconds: back to the Waystone if loot is unsecured.
+-- Returns true while it is busy with that.
+local function saveTrip()
+    if CONFIG.SAVE_EVERY <= 0 then return false end
+    local stone = World.map and World.map.waystone
+    if type(stone) ~= "table" then return false end
+    local now = os.clock()
+    if not State.saving then
+        if now - State.savedAt < CONFIG.SAVE_EVERY then return false end
+        local count = unsecuredCount()
+        if count == 0 then
+            State.savedAt = now
+            Log.add("save check: nothing unsecured")
+            return false
+        end
+        -- Let the rock being mined finish first, but not for too long.
+        if Mine.current and now - State.savedAt < CONFIG.SAVE_EVERY + CONFIG.SAVE_FINISH then
+            return false
+        end
+        State.saving = { since = now, count = count }
+        Mine.reset()
+        Log.add("save trip: " .. tostring(count) .. " unsecured at " .. place())
+    end
+    setStatus("Saving at the Waystone", "Loot not secured yet: walking to the Waystone so a death keeps it.")
+    if Nav.go(stone[1], stone[2], 16) then
+        State.saving.at = State.saving.at or now
+        local count = unsecuredCount()
+        if count == 0 or now - State.saving.at > 3 then
+            State.saves = State.saves + 1
+            Log.add("saved at the Waystone (unsecured now " .. tostring(count) .. ")")
+            State.saving, State.savedAt = nil, now
+            Nav.reset()
+        end
+    elseif now - State.saving.since > 90 then
+        Log.add("save trip: could not reach the Waystone")
+        State.saving, State.savedAt = nil, now
+        Nav.reset()
+    end
+    return true
+end
 
 local function step()
     if Me.dead then
@@ -12078,7 +12149,8 @@ local function step()
         if not State.wasDead then
             State.wasDead = true
             Mine.current, Mine.target = nil, nil
-            Log.add("died at " .. place())
+            State.saving = nil
+            Log.add("died at " .. place() .. " unsecured " .. tostring(unsecuredCount()))
         end
         setStatus("You died", "Waiting to wake up at the Waystone.")
         task.wait(0.5)
@@ -12099,6 +12171,7 @@ local function step()
         Log.add("now at " .. place() .. " WsReturn=" .. tostring(Player:GetAttribute("WsReturn")))
         State.zone = zone
         Mine.current, Mine.target = nil, nil
+        State.saving = nil
         Nav.reset()
         Travel.refused = 0
     end
@@ -12124,6 +12197,7 @@ local function step()
                 State.stoneAt = State.stoneAt or os.clock()
                 if os.clock() - State.stoneAt > 3 then
                     State.waystoneDone = true
+                    State.savedAt = os.clock()
                     Log.add("Waystone touched, WsReturn=" .. tostring(Player:GetAttribute("WsReturn")))
                 end
             end
@@ -12131,6 +12205,7 @@ local function step()
         end
     end
 
+    if saveTrip() then return end
     Mine.step()
 end
 
@@ -12151,6 +12226,7 @@ local function startMining()
     local mySession = session
     running = true
     State.zone, State.wasDead, State.waystoneDone, State.stoneAt = nil, false, false, nil
+    State.saving, State.savedAt = nil, os.clock()
     Mine.current, Mine.target, Mine.skip = nil, nil, {}
     Mine.startedAt = Mine.startedAt or os.clock()
     Nav.reset()
@@ -12202,7 +12278,7 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -12373,7 +12449,31 @@ do
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 244, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- How often to walk back to the Waystone to secure loot.
+do
+    local card = makeCard(Body, 10, 244, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Save at Waystone", 12, 0, 186, 34, 12, THEME.text)
+    local switch = makeButton(card, "", 196, 5, 102, 24, THEME.gold, THEME.goldText)
+    local function show()
+        local every = CONFIG.SAVE_EVERY
+        switch.Text = every <= 0 and "OFF" or ("EVERY " .. math.floor(every / 60 + 0.5) .. " MIN")
+        switch.BackgroundColor3 = every <= 0 and THEME.line or THEME.green
+        switch.TextColor3 = every <= 0 and THEME.text or THEME.goldText
+    end
+    show()
+    switch.MouseButton1Click:Connect(function()
+        local choices, nextIndex = CONFIG.SAVE_CHOICES, 1
+        for index, value in ipairs(choices) do
+            if value == CONFIG.SAVE_EVERY then nextIndex = index % #choices + 1 end
+        end
+        CONFIG.SAVE_EVERY = choices[nextIndex]
+        show()
+        Settings.save()
+        Log.add("save every " .. CONFIG.SAVE_EVERY .. " s")
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 286, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then
         if Hooks.userStop then Hooks.userStop("mine") end
@@ -12452,7 +12552,13 @@ local function updateDisplay()
     UI.perfect.Text = rate and string.format("Perfect %.0f%%  (%d perfect, %d good, %d miss)",
         rate * 100, Timing.perf, Timing.good, Timing.miss) or "Perfect: no prompt yet"
     UI.perfect.TextColor3 = (rate and graded >= 30 and rate > 0.96) and THEME.red or THEME.text
-    UI.last.Text = Mine.lastOre and ("Last: " .. Mine.lastOre) or ""
+    local last = Mine.lastOre and ("Last: " .. Mine.lastOre) or ""
+    if CONFIG.SAVE_EVERY > 0 and running then
+        local left = math.max(0, CONFIG.SAVE_EVERY - (os.clock() - State.savedAt))
+        last = last .. (last ~= "" and "  |  " or "") .. string.format("Save in %d:%02d (%d done)",
+            left // 60, math.floor(left % 60), State.saves)
+    end
+    UI.last.Text = last
 end
 
 --==============================================================--
@@ -14077,7 +14183,643 @@ return {
 }
 end)()
 
-local ExtraMods = { afk = AfkMod, sea = SeaMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod }
+local BondMod = (function()
+--==============================================================--
+-- PIXEL EMPIRE | AUTO ORE UPGRADE V1.0
+-- Forges Bond Stones up a tier (Bond > Bond Forge), the same request as the
+-- game's own Forge button: Store.act("bondForge", { el, tier, lens }).
+--
+--   Tier I  -> II : 10 Bond Stone I  + 5 common cave ore + 10,000 gold
+--   Tier II -> III: 10 Bond Stone II + 3 rare + 2 epic element ore + 100,000 gold
+--   (numbers are read from the game's BondDefs.FORGE, so a patch is followed)
+--
+-- A failed try gives 5 stones back and raises the Bond Heat (more chance next
+-- time), so it just keeps forging while there is enough of everything.
+--
+-- 1. Tick the elements to upgrade.
+-- 2. Pick the steps: I -> II, II -> III, or both (I -> II goes first, so the
+--    new tier II stones can go on to tier III in the same run).
+-- 3. Start. It stops when nothing ticked can be forged any more.
+--
+-- "Keep gold" never spends below that much gold.
+-- What happened is saved in bond_log.txt (the executor's workspace folder).
+--==============================================================--
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local Player = Players.LocalPlayer
+local Client = Player:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+local Store = require(Client:WaitForChild("Store"))
+local BondDefs = require(Shared.Config.BondDefs)
+
+local CONFIG = {
+    DELAY = 0.35,            -- seconds between forges
+    WAIT_RESULT = 3,         -- seconds to wait for the bag to change after a forge
+    KEEP_GOLD = 0,
+    KEEP_STEP = 100000,
+    KEEP_MAX = 5000000,
+    TIER1 = true,            -- I -> II
+    TIER2 = true,            -- II -> III
+    LENS = false,            -- use a lens on II -> III (+chance)
+    ELEMENTS = {},           -- [key] = true
+}
+
+local ELEMENTS = {}
+for _, element in ipairs(BondDefs.ELEMENTS or {}) do
+    table.insert(ELEMENTS, { key = element.key, name = element.en or element.key, color = element.light or element.color })
+    CONFIG.ELEMENTS[element.key] = true
+end
+
+--==============================================================--
+-- LOG AND SETTINGS
+--==============================================================--
+
+local Log = { lines = {}, changed = false, savedAt = 0, startedAt = os.clock() }
+
+function Log.describe(value, depth)
+    depth = depth or 0
+    if type(value) == "string" then return string.format("%q", value) end
+    if type(value) ~= "table" then return tostring(value) end
+    if depth >= 4 then return "{...}" end
+    local parts = {}
+    for key, item in pairs(value) do
+        if key ~= "th" then table.insert(parts, tostring(key) .. "=" .. Log.describe(item, depth + 1)) end
+    end
+    table.sort(parts)
+    return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+function Log.add(text)
+    if #Log.lines >= 3000 then table.remove(Log.lines, 1) end
+    table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    Log.changed = true
+end
+
+function Log.save(now)
+    if not Log.changed or (not now and os.clock() - Log.savedAt < 10) then return end
+    Log.changed, Log.savedAt = false, os.clock()
+    pcall(writefile, "bond_log.txt", table.concat(Log.lines, "\n"))
+end
+
+local Settings = { file = "pe_bond_" .. Player.UserId .. ".json" }
+
+function Settings.load()
+    pcall(function()
+        if not isfile(Settings.file) then return end
+        local saved = HttpService:JSONDecode(readfile(Settings.file))
+        if type(saved.tier1) == "boolean" then CONFIG.TIER1 = saved.tier1 end
+        if type(saved.tier2) == "boolean" then CONFIG.TIER2 = saved.tier2 end
+        if type(saved.lens) == "boolean" then CONFIG.LENS = saved.lens end
+        if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
+        if type(saved.elements) == "table" then
+            for _, element in ipairs(ELEMENTS) do
+                CONFIG.ELEMENTS[element.key] = saved.elements[element.key] == true
+            end
+        end
+    end)
+end
+
+function Settings.save()
+    pcall(function()
+        writefile(Settings.file, HttpService:JSONEncode({
+            tier1 = CONFIG.TIER1, tier2 = CONFIG.TIER2, lens = CONFIG.LENS,
+            keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS,
+        }))
+    end)
+end
+
+Settings.load()
+
+--==============================================================--
+-- FORGE
+--==============================================================--
+
+local State = {
+    running = false, session = 0,
+    stage = "Stopped", status = "Tick the elements, then press Start.",
+    tries = 0, wins = 0, fails = 0, gold = 0, made = {},
+    blocked = {},            -- [tier .. el] = true: refused this run
+    refused = {},            -- [tier .. el] = refusals this run
+}
+
+local function setStatus(stage, text)
+    if State.stage ~= stage or State.status ~= text then Log.add(stage .. ": " .. text) end
+    State.stage, State.status = stage, text
+end
+
+local function mats()
+    return Store.data and Store.data.mats or {}
+end
+
+local function have(id)
+    return math.floor(tonumber(mats()[id]) or 0)
+end
+
+local function gold()
+    return math.floor(tonumber(Store.data and Store.data.gold) or 0)
+end
+
+local function commonTotal()
+    local total = 0
+    for _, id in ipairs(BondDefs.COMMON or {}) do total = total + have(id) end
+    return total
+end
+
+local function lensTotal()
+    local total = 0
+    for _, id in ipairs(BondDefs.LENS_IDS or { BondDefs.LENS }) do total = total + have(id) end
+    return total
+end
+
+local function heat(tier, el)
+    local list = Store.data and Store.data.bondHeat
+    local value = type(list) == "table" and tonumber(list[BondDefs.heatKey(tier, el)]) or 0
+    return math.clamp(math.floor(value or 0), 0, BondDefs.heatMax(tier))
+end
+
+local function useLens(tier)
+    return CONFIG.LENS and tier == 2 and lensTotal() > 0
+end
+
+local function chance(tier, el)
+    local ok, value = pcall(BondDefs.chance, tier, heat(tier, el), useLens(tier))
+    return ok and tonumber(value) or 0
+end
+
+-- Can this step be forged now? Returns true, or false and what is missing.
+local function canForge(tier, el)
+    local cost = BondDefs.FORGE[tier]
+    if not cost then return false, "no recipe" end
+    if have(BondDefs.stone(tier, el)) < cost.n then return false, "stones" end
+    if tier == 1 then
+        if commonTotal() < (cost.common or 0) then return false, "common ore" end
+    else
+        if have(BondDefs.rare(el)) < (cost.rare or 0) then return false, "rare ore" end
+        if have(BondDefs.epic(el)) < (cost.epic or 0) then return false, "epic ore" end
+    end
+    if gold() - (cost.gold or 0) < CONFIG.KEEP_GOLD then return false, "gold" end
+    return true
+end
+
+local function stepOn(tier)
+    return (tier == 1 and CONFIG.TIER1) or (tier == 2 and CONFIG.TIER2)
+end
+
+-- The next step to forge: lowest tier first, elements in the game's order.
+local function nextForge()
+    local missing = {}
+    for tier = 1, 2 do
+        if stepOn(tier) then
+            for _, element in ipairs(ELEMENTS) do
+                if CONFIG.ELEMENTS[element.key] and not State.blocked[tier .. element.key] then
+                    local ok, why = canForge(tier, element.key)
+                    if ok then return tier, element end
+                    missing[why] = true
+                end
+            end
+        end
+    end
+    local list = {}
+    for why in pairs(missing) do table.insert(list, why) end
+    table.sort(list)
+    return nil, nil, list
+end
+
+local function stoneName(tier, el)
+    local ok, name = pcall(BondDefs.stoneName, "en", tier, el)
+    return ok and name or BondDefs.stone(tier, el)
+end
+
+local function forgeOnce(tier, element)
+    local el = element.key
+    local stone = BondDefs.stone(tier, el)
+    local before = have(stone)
+    local cost = BondDefs.FORGE[tier]
+    local lens = useLens(tier)
+    local odds = chance(tier, el)
+    setStatus("Forging", string.format("%s -> %s  (%d%%)", stoneName(tier, el), stoneName(cost.to, el),
+        math.floor(odds * 100 + 0.5)))
+
+    local ok, accepted, answer = pcall(Store.act, "bondForge", { el = el, tier = tier, lens = lens })
+    if not ok then
+        Log.add("bondForge error: " .. tostring(accepted))
+        return false, "Error: " .. tostring(accepted)
+    end
+    if not accepted then
+        Log.add("bondForge refused " .. tier .. el .. ": " .. Log.describe(answer))
+        -- Once may be "too fast": wait and try again. Twice: skip it this run.
+        local key = tier .. el
+        State.refused[key] = (State.refused[key] or 0) + 1
+        if State.refused[key] >= 2 then State.blocked[key] = true end
+        task.wait(1)
+        return true
+    end
+
+    State.refused[tier .. el] = nil
+    State.tries = State.tries + 1
+    State.gold = State.gold + (cost.gold or 0)
+    local won = not (type(answer) == "table" and answer.win == false)
+    if won then
+        State.wins = State.wins + 1
+        local made = stoneName(cost.to, el)
+        State.made[made] = (State.made[made] or 0) + 1
+    else
+        State.fails = State.fails + 1
+    end
+    Log.add(string.format("forge %s tier %d lens %s chance %d%%: %s", el, tier, tostring(lens),
+        math.floor(odds * 100 + 0.5), won and "WIN" or "fail"))
+
+    -- Wait for the bag to show the result, so the next check is right.
+    local waitUntil = os.clock() + CONFIG.WAIT_RESULT
+    while os.clock() < waitUntil and have(stone) == before do task.wait(0.05) end
+    return true
+end
+
+local function stopRun(stage, text)
+    State.running = false
+    State.session = State.session + 1
+    setStatus(stage, text)
+end
+
+local function startRun()
+    if State.running then return end
+    if not CONFIG.TIER1 and not CONFIG.TIER2 then
+        setStatus("Nothing to do", "Turn on I -> II or II -> III first.")
+        return
+    end
+    State.running = true
+    State.session = State.session + 1
+    State.blocked, State.refused = {}, {}
+    local mySession = State.session
+    Log.add(string.format("start: tier1 %s tier2 %s lens %s keep gold %d", tostring(CONFIG.TIER1),
+        tostring(CONFIG.TIER2), tostring(CONFIG.LENS), CONFIG.KEEP_GOLD))
+
+    task.spawn(function()
+        while State.running and State.session == mySession do
+            local tier, element, missing = nextForge()
+            if not tier then
+                local text = "Nothing left to forge"
+                if missing and #missing > 0 then text = text .. " (short of: " .. table.concat(missing, ", ") .. ")" end
+                stopRun("Done", text .. ".")
+                break
+            end
+            local ok, problem = forgeOnce(tier, element)
+            if not ok then
+                stopRun("Stopped", problem)
+                break
+            end
+            task.wait(CONFIG.DELAY)
+        end
+    end)
+end
+
+--==============================================================--
+-- WINDOW
+--==============================================================--
+
+pcall(function()
+    local old = CoreGui:FindFirstChild("PE_Bond")
+    if old then old:Destroy() end
+end)
+
+local UI = { connections = {}, minimized = false, rows = {} }
+
+local ROW = 24
+local WINDOW_WIDTH = 330
+local HEADER_HEIGHT = 40
+local ELEMENT_CARD = 22 + #ELEMENTS * ROW + 6
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 44 + 8 + 42 + 10
+
+local THEME = {
+    window = Color3.fromRGB(20, 17, 26),
+    card = Color3.fromRGB(31, 27, 40),
+    line = Color3.fromRGB(62, 53, 78),
+    text = Color3.fromRGB(238, 233, 244),
+    muted = Color3.fromRGB(160, 151, 175),
+    gold = Color3.fromRGB(232, 184, 92),
+    goldText = Color3.fromRGB(34, 25, 10),
+    green = Color3.fromRGB(118, 204, 152),
+    red = Color3.fromRGB(222, 84, 88),
+}
+
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do obj[key] = value end
+    obj.Parent = parent
+    return obj
+end
+
+local function round(obj, radius)
+    make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
+end
+
+local function makeText(parent, text, x, y, width, height, size, color, bold)
+    return make("TextLabel", parent, {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+        Text = text,
+        TextSize = size,
+        TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+
+local function makeCard(parent, x, y, width, height)
+    local card = make("Frame", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = THEME.card,
+        BorderSizePixel = 0,
+    })
+    round(card, 8)
+    return card
+end
+
+local function makeButton(parent, text, x, y, width, height, background, textColor)
+    local obj = make("TextButton", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = background,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        Text = text,
+        TextSize = 13,
+        TextColor3 = textColor,
+    })
+    round(obj, 8)
+    return obj
+end
+
+local function paintToggle(button, on, onText, offText)
+    button.Text = on and onText or offText
+    button.BackgroundColor3 = on and THEME.green or THEME.line
+    button.TextColor3 = on and THEME.goldText or THEME.text
+end
+
+local Gui = make("ScreenGui", CoreGui, { Name = "PE_Bond", ResetOnSpawn = false, DisplayOrder = 998 })
+
+local Main = make("Frame", Gui, {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 16, 0.5, 0),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT),
+    BackgroundColor3 = THEME.window,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true,
+})
+round(Main, 12)
+make("UIStroke", Main, { Color = THEME.line, Thickness = 1 })
+
+do
+    local camera = workspace.CurrentCamera
+    local height = camera and camera.ViewportSize.Y or 0
+    if height > 0 then
+        make("UIScale", Main, { Scale = math.clamp((height - 32) / WINDOW_HEIGHT, 0.5, 1) })
+    end
+end
+
+local Header = make("Frame", Main, {
+    Size = UDim2.fromOffset(WINDOW_WIDTH, HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+    Active = true,
+})
+UI.light = make("Frame", Header, {
+    Position = UDim2.fromOffset(14, 16),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = THEME.muted,
+    BorderSizePixel = 0,
+})
+round(UI.light, 4)
+makeText(Header, "Auto Ore Upgrade", 30, 0, 200, HEADER_HEIGHT, 15, THEME.text, true)
+UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
+UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
+
+local Body = make("Frame", Main, {
+    Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT - HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+})
+
+local y = 0
+
+-- What the script is doing right now.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 62)
+    UI.stage = makeText(card, "", 12, 7, WINDOW_WIDTH - 44, 18, 14, THEME.gold, true)
+    UI.status = makeText(card, "", 12, 26, WINDOW_WIDTH - 44, 30, 12, THEME.text)
+    UI.status.TextWrapped = true
+    UI.status.TextYAlignment = Enum.TextYAlignment.Top
+    y = y + 62 + 8
+end
+
+-- One row per element: tick, stones I / II / III, chance of each step.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, ELEMENT_CARD)
+    makeText(card, "Element", 12, 3, 90, 18, 11, THEME.muted, true)
+    makeText(card, "I   /   II   /   III", 100, 3, 110, 18, 11, THEME.muted, true)
+    makeText(card, "chance", 222, 3, 80, 18, 11, THEME.muted, true)
+    for index, element in ipairs(ELEMENTS) do
+        local rowY = 22 + (index - 1) * ROW
+        local tick = makeButton(card, "", 8, rowY + 2, 84, ROW - 4, THEME.line, THEME.text)
+        tick.TextSize = 11
+        local counts = makeText(card, "", 100, rowY, 116, ROW, 12, THEME.text)
+        local odds = makeText(card, "", 222, rowY, 84, ROW, 11, THEME.muted)
+        local function show()
+            paintToggle(tick, CONFIG.ELEMENTS[element.key], element.name, element.name)
+        end
+        show()
+        tick.MouseButton1Click:Connect(function()
+            CONFIG.ELEMENTS[element.key] = not CONFIG.ELEMENTS[element.key]
+            show()
+            Settings.save()
+        end)
+        UI.rows[element.key] = { counts = counts, odds = odds }
+    end
+    y = y + ELEMENT_CARD + 8
+end
+
+-- Which steps, and the lens.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 34)
+    local width = math.floor((WINDOW_WIDTH - 20 - 16 - 12) / 3)
+    local one = makeButton(card, "", 8, 5, width, 24, THEME.line, THEME.text)
+    local two = makeButton(card, "", 8 + width + 6, 5, width, 24, THEME.line, THEME.text)
+    local lens = makeButton(card, "", 8 + (width + 6) * 2, 5, width, 24, THEME.line, THEME.text)
+    for _, button in ipairs({ one, two, lens }) do button.TextSize = 11 end
+    local function show()
+        paintToggle(one, CONFIG.TIER1, "I -> II", "I -> II off")
+        paintToggle(two, CONFIG.TIER2, "II -> III", "II -> III off")
+        paintToggle(lens, CONFIG.LENS, "Lens ON", "Lens OFF")
+    end
+    show()
+    one.MouseButton1Click:Connect(function() CONFIG.TIER1 = not CONFIG.TIER1; show(); Settings.save() end)
+    two.MouseButton1Click:Connect(function() CONFIG.TIER2 = not CONFIG.TIER2; show(); Settings.save() end)
+    lens.MouseButton1Click:Connect(function() CONFIG.LENS = not CONFIG.LENS; show(); Settings.save() end)
+    y = y + 34 + 8
+end
+
+-- Gold that is never spent.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Keep gold", 12, 0, 150, 34, 12, THEME.text)
+    local less = makeButton(card, "-", 166, 5, 28, 24, THEME.line, THEME.text)
+    local value = makeText(card, "", 196, 0, 72, 34, 13, THEME.gold, true)
+    value.TextXAlignment = Enum.TextXAlignment.Center
+    local more = makeButton(card, "+", 270, 5, 28, 24, THEME.line, THEME.text)
+    local function show()
+        local keep = CONFIG.KEEP_GOLD
+        value.Text = keep >= 1000000 and string.format("%.1fM", keep / 1000000)
+            or (keep > 0 and string.format("%dk", keep // 1000) or "0")
+    end
+    local function change(by)
+        CONFIG.KEEP_GOLD = math.clamp(CONFIG.KEEP_GOLD + by, 0, CONFIG.KEEP_MAX)
+        show()
+        Settings.save()
+    end
+    show()
+    less.MouseButton1Click:Connect(function() change(-CONFIG.KEEP_STEP) end)
+    more.MouseButton1Click:Connect(function() change(CONFIG.KEEP_STEP) end)
+    y = y + 34 + 8
+end
+
+-- Totals of this session.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 44)
+    UI.totals = makeText(card, "", 12, 4, WINDOW_WIDTH - 44, 18, 13, THEME.text, true)
+    UI.made = makeText(card, "", 12, 22, WINDOW_WIDTH - 44, 18, 11, THEME.muted)
+    y = y + 44 + 8
+end
+
+UI.start = makeButton(Body, "Start", 10, y, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+UI.start.MouseButton1Click:Connect(function()
+    if State.running then stopRun("Stopped", "Stopped by you.") else startRun() end
+end)
+
+UI.minimize.MouseButton1Click:Connect(function()
+    UI.minimized = not UI.minimized
+    local scale = Main:FindFirstChildOfClass("UIScale")
+    local shift = (WINDOW_HEIGHT - HEADER_HEIGHT) / 2 * (scale and scale.Scale or 1)
+    if UI.minimized then shift = -shift end
+    local position = Main.Position
+    Body.Visible = not UI.minimized
+    Main.Size = UDim2.fromOffset(WINDOW_WIDTH, UI.minimized and HEADER_HEIGHT or WINDOW_HEIGHT)
+    Main.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + shift)
+    UI.minimize.Text = UI.minimized and "+" or "-"
+end)
+
+UI.close.MouseButton1Click:Connect(function()
+    Gui:Destroy()
+end)
+
+do
+    local dragInput, dragStart, startPosition
+    Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragStart = input.Position
+            startPosition = Main.Position
+        end
+    end)
+    table.insert(UI.connections, UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
+            and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+            return
+        end
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+    end))
+    table.insert(UI.connections, UIS.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragInput = nil
+        end
+    end))
+end
+
+local function short(number)
+    if number >= 1000000 then return string.format("%.1fM", number / 1000000) end
+    if number >= 1000 then return string.format("%dk", number // 1000) end
+    return tostring(number)
+end
+
+local function updateDisplay()
+    UI.light.BackgroundColor3 = State.running and THEME.green or THEME.muted
+    UI.stage.Text = State.stage
+    UI.status.Text = State.status
+    UI.start.Text = State.running and "Stop" or "Start"
+    UI.start.BackgroundColor3 = State.running and THEME.red or THEME.gold
+    UI.start.TextColor3 = State.running and THEME.text or THEME.goldText
+
+    for _, element in ipairs(ELEMENTS) do
+        local row, el = UI.rows[element.key], element.key
+        row.counts.Text = string.format("%d  /  %d  /  %d", have(BondDefs.stone(1, el)),
+            have(BondDefs.stone(2, el)), have(BondDefs.stone(3, el)))
+        local first = canForge(1, el)
+        local second = canForge(2, el)
+        row.odds.Text = string.format("%d%%  %d%%", math.floor(chance(1, el) * 100 + 0.5),
+            math.floor(chance(2, el) * 100 + 0.5))
+        row.odds.TextColor3 = (first or second) and THEME.green or THEME.muted
+    end
+
+    UI.totals.Text = string.format("%d tries  |  %d win  |  %d fail  |  %s gold", State.tries, State.wins,
+        State.fails, short(State.gold))
+    local parts = {}
+    for name, count in pairs(State.made) do table.insert(parts, count .. " " .. name) end
+    table.sort(parts)
+    UI.made.Text = #parts > 0 and ("Made: " .. table.concat(parts, ", "))
+        or string.format("Gold %s  |  common ore %d  |  lens %d", short(gold()), commonTotal(), lensTotal())
+end
+
+--==============================================================--
+-- START
+--==============================================================--
+
+Gui.Destroying:Connect(function()
+    if State.running then stopRun("Stopped", "Window closed.") end
+    for _, connection in ipairs(UI.connections) do connection:Disconnect() end
+    Log.save(true)
+end)
+
+Log.add("loaded, gold " .. gold() .. " common ore " .. commonTotal())
+
+task.spawn(function()
+    while Gui.Parent do
+        local ok, problem = pcall(updateDisplay)
+        if not ok and not UI.warned then
+            UI.warned = true
+            warn("[PE BOND] " .. tostring(problem))
+            Log.add("display error: " .. tostring(problem))
+        end
+        Log.save()
+        task.wait(0.3)
+    end
+end)
+
+print("[Pixel Empire] Auto Ore Upgrade V1.0 module loaded")
+
+return {
+    running = function() return State.running end,
+    start = startRun,
+    stop = function() if State.running then stopRun("Stopped", "Stopped from Home.") end end,
+    gui = Gui,
+    main = Main,
+    hide = { UI.minimize, UI.close },
+}
+end)()
+
+local ExtraMods = { afk = AfkMod, sea = SeaMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod }
 
 --==============================================================--
 -- DIRECTOR
@@ -14607,6 +15349,7 @@ local function runningText()
     if isRunning(ExtraMods.mine) then table.insert(parts, "Mining") end
     if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
     if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
+    if isRunning(ExtraMods.bond) then table.insert(parts, "Upgrading ore") end
     if D.paused then table.insert(parts, 1, D.paused) end
     return #parts > 0 and table.concat(parts, " + ") or nil
 end
@@ -15817,9 +16560,9 @@ UIx.start.TextSize = 14
 local layout
 local TAB_NAMES = { "home", "director", "raid", "tower" }
 local TAB_TITLES = { home = "Home", director = FULL and "Auto" or "Director", raid = "Raid", tower = "Tower",
-    afk = "AFK", sea = "Sea", mine = "Mine", reforge = "Forge", passive = "Tree" }
+    afk = "AFK", sea = "Sea", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Ore" }
 local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
-for _, name in ipairs({ "afk", "sea", "mine", "reforge", "passive" }) do
+for _, name in ipairs({ "afk", "sea", "mine", "reforge", "passive", "bond" }) do
     if ExtraMods[name] then
         table.insert(TAB_NAMES, name)
         TAB_MODULES[name] = ExtraMods[name]
@@ -16055,7 +16798,7 @@ do
             log("stopped from Home")
         end
         for _, module in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.passive,
-            ExtraMods.reforge }) do
+            ExtraMods.reforge, ExtraMods.bond }) do
             if type(module) == "table" and module.stop then pcall(module.stop, "Stopped from Home.") end
         end
         pcall(UIx.homeUpdate)
