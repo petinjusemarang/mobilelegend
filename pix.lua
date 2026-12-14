@@ -1,10 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V1.8
+-- PIXEL EMPIRE | ALL IN ONE V1.9
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
---   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.7 (+ ritual, mining, dodge)
+--   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.8 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.1         Forge   : Auto Reforge V1.0
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.1 (auto Bond Forge)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
@@ -8564,7 +8564,7 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V1.7
+-- PIXEL EMPIRE | SEA BOSS FARM V1.8
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -8615,6 +8615,11 @@ local SeaMod = (function()
 -- into its map, so "ready" counts as up: the trip goes there at once. No warn
 -- within 20 s of walking in = someone else killed it, it is dropped for the trip.
 --
+-- V1.8: the cave and reef walls stop our shots. In a fight the line to the boss
+-- is checked with the game's own Collision:clearLine; when a wall is in the way
+-- it walks to the nearest spot around the boss with a clear line (or closer when
+-- there is none), and it never backs off behind a wall (CONFIG.SIGHT).
+--
 -- Travel: Town -> fountain (wsReturn, or rpGo) -> Nerio -> CV1 -> gate -> UW1.
 -- The sea Waystone is not touched on purpose (a detour for nothing).
 -- Log: seaboss_log.txt. Do not run it together with another walking script.
@@ -8652,6 +8657,9 @@ local CONFIG = {
 
     BOSS_RANGE = 110,          -- distance kept from a boss (the game cannot aim past 185)
     BOSS_RANGE_SLACK = 14,     -- back off once it is this much closer
+    SIGHT = true,              -- walls stop our shots: keep a clear line to the boss (V1.8)
+    SIGHT_WIDTH = 3,           -- half width of a shot for the wall check
+    SIGHT_CLOSE = 35,          -- no clear spot around the boss: walk this close to it
     FIGHT_STALL = 120,         -- the target loses no health this long: skip it
     GIVE_UP = 600,             -- still alive after this many seconds: skip it
     SKIP_FOR = 1200,           -- seconds a skipped boss is left alone
@@ -10459,6 +10467,63 @@ function Hunt.find()
     return best
 end
 
+-- Line of sight. The narrow caves and reef walls stop our shots, so standing at range
+-- is not enough: the line to the boss must be free. Uses the game's own check
+-- (Collision:clearLine, the same walls the shots stop at).
+local Sight = { spot = nil, searchAt = -math.huge, said = {} }
+
+function Sight.clear(x0, y0, x1, y1)
+    if not CONFIG.SIGHT then return true end
+    local col = World.col
+    if not col or type(col.clearLine) ~= "function" then return true end
+    local ok, clear = pcall(col.clearLine, col, x0, y0, x1, y1, CONFIG.SIGHT_WIDTH)
+    return not ok or clear ~= false
+end
+
+-- A spot near the boss with a clear line to it, as close to us as possible.
+-- Returns { x, y } or false (none found). Kept while it stays good.
+function Sight.find(target, hold, keep)
+    local now = os.clock()
+    local old = Sight.spot
+    if old and old.key == target.key and (old.bx - target.x)^2 + (old.by - target.y)^2 < 24^2 then
+        if old.none and now - Sight.searchAt < 1 then return false end
+        if not old.none and now - Sight.searchAt < 3 and Sight.clear(old.x, old.y, target.x, target.y) then
+            return old
+        end
+    end
+    if now - Sight.searchAt < 0.4 and old and old.key == target.key then
+        return old.none and false or old
+    end
+    Sight.searchAt = now
+    local px, py = getPosition()
+    if not px or not World.map or not World.col then return false end
+    local best, bestCost
+    -- Rings from the range we like down to close: a closer ring costs a little more.
+    local rings = { (hold + keep) / 2, keep, hold - 4, keep * 0.65, CONFIG.SIGHT_CLOSE + 10 }
+    for ring, radius in ipairs(rings) do
+        for step = 0, 23 do
+            local angle = step * math.pi / 12
+            local cx = math.floor((target.x + math.cos(angle) * radius) / CONFIG.CELL)
+            local cy = math.floor((target.y + math.sin(angle) * radius) / CONFIG.CELL)
+            local x, y = (cx + 0.5) * CONFIG.CELL, (cy + 0.5) * CONFIG.CELL
+            local cost = math.sqrt((x - px)^2 + (y - py)^2) + (ring - 1) * 25
+            if (not bestCost or cost < bestCost) and not Nav.blocked(cx, cy)
+                and Sight.clear(x, y, target.x, target.y) then
+                best, bestCost = { x = x, y = y }, cost
+            end
+        end
+    end
+    local spot = best or { none = true }
+    spot.key, spot.bx, spot.by = target.key, target.x, target.y
+    Sight.spot = spot
+    if not Sight.said[target.key] then
+        Sight.said[target.key] = true
+        Log.add(best and string.format("wall between us and %s: moving to (%.0f, %.0f)", target.name, best.x, best.y)
+            or string.format("wall between us and %s, no clear spot around it: closing in", target.name))
+    end
+    return best or false
+end
+
 function Hunt.fight(target)
     local now = os.clock()
     if not Hunt.target or Hunt.target.key ~= target.key then
@@ -10494,16 +10559,41 @@ function Hunt.fight(target)
     setStatus(wyrm and "Ritual boss fight" or "Boss fight",
         string.format("%s, %.2f%% health, %.0f away.", target.name, health * 100, distance))
     local keep = range - CONFIG.BOSS_RANGE_SLACK * 2
-    -- Attacks on the ground: the dodge decides, it still tries to stay at range.
-    if Dodge.step({ x = target.x, y = target.y, hold = range, keep = keep }) then
+    -- A wall between us and the boss eats our shots: find a spot with a clear line.
+    local px, py = getPosition()
+    local spot = nil
+    if px and distance <= range + 40 and not Sight.clear(px, py, target.x, target.y) then
+        spot = Sight.find(target, range, keep)
+    elseif Sight.spot and Sight.spot.key == target.key then
+        Sight.spot = nil
+    end
+    -- Attacks on the ground: the dodge decides, it still tries to stay at range
+    -- (or to reach the spot with a clear line).
+    local goal = spot and { x = spot.x, y = spot.y, hold = 12 }
+        or { x = target.x, y = target.y, hold = range, keep = keep }
+    if Dodge.step(goal) then
         status = status .. " Dodging " .. tostring(Dodge.reason) .. "."
         return
     end
-    if distance > range then
+    if spot then
+        status = status .. " Wall in the way: moving to a clear line."
+        Nav.go(spot.x, spot.y, 8)
+    elseif spot == false then
+        -- No spot with a clear line around it: get closer, the walls matter less there.
+        status = status .. " Wall in the way: closing in."
+        Nav.go(target.x, target.y, CONFIG.SIGHT_CLOSE)
+    elseif distance > range then
         Nav.go(target.x, target.y, range - 5)
-    elseif distance < keep then
-        local px, py = getPosition()
-        moveToward(px - target.x, py - target.y)
+    elseif distance < keep and px then
+        -- Back off, but not behind a wall.
+        local away = math.max(distance, 1)
+        local bx, by = px + (px - target.x) / away * 30, py + (py - target.y) / away * 30
+        if not World.map or not World.col or (Sight.clear(bx, by, target.x, target.y)
+            and not Nav.blocked(math.floor(bx / CONFIG.CELL), math.floor(by / CONFIG.CELL))) then
+            moveToward(px - target.x, py - target.y)
+        else
+            releaseKeys()
+        end
     else
         releaseKeys()
     end
@@ -11863,7 +11953,7 @@ Hooks.seaLinkSet = function(on)
 end
 Link.onChange = function() if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end end
 if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end
-print("[Pixel Empire] Sea Boss Farm V1.7 module loaded")
+print("[Pixel Empire] Sea Boss Farm V1.8 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -17948,4 +18038,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V1.8" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V1.9" or "Auto Raid + Tower V1.3") .. " loaded")
