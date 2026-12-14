@@ -1,12 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V1.9
+-- PIXEL EMPIRE | ALL IN ONE V2.0
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
 --   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.8 (+ ritual, mining, dodge)
---   Mine    : Auto Mine V1.1         Forge   : Auto Reforge V1.0
---   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.1 (auto Bond Forge)
+--   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
+--   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.2 (Bond Forge, off by default)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
 -- it comes back by itself (AFK tab, "Tidegrave + Aurelian bosses").
@@ -11978,7 +11978,7 @@ end)()
 
 local MineMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE V1.1
+-- PIXEL EMPIRE | AUTO MINE V1.2
 -- Mines ore rocks in Tidegrave Caverns (zone CV1).
 --
 -- Travel: Town -> fountain (wsReturn to the cave, or rpGo to the Roman Port)
@@ -12004,6 +12004,10 @@ local MineMod = (function()
 --
 -- Dash (V1.1): on long straight walks it uses the dash skill of the class and
 -- the dodge roll (Space) to get there faster. Switch "Dash while walking".
+--
+-- Stone I first (V1.2): Bond Stone I (NyxBond1_*) can be dropped to another
+-- player, cave ore and stone II/III cannot. Pick "STONE I" goes to a stone I
+-- rock whenever one is up (even far away) and mines the best ore in between.
 --
 -- What happened is saved in mine_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid, tower or AFK script: all press WASD.
@@ -12040,7 +12044,8 @@ local CONFIG = {
     PERFECT_TARGET = 0.90,     -- share of perfect answers (window: - / +)
     PERFECT_MIN = 0.70,
     PERFECT_MAX = 0.95,        -- the server flags above 0.98
-    PICK = "best",             -- "best": value of the ore, "nearest": closest rock
+    PICK = "stone1",           -- "stone1": Bond Stone I first, "best": value of the ore, "nearest": closest rock
+    STONE1_BOOST = 100,        -- stone I rocks count this many times their value
 
     CAVE = "CV1",
     MIN_LEVEL = 800,           -- Nerio refuses below this
@@ -12089,7 +12094,10 @@ function Settings.load()
         if tonumber(saved.perfect) then
             CONFIG.PERFECT_TARGET = math.clamp(tonumber(saved.perfect), CONFIG.PERFECT_MIN, CONFIG.PERFECT_MAX)
         end
-        if saved.pick == "best" or saved.pick == "nearest" then CONFIG.PICK = saved.pick end
+        -- Before V1.2 "best" was the default: it moves to "stone1" once (saved.v).
+        if saved.pick == "stone1" or saved.pick == "nearest" or (saved.pick == "best" and saved.v == 2) then
+            CONFIG.PICK = saved.pick
+        end
         if tonumber(saved.saveEvery) then CONFIG.SAVE_EVERY = math.max(0, tonumber(saved.saveEvery)) end
         if type(saved.sprint) == "boolean" then CONFIG.SPRINT = saved.sprint end
     end)
@@ -12097,7 +12105,7 @@ end
 
 function Settings.save()
     pcall(function()
-        writefile(Settings.file, HttpService:JSONEncode({ perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK,
+        writefile(Settings.file, HttpService:JSONEncode({ v = 2, perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK,
             saveEvery = CONFIG.SAVE_EVERY, sprint = CONFIG.SPRINT }))
     end)
 end
@@ -12707,7 +12715,7 @@ local Mine = {
     target = nil,      -- rock we walk to: { id, since }
     skip = {},         -- [rock id] = skipped until
     spotSeen = {},     -- [spot id] = last visited
-    rocks = 0, ores = 0, byRarity = {}, lastOre = nil, combo = 0,
+    rocks = 0, ores = 0, byRarity = {}, lastOre = nil, combo = 0, stone1 = 0,
     startedAt = nil,
 }
 
@@ -12717,6 +12725,10 @@ local function oreInfo(item)
     local bond = Defs.BONDS and Defs.BONDS[item]
     if bond then return 150, bond.rarity or "Rare" end
     return 6, "Common"
+end
+
+local function isStone1(item)
+    return type(item) == "string" and string.sub(item, 1, 9) == "NyxBond1_"
 end
 
 local function oreName(item)
@@ -12766,6 +12778,7 @@ function Mine.pickRock()
                 local value = oreInfo(view.item)
                 local size = Defs.SIZES[view.size] or Defs.SIZES.s
                 local hitsLeft = (tonumber(view.mhp) or size.hits) * math.clamp(tonumber(view.hpFrac) or 1, 0, 1)
+                if CONFIG.PICK == "stone1" and isStone1(view.item) then value = value * CONFIG.STONE1_BOOST end
                 score = value * crowdFactor(playersNear(view.x, view.y, RULES.RING))
                     / (1 + distance / 250 + hitsLeft / 20)
             end
@@ -12863,6 +12876,7 @@ function Mine.onMessage(message)
             local _, rarity = oreInfo(item)
             Mine.ores = Mine.ores + count
             Mine.byRarity[rarity] = (Mine.byRarity[rarity] or 0) + count
+            if isStone1(item) then Mine.stone1 = Mine.stone1 + count end
             Mine.lastOre = count .. "x " .. oreName(item)
             Log.add("got " .. Mine.lastOre .. " (" .. rarity .. ")")
         end
@@ -13329,12 +13343,12 @@ do
     makeText(card, "Pick rocks", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 196, 5, 102, 24, THEME.gold, THEME.goldText)
     local function show()
-        switch.Text = CONFIG.PICK == "best" and "BEST ORE" or "NEAREST"
-        switch.BackgroundColor3 = CONFIG.PICK == "best" and THEME.gold or THEME.green
+        switch.Text = CONFIG.PICK == "stone1" and "STONE I" or CONFIG.PICK == "best" and "BEST ORE" or "NEAREST"
+        switch.BackgroundColor3 = CONFIG.PICK == "nearest" and THEME.green or THEME.gold
     end
     show()
     switch.MouseButton1Click:Connect(function()
-        CONFIG.PICK = CONFIG.PICK == "best" and "nearest" or "best"
+        CONFIG.PICK = CONFIG.PICK == "stone1" and "best" or CONFIG.PICK == "best" and "nearest" or "stone1"
         Mine.target = nil
         show()
         Settings.save()
@@ -13457,6 +13471,7 @@ local function updateDisplay()
             table.insert(parts, Mine.byRarity[rarity] .. " " .. rarity)
         end
     end
+    if Mine.stone1 > 0 then table.insert(parts, 1, Mine.stone1 .. " Stone I") end
     UI.rarity.Text = #parts > 0 and table.concat(parts, ", ") or "No ore yet"
 
     local graded = Timing.perf + Timing.good + Timing.miss
@@ -13499,7 +13514,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine V1.1 module loaded")
+print("[Pixel Empire] Auto Mine V1.2 module loaded")
 
 return {
     ores = function() return Mine.ores end,
@@ -15097,7 +15112,7 @@ end)()
 
 local BondMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO ORE UPGRADE V1.1
+-- PIXEL EMPIRE | AUTO ORE UPGRADE V1.2
 -- Forges Bond Stones up a tier (Bond > Bond Forge), the same request as the
 -- game's own Forge button: Store.act("bondForge", { el, tier, lens }).
 --
@@ -15115,8 +15130,9 @@ local BondMod = (function()
 --
 -- 1. Tick the elements to upgrade (all are ticked at first).
 -- 2. Pick the steps: I -> II, II -> III, or both.
--- 3. Auto is on when the script loads. The button turns it off and on
---    (remembered for next time).
+-- 3. Auto is OFF when the script loads (V1.2): Bond Stone I can be dropped
+--    to another player, tier II/III are bound, so nothing is forged unless
+--    you press Auto yourself. Both steps start off too.
 -- If the game refuses a step it is left alone for 10 minutes.
 --
 -- "Keep gold" never spends below that much gold.
@@ -15140,13 +15156,13 @@ local CONFIG = {
     DELAY = 0.35,            -- seconds between forges
     CHECK = 5,               -- seconds between bag checks while waiting for materials
     BLOCK_FOR = 600,         -- seconds a refused step is left alone
-    AUTO = true,             -- watch the bag and forge by itself
+    AUTO = false,            -- watch the bag and forge by itself (V1.2: off, keep stone I)
     WAIT_RESULT = 3,         -- seconds to wait for the bag to change after a forge
     KEEP_GOLD = 0,
     KEEP_STEP = 100000,
     KEEP_MAX = 5000000,
-    TIER1 = true,            -- I -> II
-    TIER2 = true,            -- II -> III
+    TIER1 = false,           -- I -> II  (stone I is droppable, II/III are bound)
+    TIER2 = false,           -- II -> III
     LENS = false,            -- use a lens on II -> III (+chance)
     ELEMENTS = {},           -- [key] = true
 }
@@ -15194,10 +15210,13 @@ function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
         local saved = HttpService:JSONDecode(readfile(Settings.file))
-        if type(saved.tier1) == "boolean" then CONFIG.TIER1 = saved.tier1 end
-        if type(saved.tier2) == "boolean" then CONFIG.TIER2 = saved.tier2 end
+        -- Settings saved before V1.2 had auto and both steps on: forget those once.
+        if saved.v == 2 then
+            if type(saved.tier1) == "boolean" then CONFIG.TIER1 = saved.tier1 end
+            if type(saved.tier2) == "boolean" then CONFIG.TIER2 = saved.tier2 end
+            if type(saved.auto) == "boolean" then CONFIG.AUTO = saved.auto end
+        end
         if type(saved.lens) == "boolean" then CONFIG.LENS = saved.lens end
-        if type(saved.auto) == "boolean" then CONFIG.AUTO = saved.auto end
         if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
         if type(saved.elements) == "table" then
             for _, element in ipairs(ELEMENTS) do
@@ -15210,7 +15229,7 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({
-            tier1 = CONFIG.TIER1, tier2 = CONFIG.TIER2, lens = CONFIG.LENS, auto = CONFIG.AUTO,
+            v = 2, tier1 = CONFIG.TIER1, tier2 = CONFIG.TIER2, lens = CONFIG.LENS, auto = CONFIG.AUTO,
             keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS,
         }))
     end)
@@ -15756,7 +15775,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Ore Upgrade V1.1 module loaded")
+print("[Pixel Empire] Auto Ore Upgrade V1.2 module loaded")
 
 return {
     running = function() return State.running end,
@@ -18038,4 +18057,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V1.9" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.0" or "Auto Raid + Tower V1.3") .. " loaded")
