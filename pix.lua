@@ -3,10 +3,10 @@
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
---   Raid    : Auto Raid V14.8        Tower   : Auto Tower V1.2
---   AFK     : AFK Farm V1.7          Sea     : Sea Boss Farm V1.5 (+ ritual, mining, dodge)
+--   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.2
+--   AFK     : AFK Farm V1.8          Sea     : Sea Boss Farm V1.5 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.0         Forge   : Auto Reforge V1.0
---   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.0 (Bond Forge)
+--   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.1 (auto Bond Forge)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
 -- it comes back by itself (Sea tab, "While AFK Farm runs").
@@ -20,8 +20,12 @@ local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvit
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.8
+-- PIXEL EMPIRE | AUTO RAID V14.9
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
+-- Gate of Darkness has two doors now: public and private (party). This script
+-- only uses the PUBLIC one: it asks "raidEnter" (no "P"), waits away from the
+-- gate while the public one is closed (standing on it lets the game walk us
+-- into an open private room), and leaves a private room it ends up in.
 --==============================================================--
 
 local Players = game:GetService("Players")
@@ -38,6 +42,9 @@ local Store = require(Client:WaitForChild("Store"))
 
 local Raid = require(ReplicatedStorage.Shared.Config.Raid)
 local Raid2 = require(ReplicatedStorage.Shared.Config.Raid2)
+local RaidRooms, Units
+pcall(function() RaidRooms = require(ReplicatedStorage.Shared.Config.RaidRooms) end)
+pcall(function() Units = require(ReplicatedStorage.Shared.Units) end)
 local Net = require(ReplicatedStorage.Shared.Net)
 
 --==============================================================--
@@ -3136,6 +3143,36 @@ function Gate.spot(route)
     return { x = x, y = y }
 end
 
+-- Within this distance of gate 1 the game asks to enter by itself, and takes
+-- the first open door. With the public one closed that is the private one.
+function Gate.autoRadius()
+    local radius = (tonumber(Raid.GATE_RADIUS) or 30) + (tonumber(Units and Units.INTERACT_RADIUS) or 20)
+    return radius + 20
+end
+
+-- Our floor (1 or 2) when we stand in a private (party) raid room, else nil.
+function Gate.privateFloor(zone)
+    if RaidRooms and RaidRooms.PRIVATE and RaidRooms.key and RaidRooms.floor then
+        local key = RaidRooms.key(zone)
+        if key and RaidRooms.PRIVATE[key] then return RaidRooms.floor(zone), key end
+        return nil
+    end
+    if zone == "O5P" then return 1, "P" end
+    if zone == "RD2P" then return 2, "P" end
+    return nil
+end
+
+-- In a private room: ask to leave it, every few seconds.
+function Gate.leavePrivate(floor, key)
+    local now = os.clock()
+    if now - (Gate.leftAt or -math.huge) < 5 then return end
+    Gate.leftAt = now
+    local name = (floor == 2 and "raid2Leave" or "raidLeave") .. key
+    local ok, accepted, reason = pcall(Store.request, name)
+    print(string.format("[PE RAID] in a private room, %s: %s %s", name, tostring(ok and accepted),
+        tostring(ok and reason or accepted)))
+end
+
 function Gate.isOpen(route)
     local attribute = (route == ROUTES[1] and Raid or Raid2).ATTR_UNTIL
     return type(attribute) == "string" and (getRemaining(attribute) or 0) > 0
@@ -3192,7 +3229,9 @@ local function startRoute(startFloor)
 
     local zone = getZone()
     local floor = startFloor or 1
-    if floor == 1 and zone ~= "Town" and zone ~= ROUTES[1].boss.zone then
+    if Gate.privateFloor(zone) then
+        floor = 1 -- started in a private room: leave it, then the public raid
+    elseif floor == 1 and zone ~= "Town" and zone ~= ROUTES[1].boss.zone then
         setStatus("Go to Town or floor 1 first, then press Start.", THEME.red)
         return
     elseif floor == 2 and zone ~= ROUTES[2].gate.zone and zone ~= ROUTES[2].boss.zone then
@@ -3233,6 +3272,18 @@ local function startRoute(startFloor)
         Dodge.guard()
 
         local currentZone = getZone()
+
+        -- A private (party) room: only the public raid is farmed. Leave it.
+        local privateFloor, privateKey = Gate.privateFloor(currentZone)
+        if privateFloor then
+            releaseKeys()
+            Loot.stop()
+            stage = "Private room"
+            setStatus("In the private (party) raid room. Leaving it for the public gate.", THEME.gold)
+            Gate.leavePrivate(privateFloor, privateKey)
+            task.wait(0.3)
+            return
+        end
 
         -- Detect successful Gate 2 transition into Floor 2.
         if floor == 1 and currentZone == ROUTES[2].boss.zone then
@@ -3413,6 +3464,19 @@ local function startRoute(startFloor)
             end
             target = Gate.spot(currentZone == "Town" and ROUTES[1] or ROUTES[2])
             distance, dx, dy = distanceTo(target)
+            -- Public gate closed: wait out of the game's reach, south of the gate.
+            if currentZone == "Town" and not Gate.isOpen(ROUTES[1]) then
+                target = { x = target.x, y = target.y + Gate.autoRadius() }
+                distance, dx, dy = distanceTo(target)
+                stage = "Waiting for gate 1"
+                if distance <= 25 then
+                    releaseKeys()
+                    setStatus("Public gate closed. Waiting beside it (the party gate is never taken).", THEME.gold)
+                    lastProgressPosition = nil
+                    task.wait(0.2)
+                    return
+                end
+            end
         end
 
         if atGate and distance <= CONFIG.GATE_DISTANCE then
@@ -3852,7 +3916,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.8 module loaded")
+print("[Pixel Empire] Auto Raid V14.9 module loaded")
 
 return {
     start = startRoute,
@@ -5956,7 +6020,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.7
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.8
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -5973,6 +6037,11 @@ local AfkMod = (function()
 -- Auto boss EASY: only the bosses of Gilded Glass, Mossbound and Duskhollow; the
 -- heavy ones of Sunken and Outer Port are left alone. A boss that is still alive
 -- after 5 minutes of fighting is skipped and switches Auto boss to EASY by itself.
+-- Auto boss PORT (V1.8): only the bosses of Outer Port and Sunken; the maps past
+-- Roman Port are left alone. In the All in One, Tidegrave Caverns and Aurelian
+-- Reef come from the Sea tab ("While AFK Farm runs"), so the four maps together
+-- are Outer Port, Sunken, Tidegrave and Aurelian Reef. PORT never switches to
+-- EASY by itself: a boss that takes too long is only skipped.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -6005,6 +6074,7 @@ local CONFIG = {
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AUTO_BOSS = true,          -- start value of the switch in the window
     EASY_ONLY = false,         -- EASY: skip the bosses of the HARD maps below
+    PORT_ONLY = false,         -- PORT: only the bosses of the HARD maps (Outer Port, Sunken)
     MIN_MAPS = 3,              -- other maps that need a living boss before we leave
     KILL_MINIS = true,         -- also kill mini-bosses on the maps we visit
     NUDGE_EVERY = 240,         -- seconds between small steps while AFK
@@ -6061,6 +6131,8 @@ function Settings.load()
         local saved = game:GetService("HttpService"):JSONDecode(readfile(Settings.file))
         if type(saved.autoBoss) == "boolean" then CONFIG.AUTO_BOSS = saved.autoBoss end
         if type(saved.easyOnly) == "boolean" then CONFIG.EASY_ONLY = saved.easyOnly end
+        if type(saved.portOnly) == "boolean" then CONFIG.PORT_ONLY = saved.portOnly end
+        if CONFIG.PORT_ONLY then CONFIG.EASY_ONLY = false end
         if tonumber(saved.minMaps) then
             CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
         end
@@ -6070,7 +6142,7 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
-            autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, minMaps = CONFIG.MIN_MAPS }))
+            autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, portOnly = CONFIG.PORT_ONLY, minMaps = CONFIG.MIN_MAPS }))
     end)
 end
 
@@ -6320,6 +6392,7 @@ end
 
 -- Are the bosses of this map hunted at all?
 function Timer.wanted(zone)
+    if CONFIG.PORT_ONLY then return HARD[zone] == true end
     return not (CONFIG.EASY_ONLY and HARD[zone])
 end
 
@@ -7412,8 +7485,8 @@ local Hunt = {
 
 -- The boss takes too long: skip it, and from now on only hunt the easy maps.
 function Hunt.giveUp(target)
-    Log.add(string.format("%s still alive after %d s: skipped, auto boss EASY "
-        .. "(only Gilded Glass, Mossbound, Duskhollow)", target.name, CONFIG.BOSS_GIVE_UP))
+    Log.add(string.format("%s still alive after %d s: skipped%s", target.name, CONFIG.BOSS_GIVE_UP,
+        CONFIG.PORT_ONLY and " (PORT stays on)" or ", auto boss EASY (only Gilded Glass, Mossbound, Duskhollow)"))
     Hunt.avoid(target.slot, "still alive after " .. CONFIG.BOSS_GIVE_UP .. " s")
     Hunt.dead[target.key] = true
     Hunt.reset()
@@ -7421,7 +7494,7 @@ function Hunt.giveUp(target)
     Dodge.clear()
     Dodge.enabled = false
     releaseKeys()
-    if not CONFIG.EASY_ONLY then
+    if not CONFIG.EASY_ONLY and not CONFIG.PORT_ONLY then
         CONFIG.EASY_ONLY = true
         Settings.save()
         if UI.showAutoBoss then pcall(UI.showAutoBoss) end
@@ -7747,7 +7820,7 @@ local function step()
     releaseKeys()
     setStatus("AFK farming", CONFIG.AUTO_BOSS
         and string.format("%s%d other maps have a boss. Leaving at %d.",
-            CONFIG.EASY_ONLY and "EASY: " or "", Timer.liveMaps(), Timer.needMaps())
+            CONFIG.PORT_ONLY and "PORT: " or CONFIG.EASY_ONLY and "EASY: " or "", Timer.liveMaps(), Timer.needMaps())
         or string.format("Auto boss is off. Deaths so far: %d.", Hunt.deaths[zone] or 0))
     if os.clock() - Hunt.nudgeAt >= CONFIG.NUDGE_EVERY then
         Hunt.nudgeAt = os.clock()
@@ -7979,25 +8052,30 @@ do
     local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 8, WINDOW_WIDTH - 20, 34)
     makeText(card, "Auto boss", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
-    -- ON = every map, EASY = only Gilded Glass, Mossbound, Duskhollow.
+    -- ON = every map, EASY = only Gilded Glass, Mossbound, Duskhollow,
+    -- PORT = only Outer Port and Sunken.
     local function show()
         local easy = CONFIG.AUTO_BOSS and CONFIG.EASY_ONLY
-        switch.Text = not CONFIG.AUTO_BOSS and "OFF" or easy and "EASY" or "ON"
-        switch.BackgroundColor3 = not CONFIG.AUTO_BOSS and THEME.line or easy and THEME.gold or THEME.green
+        local port = CONFIG.AUTO_BOSS and CONFIG.PORT_ONLY
+        switch.Text = not CONFIG.AUTO_BOSS and "OFF" or port and "PORT" or easy and "EASY" or "ON"
+        switch.BackgroundColor3 = not CONFIG.AUTO_BOSS and THEME.line or (easy or port) and THEME.gold or THEME.green
         switch.TextColor3 = CONFIG.AUTO_BOSS and THEME.goldText or THEME.text
     end
     show()
     UI.showAutoBoss = show
-    -- Click: OFF -> ON -> EASY -> OFF
+    -- Click: OFF -> ON -> EASY -> PORT -> OFF
     switch.MouseButton1Click:Connect(function()
         if not CONFIG.AUTO_BOSS then
-            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY = true, false
-        elseif not CONFIG.EASY_ONLY then
-            CONFIG.EASY_ONLY = true
+            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = true, false, false
+        elseif CONFIG.PORT_ONLY then
+            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = false, false, false
+        elseif CONFIG.EASY_ONLY then
+            CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = false, true
         else
-            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY = false, false
+            CONFIG.EASY_ONLY = true
         end
-        Log.add("auto boss " .. (not CONFIG.AUTO_BOSS and "off" or CONFIG.EASY_ONLY and "easy" or "on"))
+        Log.add("auto boss " .. (not CONFIG.AUTO_BOSS and "off" or CONFIG.PORT_ONLY and "port"
+            or CONFIG.EASY_ONLY and "easy" or "on"))
         show()
         Settings.save()
         if not running then status = stoppedText() end
@@ -8161,7 +8239,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] AFK Farm V1.7 module loaded")
+print("[Pixel Empire] AFK Farm V1.8 module loaded")
 
 return {
     start = startFarm,
@@ -14185,7 +14263,7 @@ end)()
 
 local BondMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO ORE UPGRADE V1.0
+-- PIXEL EMPIRE | AUTO ORE UPGRADE V1.1
 -- Forges Bond Stones up a tier (Bond > Bond Forge), the same request as the
 -- game's own Forge button: Store.act("bondForge", { el, tier, lens }).
 --
@@ -14196,10 +14274,16 @@ local BondMod = (function()
 -- A failed try gives 5 stones back and raises the Bond Heat (more chance next
 -- time), so it just keeps forging while there is enough of everything.
 --
--- 1. Tick the elements to upgrade.
--- 2. Pick the steps: I -> II, II -> III, or both (I -> II goes first, so the
---    new tier II stones can go on to tier III in the same run).
--- 3. Start. It stops when nothing ticked can be forged any more.
+-- AUTO (V1.1): it watches the bag and forges by itself, all the way to III.
+-- Nothing is sent to the game until the bag holds everything one step needs
+-- (stones, ore, gold); the rest of the time it only reads the bag, every few
+-- seconds. I -> II goes first, so new tier II stones go on to tier III.
+--
+-- 1. Tick the elements to upgrade (all are ticked at first).
+-- 2. Pick the steps: I -> II, II -> III, or both.
+-- 3. Auto is on when the script loads. The button turns it off and on
+--    (remembered for next time).
+-- If the game refuses a step it is left alone for 10 minutes.
 --
 -- "Keep gold" never spends below that much gold.
 -- What happened is saved in bond_log.txt (the executor's workspace folder).
@@ -14220,6 +14304,9 @@ local BondDefs = require(Shared.Config.BondDefs)
 
 local CONFIG = {
     DELAY = 0.35,            -- seconds between forges
+    CHECK = 5,               -- seconds between bag checks while waiting for materials
+    BLOCK_FOR = 600,         -- seconds a refused step is left alone
+    AUTO = true,             -- watch the bag and forge by itself
     WAIT_RESULT = 3,         -- seconds to wait for the bag to change after a forge
     KEEP_GOLD = 0,
     KEEP_STEP = 100000,
@@ -14276,6 +14363,7 @@ function Settings.load()
         if type(saved.tier1) == "boolean" then CONFIG.TIER1 = saved.tier1 end
         if type(saved.tier2) == "boolean" then CONFIG.TIER2 = saved.tier2 end
         if type(saved.lens) == "boolean" then CONFIG.LENS = saved.lens end
+        if type(saved.auto) == "boolean" then CONFIG.AUTO = saved.auto end
         if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
         if type(saved.elements) == "table" then
             for _, element in ipairs(ELEMENTS) do
@@ -14288,7 +14376,7 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({
-            tier1 = CONFIG.TIER1, tier2 = CONFIG.TIER2, lens = CONFIG.LENS,
+            tier1 = CONFIG.TIER1, tier2 = CONFIG.TIER2, lens = CONFIG.LENS, auto = CONFIG.AUTO,
             keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS,
         }))
     end)
@@ -14302,10 +14390,10 @@ Settings.load()
 
 local State = {
     running = false, session = 0,
-    stage = "Stopped", status = "Tick the elements, then press Start.",
+    stage = "Off", status = "Tick the elements, then press Auto.",
     tries = 0, wins = 0, fails = 0, gold = 0, made = {},
-    blocked = {},            -- [tier .. el] = true: refused this run
-    refused = {},            -- [tier .. el] = refusals this run
+    blocked = {},            -- [tier .. el] = os.clock() until which it is left alone
+    refused = {},            -- [tier .. el] = refusals in a row
 }
 
 local function setStatus(stage, text)
@@ -14377,7 +14465,12 @@ local function nextForge()
     for tier = 1, 2 do
         if stepOn(tier) then
             for _, element in ipairs(ELEMENTS) do
-                if CONFIG.ELEMENTS[element.key] and not State.blocked[tier .. element.key] then
+                local blockedUntil = State.blocked[tier .. element.key]
+                if blockedUntil and os.clock() >= blockedUntil then
+                    State.blocked[tier .. element.key] = nil
+                    blockedUntil = nil
+                end
+                if CONFIG.ELEMENTS[element.key] and not blockedUntil then
                     local ok, why = canForge(tier, element.key)
                     if ok then return tier, element end
                     missing[why] = true
@@ -14413,11 +14506,15 @@ local function forgeOnce(tier, element)
     end
     if not accepted then
         Log.add("bondForge refused " .. tier .. el .. ": " .. Log.describe(answer))
-        -- Once may be "too fast": wait and try again. Twice: skip it this run.
+        -- Once may be "too fast": wait and try again. Twice: leave it alone for a while.
         local key = tier .. el
         State.refused[key] = (State.refused[key] or 0) + 1
-        if State.refused[key] >= 2 then State.blocked[key] = true end
-        task.wait(1)
+        if State.refused[key] >= 2 then
+            State.refused[key] = nil
+            State.blocked[key] = os.clock() + CONFIG.BLOCK_FOR
+            Log.add("left alone for " .. CONFIG.BLOCK_FOR .. "s: tier " .. tier .. " " .. el)
+        end
+        task.wait(2)
         return true
     end
 
@@ -14449,32 +14546,40 @@ end
 
 local function startRun()
     if State.running then return end
-    if not CONFIG.TIER1 and not CONFIG.TIER2 then
-        setStatus("Nothing to do", "Turn on I -> II or II -> III first.")
-        return
-    end
     State.running = true
     State.session = State.session + 1
     State.blocked, State.refused = {}, {}
     local mySession = State.session
-    Log.add(string.format("start: tier1 %s tier2 %s lens %s keep gold %d", tostring(CONFIG.TIER1),
+    Log.add(string.format("auto on: tier1 %s tier2 %s lens %s keep gold %d", tostring(CONFIG.TIER1),
         tostring(CONFIG.TIER2), tostring(CONFIG.LENS), CONFIG.KEEP_GOLD))
 
     task.spawn(function()
         while State.running and State.session == mySession do
-            local tier, element, missing = nextForge()
-            if not tier then
-                local text = "Nothing left to forge"
-                if missing and #missing > 0 then text = text .. " (short of: " .. table.concat(missing, ", ") .. ")" end
-                stopRun("Done", text .. ".")
-                break
+            -- Only the bag is read here; the game is asked only when a step is possible.
+            local tier, element, missing
+            if Store.data and Store.data.mats then tier, element, missing = nextForge() end
+            if tier then
+                local ok, problem = forgeOnce(tier, element)
+                if not ok then
+                    -- An error (not a refusal): wait a little and look again.
+                    setStatus("Waiting", tostring(problem))
+                    task.wait(CONFIG.CHECK * 2)
+                else
+                    task.wait(CONFIG.DELAY)
+                end
+            else
+                local text
+                if not CONFIG.TIER1 and not CONFIG.TIER2 then
+                    text = "Turn on I -> II or II -> III."
+                elseif missing and #missing > 0 then
+                    text = "Nothing to forge yet (short of: " .. table.concat(missing, ", ") .. "). Checking the bag every " .. CONFIG.CHECK .. "s."
+                else
+                    text = "Nothing to forge yet. Checking the bag every " .. CONFIG.CHECK .. "s."
+                end
+                setStatus("Waiting for materials", text)
+                local waitUntil = os.clock() + CONFIG.CHECK
+                while os.clock() < waitUntil and State.running and State.session == mySession do task.wait(0.25) end
             end
-            local ok, problem = forgeOnce(tier, element)
-            if not ok then
-                stopRun("Stopped", problem)
-                break
-            end
-            task.wait(CONFIG.DELAY)
         end
     end)
 end
@@ -14700,9 +14805,17 @@ do
     y = y + 44 + 8
 end
 
-UI.start = makeButton(Body, "Start", 10, y, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+UI.start = makeButton(Body, "Auto: OFF", 10, y, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
-    if State.running then stopRun("Stopped", "Stopped by you.") else startRun() end
+    if State.running then
+        CONFIG.AUTO = false
+        Settings.save()
+        stopRun("Off", "Auto is off. Press Auto to turn it on.")
+    else
+        CONFIG.AUTO = true
+        Settings.save()
+        startRun()
+    end
 end)
 
 UI.minimize.MouseButton1Click:Connect(function()
@@ -14758,7 +14871,7 @@ local function updateDisplay()
     UI.light.BackgroundColor3 = State.running and THEME.green or THEME.muted
     UI.stage.Text = State.stage
     UI.status.Text = State.status
-    UI.start.Text = State.running and "Stop" or "Start"
+    UI.start.Text = State.running and "Auto: ON  (press to stop)" or "Auto: OFF  (press to start)"
     UI.start.BackgroundColor3 = State.running and THEME.red or THEME.gold
     UI.start.TextColor3 = State.running and THEME.text or THEME.goldText
 
@@ -14794,6 +14907,8 @@ end)
 
 Log.add("loaded, gold " .. gold() .. " common ore " .. commonTotal())
 
+if CONFIG.AUTO then task.defer(startRun) end
+
 task.spawn(function()
     while Gui.Parent do
         local ok, problem = pcall(updateDisplay)
@@ -14807,12 +14922,12 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Ore Upgrade V1.0 module loaded")
+print("[Pixel Empire] Auto Ore Upgrade V1.1 module loaded")
 
 return {
     running = function() return State.running end,
     start = startRun,
-    stop = function() if State.running then stopRun("Stopped", "Stopped from Home.") end end,
+    stop = function() if State.running then stopRun("Off", "Stopped from Home (auto stays on for the next load).") end end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -15446,6 +15561,7 @@ do
     local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
     pcall(function() Web.ItemUtil = require(Shared:WaitForChild("ItemUtil", 5)) end)
     pcall(function() Web.Items = require(Shared.Config.Items) end)
+    pcall(function() Web.Monsters = require(Shared.Config.Monsters) end)
     pcall(function() Web.ItemText = require(Client:WaitForChild("UI", 5):WaitForChild("ItemText", 5)) end)
     pcall(function() Web.Assets = require(Shared:WaitForChild("Assets", 5)) end)
 end
@@ -15531,6 +15647,29 @@ function Web.treeRunes(data)
     local list = {}
     for _, rune in pairs(type(data.treeRunes) == "table" and data.treeRunes or {}) do
         if type(rune) == "string" then list[rune] = (list[rune] or 0) + 1 end
+    end
+    return list
+end
+
+-- Pets, one entry per kind: { d = def, n = name, c = count, lk = locked, lv = best level, st = best stars }.
+function Web.petList(data)
+    local byDef, list = {}, {}
+    for _, pet in pairs(type(data.pets) == "table" and data.pets or {}) do
+        if type(pet) == "table" and pet.def ~= nil then
+            local def = tostring(pet.def)
+            local entry = byDef[def]
+            if not entry then
+                local name
+                pcall(function() name = englishName(Web.Monsters[pet.def].name) end)
+                entry = { d = def, n = name or def, c = 0, lk = 0, lv = 0, st = 0 }
+                byDef[def] = entry
+                table.insert(list, entry)
+            end
+            entry.c = entry.c + 1
+            if pet.lock then entry.lk = entry.lk + 1 end
+            entry.lv = math.max(entry.lv, tonumber(pet.lv) or 0)
+            entry.st = math.max(entry.st, tonumber(pet.stars) or 0)
+        end
     end
     return list
 end
@@ -15957,6 +16096,7 @@ function Web.step()
     local named = table.clone(mats)
     local tree = Web.treeRunes(data)
     body.treeRunes = tree
+    body.pets = Web.petList(data)
     for rune in pairs(tree) do named[rune] = named[rune] or 0 end
     for _, item in pairs(type(data.items) == "table" and data.items or {}) do
         if type(item) == "table" then
