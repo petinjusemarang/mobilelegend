@@ -1,12 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.0
+-- PIXEL EMPIRE | ALL IN ONE V2.1
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
 --   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.8 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
---   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.2 (Bond Forge, off by default)
+--   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.3 (Bond Forge to a target, Retune)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
 -- it comes back by itself (AFK tab, "Tidegrave + Aurelian bosses").
@@ -15112,28 +15112,31 @@ end)()
 
 local BondMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO ORE UPGRADE V1.2
--- Forges Bond Stones up a tier (Bond > Bond Forge), the same request as the
--- game's own Forge button: Store.act("bondForge", { el, tier, lens }).
+-- PIXEL EMPIRE | AUTO ORE UPGRADE V1.3
+-- Bond Forge up to a target, and Retune (Alchemist > Bond). Same requests as
+-- the game's own buttons: Store.act("bondForge", { el, tier, lens }) and
+-- Store.act("bondRetune", { from, to, all }).
 --
 --   Tier I  -> II : 10 Bond Stone I  + 5 common cave ore + 10,000 gold
 --   Tier II -> III: 10 Bond Stone II + 3 rare + 2 epic element ore + 100,000 gold
---   (numbers are read from the game's BondDefs.FORGE, so a patch is followed)
+--   Retune        : 5 stones I of one element -> 1 stone I of another + 2,000 gold
+--   (numbers are read from the game's BondDefs, so a patch is followed)
 --
--- A failed try gives 5 stones back and raises the Bond Heat (more chance next
--- time), so it just keeps forging while there is enough of everything.
+-- FORGE TO A TARGET (V1.3): "Goal III, target 10" = until the bag holds 10
+-- stones III of each ticked element, then Auto turns itself off.
+-- One try at a time, and stone I is only used when it is really needed:
+--   1. target reached            -> nothing is forged
+--   2. enough stone II           -> one II -> III try
+--   3. too little stone II       -> one I -> II try, then look again
+--   4. rare / epic ore or gold for the next III is missing -> wait, stone I is kept
+-- "Stone I OFF" = only use the stone II that is already in the bag.
 --
--- AUTO (V1.1): it watches the bag and forges by itself, all the way to III.
--- Nothing is sent to the game until the bag holds everything one step needs
--- (stones, ore, gold); the rest of the time it only reads the bag, every few
--- seconds. I -> II goes first, so new tier II stones go on to tier III.
+-- RETUNE: pick the element, press Retune twice. Every other element's stone I is
+-- changed, then it stops by itself. While Auto forge is on, the elements ticked
+-- for forging are not touched. Less than 5 of an element stays as it is.
 --
--- 1. Tick the elements to upgrade (all are ticked at first).
--- 2. Pick the steps: I -> II, II -> III, or both.
--- 3. Auto is OFF when the script loads (V1.2): Bond Stone I can be dropped
---    to another player, tier II/III are bound, so nothing is forged unless
---    you press Auto yourself. Both steps start off too.
--- If the game refuses a step it is left alone for 10 minutes.
+-- Auto is OFF on the first load. If the game refuses a forge step twice, it is
+-- left alone for 10 minutes.
 --
 -- "Keep gold" never spends below that much gold.
 -- What happened is saved in bond_log.txt (the executor's workspace folder).
@@ -15156,21 +15159,27 @@ local CONFIG = {
     DELAY = 0.35,            -- seconds between forges
     CHECK = 5,               -- seconds between bag checks while waiting for materials
     BLOCK_FOR = 600,         -- seconds a refused step is left alone
-    AUTO = false,            -- watch the bag and forge by itself (V1.2: off, keep stone I)
+    AUTO = false,            -- forge by itself until the target is reached
     WAIT_RESULT = 3,         -- seconds to wait for the bag to change after a forge
     KEEP_GOLD = 0,
     KEEP_STEP = 100000,
     KEEP_MAX = 5000000,
-    TIER1 = false,           -- I -> II  (stone I is droppable, II/III are bound)
-    TIER2 = false,           -- II -> III
+    GOAL = 3,                -- tier to make: 2 or 3
+    TARGET = 10,             -- stones of that tier to hold, per ticked element
+    TARGET_MAX = 999,
+    USE_STONE1 = true,       -- may stone I be used up? (it is droppable, II/III are bound)
+    RETUNE_TO = nil,         -- element key
+    RETUNE_CONFIRM = 5,      -- seconds to press Retune a second time
     LENS = false,            -- use a lens on II -> III (+chance)
     ELEMENTS = {},           -- [key] = true
 }
 
 local ELEMENTS = {}
 for _, element in ipairs(BondDefs.ELEMENTS or {}) do
-    table.insert(ELEMENTS, { key = element.key, name = element.en or element.key, color = element.light or element.color })
-    CONFIG.ELEMENTS[element.key] = true
+    -- The names the Bond page uses: Ember, Frost, Storm, Halo, Night, Root, Gale.
+    local word = BondDefs.WORD and BondDefs.WORD[element.key]
+    table.insert(ELEMENTS, { key = element.key, name = word and word.en or element.en or element.key })
+    CONFIG.ELEMENTS[element.key] = false
 end
 
 --==============================================================--
@@ -15210,18 +15219,21 @@ function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
         local saved = HttpService:JSONDecode(readfile(Settings.file))
-        -- Settings saved before V1.2 had auto and both steps on: forget those once.
-        if saved.v == 2 then
-            if type(saved.tier1) == "boolean" then CONFIG.TIER1 = saved.tier1 end
-            if type(saved.tier2) == "boolean" then CONFIG.TIER2 = saved.tier2 end
-            if type(saved.auto) == "boolean" then CONFIG.AUTO = saved.auto end
-        end
         if type(saved.lens) == "boolean" then CONFIG.LENS = saved.lens end
         if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
-        if type(saved.elements) == "table" then
-            for _, element in ipairs(ELEMENTS) do
+        -- Before V1.3 there was no target and every element was ticked: choose again once.
+        if saved.v ~= 3 then return end
+        if type(saved.auto) == "boolean" then CONFIG.AUTO = saved.auto end
+        if type(saved.useStone1) == "boolean" then CONFIG.USE_STONE1 = saved.useStone1 end
+        if saved.goal == 2 or saved.goal == 3 then CONFIG.GOAL = saved.goal end
+        if tonumber(saved.target) then
+            CONFIG.TARGET = math.clamp(math.floor(tonumber(saved.target)), 1, CONFIG.TARGET_MAX)
+        end
+        for _, element in ipairs(ELEMENTS) do
+            if type(saved.elements) == "table" then
                 CONFIG.ELEMENTS[element.key] = saved.elements[element.key] == true
             end
+            if saved.retuneTo == element.key then CONFIG.RETUNE_TO = element.key end
         end
     end)
 end
@@ -15229,7 +15241,8 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({
-            v = 2, tier1 = CONFIG.TIER1, tier2 = CONFIG.TIER2, lens = CONFIG.LENS, auto = CONFIG.AUTO,
+            v = 3, goal = CONFIG.GOAL, target = CONFIG.TARGET, useStone1 = CONFIG.USE_STONE1,
+            lens = CONFIG.LENS, auto = CONFIG.AUTO, retuneTo = CONFIG.RETUNE_TO,
             keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS,
         }))
     end)
@@ -15243,7 +15256,8 @@ Settings.load()
 
 local State = {
     running = false, session = 0,
-    stage = "Off", status = "Tick the elements, then press Auto.",
+    stage = "Off", status = "Tick the elements, set the target, press Auto.",
+    asking = false,          -- a forge request is on its way
     tries = 0, wins = 0, fails = 0, gold = 0, made = {},
     blocked = {},            -- [tier .. el] = os.clock() until which it is left alone
     refused = {},            -- [tier .. el] = refusals in a row
@@ -15294,10 +15308,13 @@ local function chance(tier, el)
 end
 
 -- Can this step be forged now? Returns true, or false and what is missing.
-local function canForge(tier, el)
+-- withoutStones: only look at the ore and the gold.
+local function canForge(tier, el, withoutStones)
     local cost = BondDefs.FORGE[tier]
     if not cost then return false, "no recipe" end
-    if have(BondDefs.stone(tier, el)) < cost.n then return false, "stones" end
+    if not withoutStones and have(BondDefs.stone(tier, el)) < cost.n then
+        return false, "stone " .. BondDefs.ROMAN[tier]
+    end
     if tier == 1 then
         if commonTotal() < (cost.common or 0) then return false, "common ore" end
     else
@@ -15308,33 +15325,50 @@ local function canForge(tier, el)
     return true
 end
 
-local function stepOn(tier)
-    return (tier == 1 and CONFIG.TIER1) or (tier == 2 and CONFIG.TIER2)
+local function goalDone(el)
+    return have(BondDefs.stone(CONFIG.GOAL, el)) >= CONFIG.TARGET
 end
 
--- The next step to forge: lowest tier first, elements in the game's order.
+-- The one step this element needs now: its tier, or nil and what is missing.
+local function stepFor(el)
+    if CONFIG.GOAL == 3 then
+        -- No ore or gold for a tier III try: do not use up stone I for nothing.
+        local ready, why = canForge(2, el, true)
+        if not ready then return nil, why end
+        if canForge(2, el) then return 2 end
+    end
+    if not CONFIG.USE_STONE1 then
+        return nil, CONFIG.GOAL == 3 and "stone II (Stone I is off)" or "Stone I is off"
+    end
+    local ready, why = canForge(1, el)
+    if ready then return 1 end
+    return nil, why
+end
+
+-- The next step to forge, one element after the other in the game's order.
+-- Returns tier, element; or nil, nil, what is missing, ticked, reached.
 local function nextForge()
-    local missing = {}
-    for tier = 1, 2 do
-        if stepOn(tier) then
-            for _, element in ipairs(ELEMENTS) do
-                local blockedUntil = State.blocked[tier .. element.key]
-                if blockedUntil and os.clock() >= blockedUntil then
-                    State.blocked[tier .. element.key] = nil
-                    blockedUntil = nil
+    local missing, ticked, reached = {}, 0, 0
+    for _, element in ipairs(ELEMENTS) do
+        if CONFIG.ELEMENTS[element.key] then
+            ticked = ticked + 1
+            if goalDone(element.key) then
+                reached = reached + 1
+            else
+                local tier, why = stepFor(element.key)
+                if tier then
+                    local key = tier .. element.key
+                    if not State.blocked[key] or os.clock() >= State.blocked[key] then
+                        State.blocked[key] = nil
+                        return tier, element
+                    end
+                    why = "refused by the game"
                 end
-                if CONFIG.ELEMENTS[element.key] and not blockedUntil then
-                    local ok, why = canForge(tier, element.key)
-                    if ok then return tier, element end
-                    missing[why] = true
-                end
+                table.insert(missing, element.name .. ": " .. why)
             end
         end
     end
-    local list = {}
-    for why in pairs(missing) do table.insert(list, why) end
-    table.sort(list)
-    return nil, nil, list
+    return nil, nil, missing, ticked, reached
 end
 
 local function stoneName(tier, el)
@@ -15352,7 +15386,11 @@ local function forgeOnce(tier, element)
     setStatus("Forging", string.format("%s -> %s  (%d%%)", stoneName(tier, el), stoneName(cost.to, el),
         math.floor(odds * 100 + 0.5)))
 
+    local goalStone = BondDefs.stone(cost.to, el)
+    local goalBefore = have(goalStone)
+    State.asking = true
     local ok, accepted, answer = pcall(Store.act, "bondForge", { el = el, tier = tier, lens = lens })
+    State.asking = false
     if not ok then
         Log.add("bondForge error: " .. tostring(accepted))
         return false, "Error: " .. tostring(accepted)
@@ -15385,9 +15423,13 @@ local function forgeOnce(tier, element)
     Log.add(string.format("forge %s tier %d lens %s chance %d%%: %s", el, tier, tostring(lens),
         math.floor(odds * 100 + 0.5), won and "WIN" or "fail"))
 
-    -- Wait for the bag to show the result, so the next check is right.
+    -- Wait for the bag to show the result: an old count would forge past the target.
+    local function shown()
+        return have(stone) ~= before and (not won or have(goalStone) > goalBefore)
+    end
     local waitUntil = os.clock() + CONFIG.WAIT_RESULT
-    while os.clock() < waitUntil and have(stone) == before do task.wait(0.05) end
+    while os.clock() < waitUntil and not shown() do task.wait(0.05) end
+    if not shown() then return false, "The bag has not shown the last forge yet." end
     return true
 end
 
@@ -15397,22 +15439,114 @@ local function stopRun(stage, text)
     setStatus(stage, text)
 end
 
+-- Retune: defined before the forge loop, which waits while it works.
+local Retune = { running = false, armedUntil = 0, text = "", made = 0 }
+
+-- Which stones I would be changed: list of { key, name, times }, total times.
+function Retune.plan()
+    local list, total = {}, 0
+    local need = BondDefs.RETUNE.n
+    for _, element in ipairs(ELEMENTS) do
+        local forForge = State.running and CONFIG.ELEMENTS[element.key]
+        if element.key ~= CONFIG.RETUNE_TO and not forForge then
+            local times = math.floor(have(BondDefs.stone(1, element.key)) / need)
+            if times > 0 then
+                table.insert(list, { key = element.key, name = element.name, times = times })
+                total = total + times
+            end
+        end
+    end
+    return list, total
+end
+
+-- Changes the stones of one element. Returns false and why when everything must stop.
+function Retune.element(from, to)
+    local rule = BondDefs.RETUNE
+    local stone = BondDefs.stone(1, from.key)
+    local refused = 0
+    while Retune.running do
+        if State.running and CONFIG.ELEMENTS[from.key] then return true end
+        local before = have(stone)
+        local times = math.min(math.floor(before / rule.n), rule.batch or 1)
+        if times < 1 then return true end
+        local spare = gold() - CONFIG.KEEP_GOLD
+        if spare < rule.gold then return false, "Stopped: not enough gold." end
+        -- "All" lets the game decide the amount: only when the gold is there for all of it.
+        local all = times > 1 and spare >= times * rule.gold
+        Retune.text = string.format("%s -> %s, %d left", from.name, to.name, before)
+
+        local ok, accepted, answer = pcall(Store.act, "bondRetune", { from = from.key, to = to.key, all = all })
+        if not ok then
+            Log.add("bondRetune error: " .. tostring(accepted))
+            return false, "Error: " .. tostring(accepted)
+        end
+        if accepted then
+            refused = 0
+            local waitUntil = os.clock() + CONFIG.WAIT_RESULT
+            while os.clock() < waitUntil and have(stone) >= before do task.wait(0.05) end
+            local used = before - have(stone)
+            Log.add(string.format("retune %s -> %s all %s: %d stones used", from.key, to.key, tostring(all), used))
+            if used <= 0 then return false, "Stopped: the bag did not change." end
+            Retune.made = Retune.made + math.floor(used / rule.n)
+            task.wait(CONFIG.DELAY)
+        else
+            Log.add("bondRetune refused " .. from.key .. " -> " .. to.key .. ": " .. Log.describe(answer))
+            refused = refused + 1
+            if refused >= 2 then
+                return false, "Refused: " .. (type(answer) == "string" and answer or "see bond_log.txt")
+            end
+            task.wait(2)
+        end
+    end
+    return true
+end
+
+function Retune.start()
+    if Retune.running then return end
+    local to
+    for _, element in ipairs(ELEMENTS) do
+        if element.key == CONFIG.RETUNE_TO then to = element end
+    end
+    if not to then return end
+    Retune.running, Retune.made = true, 0
+    Retune.text = "Starting..."
+    task.spawn(function()
+        local ok, problem = pcall(function()
+            while State.asking do task.wait(0.05) end
+            for _, from in ipairs((Retune.plan())) do
+                if not Retune.running then break end
+                local fine, why = Retune.element(from, to)
+                if not fine then return why end
+            end
+            return nil
+        end)
+        local stopped = not Retune.running
+        Retune.running = false
+        Retune.text = string.format("%s  Made %d %s I.", problem and tostring(problem)
+            or (stopped and "Stopped." or "Done."), Retune.made, to.name)
+        Log.add("retune: " .. Retune.text .. (ok and "" or " (script error)"))
+    end)
+end
+
 local function startRun()
     if State.running then return end
     State.running = true
     State.session = State.session + 1
     State.blocked, State.refused = {}, {}
     local mySession = State.session
-    Log.add(string.format("auto on: tier1 %s tier2 %s lens %s keep gold %d", tostring(CONFIG.TIER1),
-        tostring(CONFIG.TIER2), tostring(CONFIG.LENS), CONFIG.KEEP_GOLD))
+    local function active() return State.running and State.session == mySession end
+    Log.add(string.format("auto on: goal tier %d target %d stone1 %s lens %s keep gold %d", CONFIG.GOAL,
+        CONFIG.TARGET, tostring(CONFIG.USE_STONE1), tostring(CONFIG.LENS), CONFIG.KEEP_GOLD))
 
     task.spawn(function()
-        while State.running and State.session == mySession do
+        while active() do
             -- Only the bag is read here; the game is asked only when a step is possible.
-            local tier, element, missing
-            if Store.data and Store.data.mats then tier, element, missing = nextForge() end
+            local tier, element, missing, ticked, reached
+            local loaded = Store.data and Store.data.mats
+            if loaded and not Retune.running then tier, element, missing, ticked, reached = nextForge() end
             if tier then
                 local ok, problem = forgeOnce(tier, element)
+                if not active() then break end
                 if not ok then
                     -- An error (not a refusal): wait a little and look again.
                     setStatus("Waiting", tostring(problem))
@@ -15420,18 +15554,24 @@ local function startRun()
                 else
                     task.wait(CONFIG.DELAY)
                 end
+            elseif ticked and ticked > 0 and reached == ticked then
+                -- Off for good: stones used up later must not start a new round by themselves.
+                CONFIG.AUTO = false
+                Settings.save()
+                stopRun("Target reached", string.format("%d stone %s of every ticked element. Auto is off.",
+                    CONFIG.TARGET, BondDefs.ROMAN[CONFIG.GOAL]))
             else
-                local text
-                if not CONFIG.TIER1 and not CONFIG.TIER2 then
-                    text = "Turn on I -> II or II -> III."
-                elseif missing and #missing > 0 then
-                    text = "Nothing to forge yet (short of: " .. table.concat(missing, ", ") .. "). Checking the bag every " .. CONFIG.CHECK .. "s."
+                if Retune.running then
+                    setStatus("Waiting", "Retune first, then forging goes on.")
+                elseif not loaded then
+                    setStatus("Waiting", "The bag is not loaded yet.")
+                elseif ticked == 0 then
+                    setStatus("Waiting", "Tick the elements you want to forge.")
                 else
-                    text = "Nothing to forge yet. Checking the bag every " .. CONFIG.CHECK .. "s."
+                    setStatus("Waiting for materials", "Short of " .. table.concat(missing, ", "))
                 end
-                setStatus("Waiting for materials", text)
-                local waitUntil = os.clock() + CONFIG.CHECK
-                while os.clock() < waitUntil and State.running and State.session == mySession do task.wait(0.25) end
+                local waitUntil = os.clock() + (Retune.running and 0.5 or CONFIG.CHECK)
+                while os.clock() < waitUntil and active() do task.wait(0.25) end
             end
         end
     end)
@@ -15452,7 +15592,7 @@ local ROW = 24
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ELEMENT_CARD = 22 + #ELEMENTS * ROW + 6
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 44 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 96 + 8 + 44 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -15606,7 +15746,7 @@ do
     y = y + ELEMENT_CARD + 8
 end
 
--- Which steps, and the lens.
+-- The tier to make, may stone I be used, and the lens.
 do
     local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 34)
     local width = math.floor((WINDOW_WIDTH - 20 - 16 - 12) / 3)
@@ -15615,14 +15755,46 @@ do
     local lens = makeButton(card, "", 8 + (width + 6) * 2, 5, width, 24, THEME.line, THEME.text)
     for _, button in ipairs({ one, two, lens }) do button.TextSize = 11 end
     local function show()
-        paintToggle(one, CONFIG.TIER1, "I -> II", "I -> II off")
-        paintToggle(two, CONFIG.TIER2, "II -> III", "II -> III off")
+        paintToggle(one, true, "Goal: " .. BondDefs.ROMAN[CONFIG.GOAL], "")
+        paintToggle(two, CONFIG.USE_STONE1, "Stone I ON", "Stone I OFF")
         paintToggle(lens, CONFIG.LENS, "Lens ON", "Lens OFF")
     end
     show()
-    one.MouseButton1Click:Connect(function() CONFIG.TIER1 = not CONFIG.TIER1; show(); Settings.save() end)
-    two.MouseButton1Click:Connect(function() CONFIG.TIER2 = not CONFIG.TIER2; show(); Settings.save() end)
+    one.MouseButton1Click:Connect(function() CONFIG.GOAL = CONFIG.GOAL == 3 and 2 or 3; show(); Settings.save() end)
+    two.MouseButton1Click:Connect(function() CONFIG.USE_STONE1 = not CONFIG.USE_STONE1; show(); Settings.save() end)
     lens.MouseButton1Click:Connect(function() CONFIG.LENS = not CONFIG.LENS; show(); Settings.save() end)
+    y = y + 34 + 8
+end
+
+-- How many stones of the goal tier to hold, per ticked element.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Target per element", 12, 0, 150, 34, 12, THEME.text)
+    local less = makeButton(card, "-", 166, 5, 28, 24, THEME.line, THEME.text)
+    local box = make("TextBox", card, {
+        Position = UDim2.fromOffset(200, 5),
+        Size = UDim2.fromOffset(64, 24),
+        BackgroundColor3 = THEME.window,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = THEME.gold,
+        ClearTextOnFocus = false,
+        Text = tostring(CONFIG.TARGET),
+    })
+    round(box, 6)
+    local more = makeButton(card, "+", 270, 5, 28, 24, THEME.line, THEME.text)
+    local function set(value)
+        -- Not a number: the old target stays.
+        if value and value == value then
+            CONFIG.TARGET = math.floor(math.clamp(value, 1, CONFIG.TARGET_MAX))
+            Settings.save()
+        end
+        box.Text = tostring(CONFIG.TARGET)
+    end
+    less.MouseButton1Click:Connect(function() set(CONFIG.TARGET - 1) end)
+    more.MouseButton1Click:Connect(function() set(CONFIG.TARGET + 1) end)
+    box.FocusLost:Connect(function() set(tonumber(box.Text)) end)
     y = y + 34 + 8
 end
 
@@ -15648,6 +15820,54 @@ do
     less.MouseButton1Click:Connect(function() change(-CONFIG.KEEP_STEP) end)
     more.MouseButton1Click:Connect(function() change(CONFIG.KEEP_STEP) end)
     y = y + 34 + 8
+end
+
+-- Retune: the element to turn every other stone I into.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 96)
+    UI.retuneInfo = makeText(card, "", 12, 4, WINDOW_WIDTH - 44, 18, 11, THEME.muted)
+    local gap = 4
+    local width = math.floor((WINDOW_WIDTH - 20 - 16 - gap * (#ELEMENTS - 1)) / #ELEMENTS)
+    local buttons = {}
+    local function show()
+        for key, button in pairs(buttons) do
+            local on = CONFIG.RETUNE_TO == key
+            button.BackgroundColor3 = on and THEME.green or THEME.line
+            button.TextColor3 = on and THEME.goldText or THEME.text
+        end
+    end
+    for index, element in ipairs(ELEMENTS) do
+        local button = makeButton(card, element.name, 8 + (index - 1) * (width + gap), 26, width, 24,
+            THEME.line, THEME.text)
+        button.TextSize = 10
+        buttons[element.key] = button
+        button.MouseButton1Click:Connect(function()
+            if Retune.running then return end
+            CONFIG.RETUNE_TO = element.key
+            Retune.armedUntil, Retune.text = 0, ""
+            show()
+            Settings.save()
+        end)
+    end
+    show()
+    UI.retune = makeButton(card, "Retune", 8, 58, WINDOW_WIDTH - 36, 30, THEME.gold, THEME.goldText)
+    UI.retune.TextSize = 12
+    UI.retune.MouseButton1Click:Connect(function()
+        if Retune.running then
+            Retune.running = false
+            return
+        end
+        local _, total = Retune.plan()
+        if not CONFIG.RETUNE_TO or total == 0 then return end
+        if os.clock() < Retune.armedUntil then
+            Retune.armedUntil = 0
+            Retune.start()
+        else
+            -- It cannot be undone (5 stones become 1): ask for a second press.
+            Retune.armedUntil = os.clock() + CONFIG.RETUNE_CONFIRM
+        end
+    end)
+    y = y + 96 + 8
 end
 
 -- Totals of this session.
@@ -15732,12 +15952,32 @@ local function updateDisplay()
         local row, el = UI.rows[element.key], element.key
         row.counts.Text = string.format("%d  /  %d  /  %d", have(BondDefs.stone(1, el)),
             have(BondDefs.stone(2, el)), have(BondDefs.stone(3, el)))
-        local first = canForge(1, el)
-        local second = canForge(2, el)
+        row.counts.TextColor3 = CONFIG.ELEMENTS[el] and goalDone(el) and THEME.green or THEME.text
         row.odds.Text = string.format("%d%%  %d%%", math.floor(chance(1, el) * 100 + 0.5),
             math.floor(chance(2, el) * 100 + 0.5))
-        row.odds.TextColor3 = (first or second) and THEME.green or THEME.muted
+        row.odds.TextColor3 = stepFor(el) and THEME.green or THEME.muted
     end
+
+    local _, total = Retune.plan()
+    local rule = BondDefs.RETUNE
+    local target = CONFIG.RETUNE_TO and BondDefs.WORD[CONFIG.RETUNE_TO].en
+    UI.retuneInfo.Text = Retune.text ~= "" and Retune.text
+        or string.format("Retune stone I: %d become 1, %s gold each", rule.n, short(rule.gold))
+    local ready = target ~= nil and total > 0
+    if Retune.running then
+        UI.retune.Text = "Retuning...  (press to stop)"
+    elseif not target then
+        UI.retune.Text = "Pick the element you want"
+    elseif total == 0 then
+        UI.retune.Text = "No other stone I to retune"
+    elseif os.clock() < Retune.armedUntil then
+        UI.retune.Text = string.format("Sure? %d stones -> %d %s  (press again)", total * rule.n, total, target)
+    else
+        UI.retune.Text = string.format("Retune all to %s  (%d -> %d)", target, total * rule.n, total)
+    end
+    local red = Retune.running or (ready and os.clock() < Retune.armedUntil)
+    UI.retune.BackgroundColor3 = red and THEME.red or (ready and THEME.gold or THEME.line)
+    UI.retune.TextColor3 = (red or not ready) and THEME.text or THEME.goldText
 
     UI.totals.Text = string.format("%d tries  |  %d win  |  %d fail  |  %s gold", State.tries, State.wins,
         State.fails, short(State.gold))
@@ -15754,6 +15994,7 @@ end
 
 Gui.Destroying:Connect(function()
     if State.running then stopRun("Stopped", "Window closed.") end
+    Retune.running = false
     for _, connection in ipairs(UI.connections) do connection:Disconnect() end
     Log.save(true)
 end)
@@ -15775,12 +16016,15 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Ore Upgrade V1.2 module loaded")
+print("[Pixel Empire] Auto Ore Upgrade V1.3 module loaded")
 
 return {
-    running = function() return State.running end,
+    running = function() return State.running or Retune.running end,
     start = startRun,
-    stop = function() if State.running then stopRun("Off", "Stopped from Home (auto stays on for the next load).") end end,
+    stop = function()
+        Retune.running = false
+        if State.running then stopRun("Off", "Stopped from Home (auto stays on for the next load).") end
+    end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -18057,4 +18301,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.0" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.1" or "Auto Raid + Tower V1.3") .. " loaded")
