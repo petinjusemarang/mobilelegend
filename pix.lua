@@ -1,15 +1,15 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V1.5
+-- PIXEL EMPIRE | ALL IN ONE V1.6
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.2
---   AFK     : AFK Farm V1.8          Sea     : Sea Boss Farm V1.5 (+ ritual, mining, dodge)
+--   AFK     : AFK Farm V1.9          Sea     : Sea Boss Farm V1.5 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.0         Forge   : Auto Reforge V1.0
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.1 (auto Bond Forge)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
--- it comes back by itself (Sea tab, "While AFK Farm runs").
+-- it comes back by itself (AFK tab, "Tidegrave + Aurelian bosses").
 -- Only one script walks at a time: starting Raid, Tower, AFK, Sea or Mine stops the others.
 -- After a reload or reconnect it resumes what was running (Home > Resume).
 -- Bag 90% full or more: a reminder goes to the BAG Discord channel.
@@ -6020,7 +6020,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.8
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V1.9
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6038,10 +6038,13 @@ local AfkMod = (function()
 -- heavy ones of Sunken and Outer Port are left alone. A boss that is still alive
 -- after 5 minutes of fighting is skipped and switches Auto boss to EASY by itself.
 -- Auto boss PORT (V1.8): only the bosses of Outer Port and Sunken; the maps past
--- Roman Port are left alone. In the All in One, Tidegrave Caverns and Aurelian
--- Reef come from the Sea tab ("While AFK Farm runs"), so the four maps together
--- are Outer Port, Sunken, Tidegrave and Aurelian Reef. PORT never switches to
--- EASY by itself: a boss that takes too long is only skipped.
+-- Roman Port are left alone. PORT never switches to EASY by itself: a boss that
+-- takes too long is only skipped.
+-- Sea bosses (V1.9, All in One only): the switch "Tidegrave + Aurelian" on this
+-- window sends the AFK Farm on trips to the bosses of Tidegrave Caverns and the
+-- Aurelian Reef (the Sea tab does the fighting, with its own choices). Only with
+-- Auto boss ON or PORT, so PORT is the four maps Outer Port, Sunken, Tidegrave
+-- and Aurelian Reef.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -6116,6 +6119,12 @@ local CHAIN = { "RP2", "RP1", "RPT", "O4", "O6", "O7" }
 local MAP_NAMES = {
     O4 = "Gilded Glass", O6 = "Mossbound", O7 = "Duskhollow",
     RP1 = "Outer Port", RP2 = "Sunken", RPT = "Roman Port", Town = "Town",
+}
+-- All in One only: { get, set } for the trips to the sea bosses (Tidegrave
+-- Caverns, Aurelian Reef). Filled in by the build; the window then shows a switch.
+local SeaLink = {
+    get = function() return Hooks.seaLinkGet ~= nil and Hooks.seaLinkGet() end,
+    set = function(on) if Hooks.seaLinkSet then Hooks.seaLinkSet(on) end end,
 }
 
 --==============================================================--
@@ -7901,7 +7910,8 @@ local ROW_HEIGHT = 19
 local TIMER_HEIGHT = 30 + #Timer.slots * ROW_HEIGHT + 4 * 5 + 6
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + 42 + 10
+local SEA_ROW = SeaLink and 42 or 0 -- the switch for the sea bosses
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -8100,7 +8110,28 @@ do
     more.MouseButton1Click:Connect(function() change(1) end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- All in One: trips to the bosses of Tidegrave Caverns and the Aurelian Reef.
+if SeaLink then
+    local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Tidegrave + Aurelian bosses", 12, 0, 186, 34, 12, THEME.text)
+    local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
+    local function show()
+        local on = SeaLink.get() == true
+        switch.Text = on and "ON" or "OFF"
+        switch.BackgroundColor3 = on and THEME.green or THEME.line
+        switch.TextColor3 = on and THEME.goldText or THEME.text
+    end
+    show()
+    UI.showSea = show
+    switch.MouseButton1Click:Connect(function()
+        local on = not (SeaLink.get() == true)
+        SeaLink.set(on)
+        Log.add("sea bosses (Tidegrave + Aurelian) " .. (on and "on" or "off"))
+        show()
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then
         if Hooks.userStop then Hooks.userStop("afk") end
@@ -8239,7 +8270,8 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] AFK Farm V1.8 module loaded")
+Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
+print("[Pixel Empire] AFK Farm V1.9 module loaded")
 
 return {
     start = startFarm,
@@ -8248,6 +8280,8 @@ return {
     kills = function() return Hunt.kills end,
     -- On a boss tour or fighting: no sea trip now.
     busy = function() return touring or Hunt.target ~= nil or Hunt.lootUntil ~= nil end,
+    -- Sea trips only with Auto boss ON or PORT (OFF and EASY are for weak characters).
+    seaOk = function() return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -8830,6 +8864,36 @@ local function request(kind, name, data)
     end
 end
 
+-- Roman Port: the bridge to Nerio's pier is one lane (y 624-656) with two barrels
+-- at its east end (1110,638 and 1124,644). The gap is about one unit wide, too
+-- narrow for the path grid, so the bridge is walked along fixed points.
+-- Returns true while it walks the bridge.
+local LANE = { { 972, 650 }, { 1113, 650 }, { 1120, 655 }, { 1140, 662 } }
+function Travel.lane(x, y)
+    if getZone() ~= "RPT" then return false end
+    local px, py = getPosition()
+    if not px or not py then return false end
+    local function pier(ax, ay) return ax > 1112 and ay > 600 and ay < 690 end
+    local onBridge = px > 984 and px <= 1112 and py > 616 and py < 664
+    local east = pier(x, y)
+    if not onBridge and pier(px, py) == east then return false end
+    local from, to, step = 1, #LANE, 1
+    if not east then from, to, step = #LANE, 1, -1 end
+    for index = from, to, step do
+        local point = LANE[index]
+        if (east and point[1] > px + 3) or (not east and point[1] < px - 3) then
+            if index == from and not onBridge then
+                Nav.go(point[1], point[2], 4)
+            else
+                Nav.reset()
+                moveToward(point[1] - px, point[2] - py)
+            end
+            return true
+        end
+    end
+    return false
+end
+
 function Travel.waystone()
     local stone = World.map.waystone
     if type(stone) ~= "table" then
@@ -8838,6 +8902,7 @@ function Travel.waystone()
         return
     end
     setStatus("Travelling", "Walking to the Waystone, back to Town.")
+    if Travel.lane(stone[1], stone[2]) then return end
     if Nav.go(stone[1], stone[2], 32) then request("request", "waystoneTown") end
 end
 
@@ -8870,6 +8935,7 @@ function Travel.nerio()
         if type(npc) == "table" and npc.id == CONFIG.NERIO.id and tonumber(npc.x) then x, y = npc.x, npc.y end
     end
     setStatus("Travelling", string.format("Walking to Nerio, %.0f away.", distanceTo(x, y)))
+    if Travel.lane(x, y) then return end
     if Nav.go(x, y, CONFIG.NERIO.reach) then request("request", "caveEnter") end
 end
 
@@ -11104,6 +11170,7 @@ local function switchRow(index, label, values, get, set)
         show()
         Settings.save()
     end)
+    return show
 end
 
 switchRow(1, "Maps", {
@@ -11141,8 +11208,10 @@ switchRow(8, "Dodge attacks", onOff, function() return CONFIG.DODGE end, functio
     if not v then Dodge.clear() end
 end)
 if Link.full then
-    switchRow(9, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end,
-        function(v) CONFIG.AFK_LINK = v end)
+    UI.showLink = switchRow(9, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
+        CONFIG.AFK_LINK = v
+        if Link.onChange then pcall(Link.onChange) end
+    end)
 end
 
 UI.start = makeButton(Body, "Start", 10, SWITCH_TOP + ROW * SWITCHES, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
@@ -11288,6 +11357,15 @@ task.spawn(function()
     end
 end)
 
+-- The AFK window shows and changes "While AFK Farm runs" too.
+Hooks.seaLinkGet = function() return CONFIG.AFK_LINK end
+Hooks.seaLinkSet = function(on)
+    CONFIG.AFK_LINK = on
+    Settings.save()
+    if UI.showLink then pcall(UI.showLink) end
+end
+Link.onChange = function() if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end end
+if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end
 print("[Pixel Empire] Sea Boss Farm V1.5 module loaded")
 
 return {
@@ -11778,6 +11856,36 @@ function Travel.gate(to)
     return nil
 end
 
+-- Roman Port: the bridge to Nerio's pier is one lane (y 624-656) with two barrels
+-- at its east end (1110,638 and 1124,644). The gap is about one unit wide, too
+-- narrow for the path grid, so the bridge is walked along fixed points.
+-- Returns true while it walks the bridge.
+local LANE = { { 972, 650 }, { 1113, 650 }, { 1120, 655 }, { 1140, 662 } }
+function Travel.lane(x, y)
+    if getZone() ~= "RPT" then return false end
+    local px, py = getPosition()
+    if not px or not py then return false end
+    local function pier(ax, ay) return ax > 1112 and ay > 600 and ay < 690 end
+    local onBridge = px > 984 and px <= 1112 and py > 616 and py < 664
+    local east = pier(x, y)
+    if not onBridge and pier(px, py) == east then return false end
+    local from, to, step = 1, #LANE, 1
+    if not east then from, to, step = #LANE, 1, -1 end
+    for index = from, to, step do
+        local point = LANE[index]
+        if (east and point[1] > px + 3) or (not east and point[1] < px - 3) then
+            if index == from and not onBridge then
+                Nav.go(point[1], point[2], 4)
+            else
+                Nav.reset()
+                moveToward(point[1] - px, point[2] - py)
+            end
+            return true
+        end
+    end
+    return false
+end
+
 function Travel.waystone()
     local stone = World.map.waystone
     if type(stone) ~= "table" then
@@ -11786,6 +11894,7 @@ function Travel.waystone()
         return
     end
     setStatus("Going to the cave", "Walking to the Waystone, back to Town.")
+    if Travel.lane(stone[1], stone[2]) then return end
     if Nav.go(stone[1], stone[2], 32) then Travel.request("waystoneTown") end
 end
 
@@ -11797,6 +11906,7 @@ function Travel.nerio()
         end
     end
     setStatus("Going to the cave", string.format("Walking to Nerio, %.0f away.", distanceTo(x, y)))
+    if Travel.lane(x, y) then return end
     if Nav.go(x, y, CONFIG.NERIO.reach) then
         setStatus("Going to the cave", "Asking Nerio to dive.")
         Travel.request("caveEnter")
@@ -16322,7 +16432,8 @@ end
 -- While the AFK Farm stands at its spot, the sea page is asked whether a trip
 -- is worth it (a sea boss up or about to come, or Tialis' ritual ready). Then
 -- the sea page runs until it says it is done, and the AFK Farm starts again.
--- Switch "While AFK Farm runs" on the Sea page.
+-- Switch "Tidegrave + Aurelian bosses" on the AFK page (the same as "While AFK
+-- Farm runs" on the Sea page); only with Auto boss ON or PORT.
 --==============================================================--
 
 local function seaLinkStep()
@@ -16353,6 +16464,8 @@ local function seaLinkStep()
     if not (ok and on) or not isRunning(afk) or os.clock() - (D.seaTripEnd or -math.huge) < 20 then return end
     local free, busy = pcall(afk.busy)
     if free and busy then return end
+    local allowed, ok2 = pcall(afk.seaOk)
+    if allowed and ok2 == false then return end -- Auto boss OFF or EASY
     local asked, want, why = pcall(sea.wants)
     if asked and want then
         D.seaTrip = true
@@ -17184,4 +17297,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V1.3" or "Auto Raid + Tower V1.2") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V1.6" or "Auto Raid + Tower V1.2") .. " loaded")
