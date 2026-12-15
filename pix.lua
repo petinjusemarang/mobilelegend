@@ -1,10 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.2
+-- PIXEL EMPIRE | ALL IN ONE V2.4
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
---   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.8 (+ ritual, mining, dodge)
+--   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V2.0 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
@@ -8564,7 +8564,7 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V1.8
+-- PIXEL EMPIRE | SEA BOSS FARM V2.0
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -8718,6 +8718,8 @@ local CONFIG = {
     DUE_AWAY_WAIT = 90,        -- a due reef boss that does not come: mine again after this
     MINE_NEAR = 400,           -- boss soon: prefer rocks within this distance of its spot
     MINE_PERFECT = 0.86,       -- share of perfect answers (the server flags more than 0.98)
+    MINE_PICK = "value",       -- window switch: value (ore value per second) / best / nearest
+    MINE_SWING_TIME = 0.55,    -- seconds per hit of a rock, for VALUE/TIME (RULES.SWING)
     DIG_ROUND = 600,           -- no boss timer known: a round over the learned boss spots this often
 
     AFK_LINK = true,           -- window switch "While AFK Farm"
@@ -8807,6 +8809,9 @@ function Settings.load()
         if type(saved.afkLink) == "boolean" then CONFIG.AFK_LINK = saved.afkLink end
         if type(saved.dodge) == "boolean" then CONFIG.DODGE = saved.dodge end
         if type(saved.sprint) == "boolean" then CONFIG.SPRINT = saved.sprint end
+        if saved.minePick == "value" or saved.minePick == "best" or saved.minePick == "nearest" then
+            CONFIG.MINE_PICK = saved.minePick
+        end
     end)
 end
 
@@ -8815,7 +8820,7 @@ function Settings.save()
         writefile(Settings.file, HttpService:JSONEncode({ maps = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
             eyes = CONFIG.EYE_MOBS, roam = CONFIG.ROAMING, timers = CONFIG.READ_TIMERS,
             ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE,
-            sprint = CONFIG.SPRINT }))
+            sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK }))
     end)
 end
 
@@ -10975,34 +10980,52 @@ local function fromAnchor(x, y)
     return math.sqrt((x - anchor.x) ^ 2 + (y - anchor.y) ^ 2)
 end
 
--- The best rock in sight: ore value, distance and hits left.
--- A boss soon: only rocks near its spot (none: wait at the spot).
-function Dig.pick()
+-- The best rock in sight, by the "Mine: pick rocks" switch (V2.0, Sea only):
+-- VALUE/TIME (ore value per second), BEST ORE or NEAREST.
+-- A boss soon: rocks near its spot first; none there: any rock (V1.9: it no longer
+-- stands at the spot waiting, the warn 10 s before the spawn brings it there).
+function Dig.pick(anywhere)
     local now, best, bestScore = os.clock(), nil, -math.huge
     for id, view in pairs(Entities.views or {}) do
         if type(view) == "table" and view.kind == "vein" and view.vein and tonumber(view.x)
-            and (Dig.skip[id] or 0) <= now and fromAnchor(view.x, view.y) <= CONFIG.MINE_NEAR then
+            and (Dig.skip[id] or 0) <= now and (anywhere or fromAnchor(view.x, view.y) <= CONFIG.MINE_NEAR) then
             local ore = MiningDefs.ORES and MiningDefs.ORES[view.item]
             local size = MiningDefs.SIZES and MiningDefs.SIZES[view.size] or {}
             local hits = (tonumber(view.mhp) or tonumber(size.hits) or 20)
                 * math.clamp(tonumber(view.hpFrac) or 1, 0, 1)
-            local score = (ore and tonumber(ore.value) or 6) / (1 + distanceTo(view.x, view.y) / 250 + hits / 20)
+            local value = ore and tonumber(ore.value) or 6
+            local distance = distanceTo(view.x, view.y)
+            local score
+            if CONFIG.MINE_PICK == "nearest" then
+                score = -distance
+            elseif CONFIG.MINE_PICK == "best" then
+                score = value * 10000 - distance -- the dearest ore; the nearest of those
+            else
+                -- "value": ore value per second. Expected ore of a rock (base + chance x bonus)
+                -- times its value, over walk time (walls: x1.3) + swing time + start.
+                local give = type(size.give) == "table" and size.give or {}
+                local count = (tonumber(give.base) or 1) + (tonumber(give.chance) or 0) * (tonumber(give.bonus) or 0)
+                local seconds = distance * 1.3 / Dodge.speed() + hits * CONFIG.MINE_SWING_TIME + 1.5
+                score = value * count / seconds
+            end
             if score > bestScore then best, bestScore = id, score end
         end
     end
+    if not best and not anywhere and Dig.anchor then return Dig.pick(true) end
     return best
 end
 
 -- A rock spot nobody looked at lately, for when no rock is in sight.
-function Dig.pickSpot()
+function Dig.pickSpot(anywhere)
     local now, best, bestDistance = os.clock(), nil, math.huge
     for _, spot in ipairs(MiningDefs.SPOTS or {}) do
         if not spot.wall and tonumber(spot.x) and now - (Dig.spotSeen[spot.id] or -math.huge) > 300
-            and fromAnchor(spot.x, spot.y) <= CONFIG.MINE_NEAR then
+            and (anywhere or fromAnchor(spot.x, spot.y) <= CONFIG.MINE_NEAR) then
             local distance = distanceTo(spot.x, spot.y)
             if distance < bestDistance then best, bestDistance = spot, distance end
         end
     end
+    if not best and not anywhere and Dig.anchor then return Dig.pickSpot(true) end
     return best
 end
 
@@ -11108,8 +11131,7 @@ function Dig.step()
 
     local target = Dig.target
     local targetView = target and Entities.views[target.id]
-    if target and (not targetView or (Dig.skip[target.id] or 0) > now
-        or fromAnchor(targetView.x, targetView.y) > CONFIG.MINE_NEAR) then
+    if target and (not targetView or (Dig.skip[target.id] or 0) > now) then
         target, Dig.target = nil, nil
     end
     if not target then
@@ -11581,7 +11603,7 @@ end)
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ROW = 38
-local SWITCHES = Link.full and 10 or 9
+local SWITCHES = Link.full and 11 or 10
 local TIMER_HEIGHT = 28 + 5 * 18 + 6
 local SWITCH_TOP = 178 + TIMER_HEIGHT + 8
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 100 + 8 + TIMER_HEIGHT + 8 + ROW * SWITCHES + 42 + 10
@@ -11788,14 +11810,22 @@ switchRow(6, "Ritual: ore up to", {
 }, function() return CONFIG.RITUAL end, function(v) CONFIG.RITUAL = v end)
 switchRow(7, "Mine while waiting (cave)", onOff, function() return CONFIG.MINE_WAIT end,
     function(v) CONFIG.MINE_WAIT = v end)
-switchRow(8, "Dodge attacks", onOff, function() return CONFIG.DODGE end, function(v)
+switchRow(8, "Mine: pick rocks", {
+    { value = "value", text = "VALUE/TIME", color = THEME.green },
+    { value = "best", text = "BEST ORE", color = THEME.gold },
+    { value = "nearest", text = "NEAREST", color = THEME.gold },
+}, function() return CONFIG.MINE_PICK end, function(v)
+    CONFIG.MINE_PICK = v
+    Dig.target = nil -- pick again with the new rule (a rock being mined is kept)
+end)
+switchRow(9, "Dodge attacks", onOff, function() return CONFIG.DODGE end, function(v)
     CONFIG.DODGE = v
     if not v then Dodge.clear() end
 end)
-switchRow(9, "Dash while walking", onOff, function() return CONFIG.SPRINT end,
+switchRow(10, "Dash while walking", onOff, function() return CONFIG.SPRINT end,
     function(v) CONFIG.SPRINT = v end)
 if Link.full then
-    UI.showLink = switchRow(10, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
+    UI.showLink = switchRow(11, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
         CONFIG.AFK_LINK = v
         if Link.onChange then pcall(Link.onChange) end
     end)
@@ -11953,7 +11983,7 @@ Hooks.seaLinkSet = function(on)
 end
 Link.onChange = function() if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end end
 if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end
-print("[Pixel Empire] Sea Boss Farm V1.8 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.0 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -18333,4 +18363,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.2" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.4" or "Auto Raid + Tower V1.3") .. " loaded")
