@@ -1,12 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.1
+-- PIXEL EMPIRE | ALL IN ONE V2.2
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
 --   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V1.8 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
---   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.3 (Bond Forge to a target, Retune)
+--   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
 -- it comes back by itself (AFK tab, "Tidegrave + Aurelian bosses").
@@ -15112,7 +15112,7 @@ end)()
 
 local BondMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO ORE UPGRADE V1.3
+-- PIXEL EMPIRE | AUTO ORE UPGRADE V1.4
 -- Bond Forge up to a target, and Retune (Alchemist > Bond). Same requests as
 -- the game's own buttons: Store.act("bondForge", { el, tier, lens }) and
 -- Store.act("bondRetune", { from, to, all }).
@@ -15131,9 +15131,11 @@ local BondMod = (function()
 --   4. rare / epic ore or gold for the next III is missing -> wait, stone I is kept
 -- "Stone I OFF" = only use the stone II that is already in the bag.
 --
--- RETUNE: pick the element, press Retune twice. Every other element's stone I is
--- changed, then it stops by itself. While Auto forge is on, the elements ticked
--- for forging are not touched. Less than 5 of an element stays as it is.
+-- RETUNE: pick the element ("Into"), press Retune twice. The stone I of every
+-- element that is green in the "Use" row is changed, then it stops by itself.
+-- Grey in "Use" = that element is kept, never retuned (V1.4).
+-- While Auto forge is on, the elements ticked for forging are not touched either.
+-- Less than 5 of an element stays as it is.
 --
 -- Auto is OFF on the first load. If the game refuses a forge step twice, it is
 -- left alone for 10 minutes.
@@ -15169,6 +15171,7 @@ local CONFIG = {
     TARGET_MAX = 999,
     USE_STONE1 = true,       -- may stone I be used up? (it is droppable, II/III are bound)
     RETUNE_TO = nil,         -- element key
+    RETUNE_FROM = {},        -- [key] = true: this element's stone I may be retuned
     RETUNE_CONFIRM = 5,      -- seconds to press Retune a second time
     LENS = false,            -- use a lens on II -> III (+chance)
     ELEMENTS = {},           -- [key] = true
@@ -15180,6 +15183,7 @@ for _, element in ipairs(BondDefs.ELEMENTS or {}) do
     local word = BondDefs.WORD and BondDefs.WORD[element.key]
     table.insert(ELEMENTS, { key = element.key, name = word and word.en or element.en or element.key })
     CONFIG.ELEMENTS[element.key] = false
+    CONFIG.RETUNE_FROM[element.key] = true
 end
 
 --==============================================================--
@@ -15220,6 +15224,11 @@ function Settings.load()
         if not isfile(Settings.file) then return end
         local saved = HttpService:JSONDecode(readfile(Settings.file))
         if type(saved.lens) == "boolean" then CONFIG.LENS = saved.lens end
+        if type(saved.retuneFrom) == "table" then
+            for _, element in ipairs(ELEMENTS) do
+                CONFIG.RETUNE_FROM[element.key] = saved.retuneFrom[element.key] ~= false
+            end
+        end
         if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
         -- Before V1.3 there was no target and every element was ticked: choose again once.
         if saved.v ~= 3 then return end
@@ -15243,7 +15252,7 @@ function Settings.save()
         writefile(Settings.file, HttpService:JSONEncode({
             v = 3, goal = CONFIG.GOAL, target = CONFIG.TARGET, useStone1 = CONFIG.USE_STONE1,
             lens = CONFIG.LENS, auto = CONFIG.AUTO, retuneTo = CONFIG.RETUNE_TO,
-            keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS,
+            keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS, retuneFrom = CONFIG.RETUNE_FROM,
         }))
     end)
 end
@@ -15448,7 +15457,7 @@ function Retune.plan()
     local need = BondDefs.RETUNE.n
     for _, element in ipairs(ELEMENTS) do
         local forForge = State.running and CONFIG.ELEMENTS[element.key]
-        if element.key ~= CONFIG.RETUNE_TO and not forForge then
+        if element.key ~= CONFIG.RETUNE_TO and not forForge and CONFIG.RETUNE_FROM[element.key] then
             local times = math.floor(have(BondDefs.stone(1, element.key)) / need)
             if times > 0 then
                 table.insert(list, { key = element.key, name = element.name, times = times })
@@ -15466,6 +15475,7 @@ function Retune.element(from, to)
     local refused = 0
     while Retune.running do
         if State.running and CONFIG.ELEMENTS[from.key] then return true end
+        if not CONFIG.RETUNE_FROM[from.key] then return true end
         local before = have(stone)
         local times = math.min(math.floor(before / rule.n), rule.batch or 1)
         if times < 1 then return true end
@@ -15592,7 +15602,7 @@ local ROW = 24
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ELEMENT_CARD = 22 + #ELEMENTS * ROW + 6
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 96 + 8 + 44 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 124 + 8 + 44 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -15822,24 +15832,35 @@ do
     y = y + 34 + 8
 end
 
--- Retune: the element to turn every other stone I into.
+-- Retune: "Into" = the element to make, "Use" = the elements that may be turned into it.
 do
-    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 96)
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 124)
     UI.retuneInfo = makeText(card, "", 12, 4, WINDOW_WIDTH - 44, 18, 11, THEME.muted)
-    local gap = 4
-    local width = math.floor((WINDOW_WIDTH - 20 - 16 - gap * (#ELEMENTS - 1)) / #ELEMENTS)
-    local buttons = {}
+    local gap, label = 3, 34
+    local width = math.floor((WINDOW_WIDTH - 20 - 16 - label - gap * (#ELEMENTS - 1)) / #ELEMENTS)
+    makeText(card, "Into", 8, 26, label, 24, 11, THEME.muted, true)
+    makeText(card, "Use", 8, 54, label, 24, 11, THEME.muted, true)
+    local buttons, uses = {}, {}
     local function show()
         for key, button in pairs(buttons) do
             local on = CONFIG.RETUNE_TO == key
             button.BackgroundColor3 = on and THEME.green or THEME.line
             button.TextColor3 = on and THEME.goldText or THEME.text
         end
+        -- Green = retuned, grey = kept. The "Into" element is never used.
+        for key, button in pairs(uses) do
+            local into = CONFIG.RETUNE_TO == key
+            local on = CONFIG.RETUNE_FROM[key] and not into
+            button.BackgroundColor3 = on and THEME.green or THEME.line
+            button.TextColor3 = on and THEME.goldText or (into and THEME.muted or THEME.text)
+            button.Text = into and "-" or button:GetAttribute("name")
+        end
     end
+    UI.showRetune = show
     for index, element in ipairs(ELEMENTS) do
-        local button = makeButton(card, element.name, 8 + (index - 1) * (width + gap), 26, width, 24,
-            THEME.line, THEME.text)
-        button.TextSize = 10
+        local x = 8 + label + (index - 1) * (width + gap)
+        local button = makeButton(card, element.name, x, 26, width, 24, THEME.line, THEME.text)
+        button.TextSize = 9
         buttons[element.key] = button
         button.MouseButton1Click:Connect(function()
             if Retune.running then return end
@@ -15848,9 +15869,20 @@ do
             show()
             Settings.save()
         end)
+        local use = makeButton(card, element.name, x, 54, width, 24, THEME.line, THEME.text)
+        use.TextSize = 9
+        use:SetAttribute("name", element.name)
+        uses[element.key] = use
+        use.MouseButton1Click:Connect(function()
+            if CONFIG.RETUNE_TO == element.key then return end
+            CONFIG.RETUNE_FROM[element.key] = not CONFIG.RETUNE_FROM[element.key]
+            Retune.armedUntil = 0
+            show()
+            Settings.save()
+        end)
     end
     show()
-    UI.retune = makeButton(card, "Retune", 8, 58, WINDOW_WIDTH - 36, 30, THEME.gold, THEME.goldText)
+    UI.retune = makeButton(card, "Retune", 8, 86, WINDOW_WIDTH - 36, 30, THEME.gold, THEME.goldText)
     UI.retune.TextSize = 12
     UI.retune.MouseButton1Click:Connect(function()
         if Retune.running then
@@ -15867,7 +15899,7 @@ do
             Retune.armedUntil = os.clock() + CONFIG.RETUNE_CONFIRM
         end
     end)
-    y = y + 96 + 8
+    y = y + 124 + 8
 end
 
 -- Totals of this session.
@@ -15962,18 +15994,18 @@ local function updateDisplay()
     local rule = BondDefs.RETUNE
     local target = CONFIG.RETUNE_TO and BondDefs.WORD[CONFIG.RETUNE_TO].en
     UI.retuneInfo.Text = Retune.text ~= "" and Retune.text
-        or string.format("Retune stone I: %d become 1, %s gold each", rule.n, short(rule.gold))
+        or string.format("Use: green = retuned, grey = kept. %d -> 1, %s gold", rule.n, short(rule.gold))
     local ready = target ~= nil and total > 0
     if Retune.running then
         UI.retune.Text = "Retuning...  (press to stop)"
     elseif not target then
         UI.retune.Text = "Pick the element you want"
     elseif total == 0 then
-        UI.retune.Text = "No other stone I to retune"
+        UI.retune.Text = "Nothing to retune (tick Use, 5+ stone I)"
     elseif os.clock() < Retune.armedUntil then
         UI.retune.Text = string.format("Sure? %d stones -> %d %s  (press again)", total * rule.n, total, target)
     else
-        UI.retune.Text = string.format("Retune all to %s  (%d -> %d)", target, total * rule.n, total)
+        UI.retune.Text = string.format("Retune to %s  (%d -> %d)", target, total * rule.n, total)
     end
     local red = Retune.running or (ready and os.clock() < Retune.armedUntil)
     UI.retune.BackgroundColor3 = red and THEME.red or (ready and THEME.gold or THEME.line)
@@ -16016,7 +16048,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Ore Upgrade V1.3 module loaded")
+print("[Pixel Empire] Auto Ore Upgrade V1.4 module loaded")
 
 return {
     running = function() return State.running or Retune.running end,
@@ -18301,4 +18333,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.1" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.2" or "Auto Raid + Tower V1.3") .. " loaded")
