@@ -1,10 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.4
+-- PIXEL EMPIRE | ALL IN ONE V2.5
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
---   AFK     : AFK Farm V2.1          Sea     : Sea Boss Farm V2.0 (+ ritual, mining, dodge)
+--   AFK     : AFK Farm V2.2          Sea     : Sea Boss Farm V2.1 (+ ritual, mining, dodge)
 --   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
@@ -6142,7 +6142,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.1
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.2
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6175,6 +6175,11 @@ local AfkMod = (function()
 -- V2.1: Auto boss SEA+PORT (All in One) = PORT + the "Tidegrave + Aurelian
 -- bosses" switch in one click: OFF -> ON -> EASY -> PORT -> SEA+PORT -> OFF.
 --
+-- V2.2 (All in One): switch "AFK spot" SUNKEN / AURELIAN. AURELIAN hands the AFK
+-- Farm to the Sea page: it stands at the spot in the Aurelian Reef Shelf (UW1
+-- 768.852, 853.416) and only fights the bosses of Tidegrave and Aurelian, once at
+-- least 2 of them have spawned. The land bosses are left alone.
+--
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
 --==============================================================--
@@ -6203,6 +6208,10 @@ local CONFIG = {
     AFK_ZONE = "RP2",
     AFK_X = 346.06,
     AFK_Y = 787,
+    -- "sunken" = the spot above. "aurelian" (All in One only, V2.2): the Sea page stands
+    -- at its spot in the Aurelian Reef and only fights the Tidegrave and Aurelian bosses,
+    -- once at least 2 of them have spawned.
+    SPOT = "sunken",
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AUTO_BOSS = true,          -- start value of the switch in the window
     EASY_ONLY = false,         -- EASY: skip the bosses of the HARD maps below
@@ -6256,6 +6265,17 @@ local SeaLink = {
     get = function() return Hooks.seaLinkGet ~= nil and Hooks.seaLinkGet() end,
     set = function(on) if Hooks.seaLinkSet then Hooks.seaLinkSet(on) end end,
 }
+-- All in One only: { start, stop, running, status } of the Sea page as the AFK Farm
+-- at the Aurelian spot (spot AURELIAN). Filled in by the build; the window then
+-- shows the "AFK spot" switch.
+local SeaAfk = {
+    start = function() if Hooks.seaAfkStart then Hooks.seaAfkStart() end end,
+    stop = function() if Hooks.seaAfkStop then Hooks.seaAfkStop() end end,
+    running = function() return Hooks.seaAfkRunning ~= nil and Hooks.seaAfkRunning() end,
+    status = function() if Hooks.seaAfkStatus then return Hooks.seaAfkStatus() end return "", "" end,
+}
+local function seaAfkOn() return SeaAfk ~= nil and SeaAfk.running() == true end
+local function aurelian() return SeaAfk ~= nil and CONFIG.SPOT == "aurelian" end
 
 --==============================================================--
 -- STATE AND LOG
@@ -6272,6 +6292,7 @@ function Settings.load()
         if type(saved.easyOnly) == "boolean" then CONFIG.EASY_ONLY = saved.easyOnly end
         if type(saved.portOnly) == "boolean" then CONFIG.PORT_ONLY = saved.portOnly end
         if CONFIG.PORT_ONLY then CONFIG.EASY_ONLY = false end
+        if saved.spot == "sunken" or saved.spot == "aurelian" then CONFIG.SPOT = saved.spot end
         if tonumber(saved.minMaps) then
             CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
         end
@@ -6281,13 +6302,17 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
-            autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, portOnly = CONFIG.PORT_ONLY, minMaps = CONFIG.MIN_MAPS }))
+            autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, portOnly = CONFIG.PORT_ONLY, minMaps = CONFIG.MIN_MAPS,
+            spot = CONFIG.SPOT }))
     end)
 end
 
 Settings.load()
 
 local function stoppedText()
+    if aurelian() then
+        return "Press Start. It stands at the Aurelian Reef spot and goes out when 2 sea bosses are up."
+    end
     return CONFIG.AUTO_BOSS and "Press Start. It reads the boss timers in Town first."
         or "Press Start. It only farms at the AFK spot."
 end
@@ -8108,6 +8133,7 @@ local function step()
 end
 
 local function stopFarm()
+    if seaAfkOn() then SeaAfk.stop() end -- spot AURELIAN: the Sea page does the farming
     running, touring = false, false
     session = session + 1
     Dodge.enabled = false
@@ -8119,6 +8145,14 @@ end
 local function startFarm()
     if running then return end
     if Hooks.claim then Hooks.claim("afk") end
+    -- Spot AURELIAN: the Sea page stands at the reef spot and fights the sea bosses.
+    if aurelian() then
+        if not seaAfkOn() then
+            Log.add("start at the Aurelian spot (the Sea page does it)")
+            SeaAfk.start()
+        end
+        return
+    end
     session = session + 1
     local mySession = session
     running, touring = true, false
@@ -8176,7 +8210,8 @@ local TIMER_HEIGHT = 30 + #Timer.slots * ROW_HEIGHT + 4 * 5 + 6
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local SEA_ROW = SeaLink and 42 or 0 -- the switch for the sea bosses
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + 42 + 10
+local SPOT_ROW = SeaAfk and 42 or 0 -- the switch SUNKEN / AURELIAN
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -8405,9 +8440,33 @@ if SeaLink then
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- All in One: where to AFK. SUNKEN = the land route above, AURELIAN = the reef spot
+-- (the Sea page, only the Tidegrave and Aurelian bosses, at least 2 up).
+if SeaAfk then
+    local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW, WINDOW_WIDTH - 20, 34)
+    makeText(card, "AFK spot", 12, 0, 186, 34, 12, THEME.text)
+    local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
+    local function show()
+        local reef = CONFIG.SPOT == "aurelian"
+        switch.Text = reef and "AURELIAN" or "SUNKEN"
+        switch.BackgroundColor3 = reef and THEME.gold or THEME.green
+        switch.TextColor3 = THEME.goldText
+    end
+    show()
+    switch.MouseButton1Click:Connect(function()
+        local wasOn = running or seaAfkOn()
+        if wasOn then stopFarm() end
+        CONFIG.SPOT = CONFIG.SPOT == "aurelian" and "sunken" or "aurelian"
+        Log.add("AFK spot " .. CONFIG.SPOT)
+        show()
+        Settings.save()
+        if wasOn then startFarm() else status = stoppedText() end
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
-    if running then
+    if running or seaAfkOn() then
         if Hooks.userStop then Hooks.userStop("afk") end
         stopFarm()
     else
@@ -8491,13 +8550,21 @@ local function slotText(slot)
 end
 
 local function updateDisplay()
-    UI.light.BackgroundColor3 = running and THEME.green or THEME.muted
-    UI.stage.Text = stage
-    UI.status.Text = status
+    local reefOn = seaAfkOn()
+    local on = running or reefOn
+    UI.light.BackgroundColor3 = on and THEME.green or THEME.muted
+    if reefOn then
+        local seaStage, seaStatus = SeaAfk.status()
+        UI.stage.Text = "Aurelian: " .. tostring(seaStage)
+        UI.status.Text = tostring(seaStatus)
+    else
+        UI.stage.Text = stage
+        UI.status.Text = (not running and aurelian()) and stoppedText() or status
+    end
     UI.kills.Text = Hunt.kills .. (Hunt.kills == 1 and " boss" or " bosses")
-    UI.start.Text = running and "Stop" or "Start"
-    UI.start.BackgroundColor3 = running and THEME.red or THEME.gold
-    UI.start.TextColor3 = running and THEME.text or THEME.goldText
+    UI.start.Text = on and "Stop" or "Start"
+    UI.start.BackgroundColor3 = on and THEME.red or THEME.gold
+    UI.start.TextColor3 = on and THEME.text or THEME.goldText
 
     if not CONFIG.AUTO_BOSS then
         UI.source.Text, UI.source.TextColor3 = "Auto boss is off", THEME.muted
@@ -8545,15 +8612,16 @@ task.spawn(function()
 end)
 
 Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
-print("[Pixel Empire] AFK Farm V2.1 module loaded")
+print("[Pixel Empire] AFK Farm V2.2 module loaded")
 
 return {
     start = startFarm,
-    stop = function() if running then stopFarm() end end,
-    running = function() return running end,
+    stop = function() if running or seaAfkOn() then stopFarm() end end,
+    -- Spot AURELIAN: on while the Sea page farms there.
+    running = function() return running or seaAfkOn() end,
     kills = function() return Hunt.kills end,
-    -- On a boss tour or fighting: no sea trip now.
-    busy = function() return touring or Hunt.target ~= nil or Hunt.lootUntil ~= nil end,
+    -- On a boss tour or fighting (or at the Aurelian spot): no sea trip now.
+    busy = function() return touring or Hunt.target ~= nil or Hunt.lootUntil ~= nil or seaAfkOn() end,
     -- Sea trips only with Auto boss ON or PORT (OFF and EASY are for weak characters).
     seaOk = function() return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY end,
     gui = Gui,
@@ -8564,7 +8632,7 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V2.0
+-- PIXEL EMPIRE | SEA BOSS FARM V2.1
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -8587,6 +8655,11 @@ local SeaMod = (function()
 -- "While AFK Farm"): the AFK Farm stays at its spot, a boss that is up or about
 -- to come (or a ritual that is ready) sends it here, and when nothing is left
 -- it goes back to the AFK Farm by itself.
+--
+-- V2.1 (All in One): AFK Farm spot AURELIAN. Started from the AFK Farm page, it
+-- stands at AFK_SPOT in the Aurelian Reef and only goes out once AFK_MIN_BOSSES
+-- bosses (cave boss, reef boss, roaming reef boss) have spawned; no minis, eye
+-- monsters, ritual or mining. When none is left it walks back to the spot.
 --
 -- How it finds bosses:
 --   * the boss timers, read at Leefaan in Town like the AFK farm of autofull.lua
@@ -8731,6 +8804,15 @@ local CONFIG = {
     -- Sea page started on its own while the AFK switch is on: when it would only wait
     -- for a timer, it hands over to the AFK Farm (EXP) and comes back as a trip.
     LINK_IDLE_AFK = true,
+    -- All in One: AFK Farm spot AURELIAN (V2.1). The Sea page stands at this spot in the
+    -- Aurelian Reef (the monsters there are farmed) and only goes out for the bosses
+    -- (cave boss, reef boss, roaming reef boss; no minis, eyes or ritual) once
+    -- AFK_MIN_BOSSES of them have spawned. It comes back when none is left.
+    AFK_SPOT = { zone = "UW1", x = 768.852, y = 853.416 },
+    AFK_MIN_BOSSES = 2,
+    AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
+    AFK_NUDGE = 240,           -- seconds between small steps while AFK
+    AFK_OUT_IDLE = 300,        -- out for bosses but no fight this long: back to the spot
 
     MOVE_INTERVAL = 0.05,
     LOOP_TIMEOUT = 15,
@@ -8774,6 +8856,8 @@ local function bossName(def)
 end
 
 local function wanted(kind)
+    -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
+    if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
     if kind == "boss" then return true end
     if kind == "mini" then return CONFIG.KILL_MINIS end
     if kind == "roam" then return CONFIG.ROAMING end
@@ -9645,7 +9729,7 @@ function Timer.best()
                 -- A "ready" boss shows up the moment we walk in: no warn soon after = someone killed it.
                 local patience = slot.state == "ready" and CONFIG.READY_WAIT or CONFIG.DUE_WAIT
                 local stale = slot.dueSince and now - slot.dueSince > patience
-                if stale and Link.trip then
+                if stale and (Link.trip or Link.afk) then
                     -- A trip does not wait for it forever: forget it until the next read.
                     Log.add(slot.title .. " did not come after " .. CONFIG.DUE_WAIT .. " s, forgotten for this trip")
                     slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil
@@ -10945,6 +11029,7 @@ end
 -- Sets Dig.anchor: the spot of a cave boss that comes soon, the mining stays near it.
 function Dig.wanted(slot, state)
     Dig.anchor = nil
+    if Link.afk then return false end -- AFK Farm at the Aurelian spot: no mining
     if not CONFIG.MINE_WAIT or not mapAllowed(Dig.ZONE) then return false end
     if not slot then
         -- No timer known: every DIG_ROUND seconds one round over the learned boss spots.
@@ -11276,7 +11361,7 @@ end
 -- Started on its own (not a trip) and only waiting for a timer that is not near:
 -- the All in One then runs the AFK Farm meanwhile (EXP) and sends a trip later.
 function Link.idle()
-    if Link.trip or not CONFIG.AFK_LINK or not CONFIG.LINK_IDLE_AFK then return false end
+    if Link.trip or Link.afk or not CONFIG.AFK_LINK or not CONFIG.LINK_IDLE_AFK then return false end
     if not Link.waitAt or os.clock() - Link.waitAt > 2 then return false end
     return not Link.wants()
 end
@@ -11300,6 +11385,116 @@ local function tripOver()
     releaseKeys()
     setStatus("Trip done", "Going back to the AFK Farm.")
     task.wait(0.3)
+    return true
+end
+
+--==============================================================--
+-- AFK FARM AT THE AURELIAN SPOT (All in One, V2.1)
+-- Started from the AFK Farm page (spot AURELIAN). Stands at CONFIG.AFK_SPOT and
+-- farms there. Goes out only once AFK_MIN_BOSSES bosses have spawned (alive,
+-- announced, or "ready" at Leefaan: it appears when someone walks in), fights
+-- all of them (the normal hunt), then walks back to the spot.
+--==============================================================--
+
+local AfkReef = { engaged = false, atSpot = false, nudgeAt = 0 }
+
+-- Bosses up right now, and bosses whose timer ran out on the other map (maybe up:
+-- ask Leefaan). On our own map a spawn comes as an event, so no event = not up.
+function AfkReef.count()
+    local now, zone, up, maybe = os.clock(), getZone(), 0, 0
+    for _, slot in ipairs(Timer.slots) do
+        if (slot.kind == "boss" or slot.kind == "roam") and Timer.wantedSlot(slot)
+            and (Hunt.skip[slot.def or ""] or 0) <= now then
+            local state = Timer.state(slot)
+            if state == "alive" or state == "soon" or slot.state == "ready" then
+                up = up + 1
+            elseif state == "due" and slot.zone ~= zone then
+                maybe = maybe + 1
+            end
+        end
+    end
+    return up, maybe
+end
+
+function AfkReef.text(up, maybe)
+    return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", CONFIG.AFK_MIN_BOSSES,
+        maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "")
+end
+
+-- true: this step was used (standing, walking to the spot, reading timers).
+-- false: out for the bosses, the normal steps do the hunting.
+function AfkReef.step(zone)
+    local now = os.clock()
+    local up, maybe = AfkReef.count()
+    if AfkReef.engaged then
+        local busy = up > 0 or freshBoss() or Hunt.target or Hunt.lootUntil
+        -- Out long without any fight: what the timers said is old (killed by others).
+        if busy and not Hunt.target and now - Link.activeAt > CONFIG.AFK_OUT_IDLE then
+            for _, slot in ipairs(Timer.slots) do
+                if slot.state == "up" or slot.state == "warn" or slot.state == "ready" then
+                    slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil
+                end
+            end
+            Log.add("AFK reef: no boss found for " .. CONFIG.AFK_OUT_IDLE .. " s, back to the spot")
+            busy = false
+        end
+        if busy then return false end
+        AfkReef.engaged, AfkReef.atSpot = false, false
+        Log.add("AFK reef: no boss left, back to the spot")
+        Nav.reset()
+    elseif up >= CONFIG.AFK_MIN_BOSSES then
+        AfkReef.engaged = true
+        Link.activeAt = now
+        Log.add("AFK reef: " .. up .. " bosses up, going")
+        Nav.reset()
+        return false
+    end
+
+    -- Timers: the first read, a check at Leefaan when enough bosses may be up, or a re-read.
+    local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead
+    local check = canRead and up + maybe >= CONFIG.AFK_MIN_BOSSES and now - Link.checkedAt >= CONFIG.LINK_CHECK
+    if canRead and (not Timer.updatedAt or check or Timer.wantRead()) then
+        if zone == "Town" then
+            if Travel.readTimers() then return true end
+            Link.checkedAt = os.clock()
+            local nowUp = AfkReef.count()
+            Log.add("AFK reef: timers read, " .. nowUp .. " bosses up")
+        else
+            AfkReef.atSpot = false
+            Travel.waystone()
+            setStatus("Going to Town", check and "Asking Leefaan which bosses are up." or "To read the boss timers at Leefaan.")
+            return true
+        end
+    end
+
+    local spot = CONFIG.AFK_SPOT
+    if zone ~= spot.zone then
+        AfkReef.atSpot = false
+        if not Travel.to(spot.zone) then setStatus("Going to the AFK spot", "Aurelian Reef. " .. AfkReef.text(up, maybe)) end
+        return true
+    end
+    local distance = distanceTo(spot.x, spot.y)
+    if AfkReef.atSpot and distance > CONFIG.AFK_DRIFT then
+        AfkReef.atSpot = false
+        Nav.reset()
+    end
+    if not AfkReef.atSpot then
+        setStatus("Going to the AFK spot", string.format("%.0f away. %s", distance, AfkReef.text(up, maybe)))
+        AfkReef.atSpot = Nav.go(spot.x, spot.y, 8)
+        AfkReef.nudgeAt = now
+        return true
+    end
+    releaseKeys()
+    setStatus("AFK farming (Aurelian)", AfkReef.text(up, maybe))
+    if now - AfkReef.nudgeAt >= CONFIG.AFK_NUDGE then
+        AfkReef.nudgeAt = now
+        moveToward(100, 0)
+        task.wait(0.12)
+        moveToward(-100, 0)
+        task.wait(0.12)
+        releaseKeys()
+    end
+    task.wait(0.15)
     return true
 end
 
@@ -11364,7 +11559,10 @@ local function step()
 
     Rite.poll()
     local ritual = Rite.goal()
-    if (mapAllowed(zone) or (zone == Ritual.ZONE and ritual == "fight")) and Hunt.step() then
+    if Link.afk then ritual = nil end -- AFK Farm at the Aurelian spot: bosses only
+    -- At the Aurelian spot: no fight until enough bosses are up (one already on is finished).
+    local mayHunt = not Link.afk or AfkReef.engaged or Hunt.target ~= nil or Hunt.lootUntil ~= nil
+    if mayHunt and (mapAllowed(zone) or (zone == Ritual.ZONE and ritual == "fight")) and Hunt.step() then
         State.seenAt, Link.activeAt, Rite.searchAt = os.clock(), os.clock(), nil
         return
     end
@@ -11409,6 +11607,7 @@ local function step()
     end
 
     if tripOver() then return end
+    if Link.afk and AfkReef.step(zone) then return end
 
     -- The boss timers are only told in Town.
     if Timer.wantRead() then
@@ -11532,28 +11731,32 @@ local function stopFarm()
     Hunt.reset()
     Dig.stop(true)
     Dig.target = nil
-    Link.trip = false
+    Link.trip, Link.afk = false, false
+    AfkReef.engaged, AfkReef.atSpot = false, false
     forceReleaseKeys()
     setStatus("Stopped", "Press Start. It walks to the sea maps by itself.")
 end
 
 -- trip: started by the All in One from the AFK Farm; it ends by itself (Link.done).
+-- trip == "afk": the AFK Farm at the Aurelian spot (runs until stopped).
 local function startFarm(trip)
     if running then return end
-    if Hooks.claim then Hooks.claim("sea") end
+    if Hooks.claim then Hooks.claim(trip == "afk" and "afk" or "sea") end
     session = session + 1
     local mySession = session
     running = true
     State.zone, State.wasDead, State.home, State.seenAt = nil, false, nil, os.clock()
     Timer.giveUpRead, Travel.npcAt = false, nil
     Link.trip, Link.done, Link.activeAt, Link.reason = trip == true, false, os.clock(), nil
+    Link.afk = trip == "afk"
+    AfkReef.engaged, AfkReef.atSpot = false, false
     Link.waitAt, Link.verify = nil, trip == true
     Rite.searchAt, Rite.askAt = nil, -math.huge
     Hunt.reset()
     Nav.reset()
     Hunt.startedAt = Hunt.startedAt or os.clock()
     Log.add("start at " .. place() .. " level " .. level() .. " maps " .. CONFIG.MAPS .. " ritual " .. CONFIG.RITUAL
-        .. (Link.trip and " (trip from the AFK Farm)" or ""))
+        .. (Link.trip and " (trip from the AFK Farm)" or "") .. (Link.afk and " (AFK Farm at the Aurelian spot)" or ""))
 
     task.spawn(function()
         while running and session == mySession do
@@ -11834,7 +12037,7 @@ end
 UI.start = makeButton(Body, "Start", 10, SWITCH_TOP + ROW * SWITCHES, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then
-        if Hooks.userStop then Hooks.userStop("sea") end
+        if Hooks.userStop then Hooks.userStop(Link.afk and "afk" or "sea") end
         stopFarm()
     else
         startFarm()
@@ -11983,12 +12186,18 @@ Hooks.seaLinkSet = function(on)
 end
 Link.onChange = function() if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end end
 if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end
-print("[Pixel Empire] Sea Boss Farm V2.0 module loaded")
+-- The AFK Farm at the Aurelian spot (AFK page, spot AURELIAN) runs here.
+Hooks.seaAfkStart = function() startFarm("afk") end
+Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
+Hooks.seaAfkRunning = function() return running and Link.afk == true end
+Hooks.seaAfkStatus = function() return stage, status end
+print("[Pixel Empire] Sea Boss Farm V2.1 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
     stop = function() if running then stopFarm() end end,
     running = function() return running end,
+    afk = function() return running and Link.afk == true end,
     wants = function() return Link.wants() end,
     tripDone = function() return Link.done end,
     idle = function() return running and Link.idle() end,
@@ -18050,7 +18259,10 @@ do
     local function solo(name, x, title)
         local module = ExtraMods[name]
         if not module then return end
-        action(x, 258, half, title, function() return isRunning(module) and not (name == "sea" and D.seaTrip) end,
+        -- The Sea page as the AFK Farm at the Aurelian spot shows as "AFK Farm".
+        action(x, 258, half, title, function()
+            return isRunning(module) and not (name == "sea" and (D.seaTrip or (module.afk and module.afk())))
+        end,
             function(running)
                 if running then
                     Hooks.userStop(name)
@@ -18363,4 +18575,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.4" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.5" or "Auto Raid + Tower V1.3") .. " loaded")
