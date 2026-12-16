@@ -1,14 +1,14 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.9
+-- PIXEL EMPIRE | ALL IN ONE V3.0
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V15.0        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
---   AFK     : AFK Farm V2.3          Sea     : Sea Boss Farm V2.2 (+ ritual, mining, dodge, Safe Zones, Rahu)
---   Mine    : Auto Mine V1.3         Forge   : Auto Reforge V1.0
+--   AFK     : AFK Farm V2.4          Sea     : Sea Boss Farm V2.2 (+ ritual, mining, dodge, Safe Zones, Rahu)
+--   Mine    : Auto Mine V1.4         Forge   : Auto Reforge V1.0
 --             (V1.3: switch "Statlock bosses": while mining, a trip to the bosses of
---              Rimeveil Abyss, The Crimson Deep and Ashveil Badlands, only when all 3 are up)
+--              Gilded Glass, Mossbound and Duskhollow, only when all 3 are up)
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
@@ -6325,7 +6325,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.3
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.4
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6368,6 +6368,11 @@ local AfkMod = (function()
 -- should all be up, the mining stops, Leefaan is read (Roman Port, through the
 -- cave's back gate), and only when all three are up the three bosses are killed
 -- (Stat Lock Stones). Then back to mining. See the STATLOCK TRIP section.
+--
+-- V2.4: the statlock maps are now Gilded Glass (O4), Mossbound (O6) and Duskhollow
+-- (O7), one boss each. Their slots are the normal AFK Farm boss slots (flag
+-- statlock); the AFK Farm still hunts these maps as before. During a trip only
+-- these three maps are hunted. Route: Roman Port -> O4 -> O6 -> O7.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -6449,12 +6454,12 @@ local MAP_NAMES = {
     RP1 = "Outer Port", RP2 = "Sunken", RPT = "Roman Port", Town = "Town",
     E5 = "Ashveil Badlands", S6 = "The Crimson Deep", N6 = "Rimeveil Abyss", CV1 = "Tidegrave Caverns",
 }
--- Statlock trip (V2.3, All in One: Mine tab "Statlock bosses"). The bosses of these
--- three maps drop Stat Lock Stones. Only the trip hunts them, never the normal AFK Farm.
-local STAT = { E5 = true, S6 = true, N6 = true }
-local STAT_ZONES = { "N6", "S6", "E5" }
--- The walk from the Roman Port; the three maps are the last ones.
-local STAT_ROUTE = { "RPT", "O4", "O3", "O2", "O1", "E6", "W6", "N6", "S6", "E5" }
+-- Statlock trip (V2.4, All in One: Mine tab "Statlock bosses"): the bosses of these
+-- three maps (one boss slot each, the normal AFK Farm slots).
+local STAT = { O4 = true, O6 = true, O7 = true }
+local STAT_ZONES = { "O4", "O6", "O7" }
+-- The walk from the Roman Port.
+local STAT_ROUTE = { "RPT", "O4", "O6", "O7" }
 local Stat = { trip = false, done = false, why = "", checkAt = 0, startedAt = 0, phase = nil, info = "" }
 -- All in One only: { get, set } for the trips to the sea bosses (Tidegrave
 -- Caverns, Aurelian Reef). Filled in by the build; the window then shows a switch.
@@ -6729,10 +6734,9 @@ do
         end
         addSlot(mini, spawns.miniBosses)
     end
-    -- Statlock maps: one boss slot each (the boss is rolled at spawn), not in the window.
-    for _, zone in ipairs(STAT_ZONES) do
-        addSlot({ zone = zone, id = "boss", title = "Boss", cooldown = 1200, stat = true },
-            (Spawns[zone] or {}).bosses)
+    -- Statlock maps: their normal boss slot (the boss is rolled at spawn) counts for the trip.
+    for _, slot in ipairs(Timer.slots) do
+        if STAT[slot.zone] and not slot.mini then slot.statlock = true end
     end
 end
 
@@ -6758,7 +6762,7 @@ end
 
 -- Are the bosses of this map hunted at all?
 function Timer.wanted(zone)
-    if STAT[zone] then return Stat.trip end
+    if Stat.trip then return STAT[zone] == true end
     if CONFIG.PORT_ONLY then return HARD[zone] == true end
     return not (CONFIG.EASY_ONLY and HARD[zone])
 end
@@ -8211,15 +8215,14 @@ pcall(function()
 end)
 
 --==============================================================--
--- STATLOCK TRIP (V2.3, All in One: Mine tab "Statlock bosses")
--- The bosses of Rimeveil Abyss (N6), The Crimson Deep (S6) and Ashveil Badlands
--- (E5) drop Stat Lock Stones. While mining, the Director asks Stat.wants(); when the
+-- STATLOCK TRIP (V2.3/V2.4, All in One: Mine tab "Statlock bosses")
+-- The bosses of Gilded Glass Palace (O4), Mossbound Tribunal (O6) and Duskhollow
+-- (O7) drop Stat Lock Stones. While mining, the Director asks Stat.wants(); when the
 -- timers say all three should be up, it stops the mining and starts this trip:
 --   1. read Leefaan (cave -> back gate -> Roman Port, or Town);
 --   2. not all three up: done, back to mining (next check when the last one is due);
 --   3. all three up: go there (Town fountain "wsReturn" when the Waystone return
---      is one of the three maps, else walk Roman Port -> O4 -> O3 -> O2 -> O1 -> E6
---      -> W6 -> N6), kill each boss, then leave by the Waystone (the return point
+--      is one of the three maps, else walk Roman Port -> O4 -> O6 -> O7), kill each boss, then leave by the Waystone (the return point
 --      is then one of the three maps, so the next trip is quick) and go back to mining.
 -- A death ends the trip.
 --==============================================================--
@@ -8230,7 +8233,7 @@ local STAT_NOT_LISTED = 1800   -- Leefaan does not list a map: ask again only af
 function Stat.slots()
     local list = {}
     for _, slot in ipairs(Timer.slots) do
-        if slot.stat then table.insert(list, slot) end
+        if slot.statlock then table.insert(list, slot) end
     end
     return list
 end
@@ -8240,7 +8243,7 @@ local function statUp(slot)
     return slot.state == "up" or slot.state == "warn" or slot.state == "ready"
 end
 
--- "N6 up, S6 12:30, E5 ?" for logs and the Mine tab.
+-- "O4 up, O6 12:30, O7 ?" for logs and the Mine tab.
 function Stat.summary()
     local parts = {}
     for _, slot in ipairs(Stat.slots()) do
@@ -13245,7 +13248,7 @@ end)()
 
 local MineMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE V1.3
+-- PIXEL EMPIRE | AUTO MINE V1.4
 -- Mines ore rocks in Tidegrave Caverns (zone CV1).
 --
 -- Travel: Town -> fountain (wsReturn to the cave, or rpGo to the Roman Port)
@@ -13277,7 +13280,7 @@ local MineMod = (function()
 -- rock whenever one is up (even far away) and mines the best ore in between.
 --
 -- Statlock bosses (V1.3, All in One only): switch "Statlock bosses". When the
--- bosses of Rimeveil Abyss, The Crimson Deep and Ashveil Badlands should all be up,
+-- bosses of Gilded Glass, Mossbound and Duskhollow (V1.4) should all be up,
 -- the mining stops and the AFK Farm makes a trip: it reads Leefaan first and only
 -- goes when all three are up, kills them (Stat Lock Stones), then mining goes on.
 -- If not all three are up it comes straight back to mining.
@@ -14828,7 +14831,7 @@ local function updateDisplay()
     UI.last.Text = last
     if UI.statInfo then
         local ok, text = pcall(StatLink.status)
-        UI.statInfo.Text = CONFIG.STATLOCK and (ok and tostring(text) or "") or "Rimeveil, Crimson Deep, Ashveil"
+        UI.statInfo.Text = CONFIG.STATLOCK and (ok and tostring(text) or "") or "Gilded Glass, Mossbound, Duskhollow"
     end
 end
 
@@ -14858,7 +14861,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine V1.3 module loaded")
+print("[Pixel Empire] Auto Mine V1.4 module loaded")
 
 return {
     ores = function() return Mine.ores end,
@@ -18860,7 +18863,7 @@ end
 --==============================================================--
 -- MINING + STATLOCK BOSSES (All in One)
 -- Mine tab switch "Statlock bosses": while mining, the AFK Farm is asked whether
--- the bosses of Rimeveil Abyss, The Crimson Deep and Ashveil Badlands should all
+-- the bosses of Gilded Glass, Mossbound and Duskhollow should all
 -- be up. Then the mining stops and the AFK Farm makes the statlock trip (it reads
 -- Leefaan first and only goes when all three are up). When the trip says it is
 -- done, the mining starts again.
@@ -19728,4 +19731,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.9" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V3.0" or "Auto Raid + Tower V1.3") .. " loaded")
