@@ -1,12 +1,14 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.7
+-- PIXEL EMPIRE | ALL IN ONE V2.8
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V15.0        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
---   AFK     : AFK Farm V2.2          Sea     : Sea Boss Farm V2.2 (+ ritual, mining, dodge, Safe Zones, Rahu)
---   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
+--   AFK     : AFK Farm V2.3          Sea     : Sea Boss Farm V2.2 (+ ritual, mining, dodge, Safe Zones, Rahu)
+--   Mine    : Auto Mine V1.3         Forge   : Auto Reforge V1.0
+--             (V1.3: switch "Statlock bosses": while mining, a trip to the bosses of
+--              Rimeveil Abyss, The Crimson Deep and Ashveil Badlands, only when all 3 are up)
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
@@ -18,7 +20,7 @@
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
 
-local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
+local Hooks = { statStatus = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
 
 local RaidMod = (function()
 --==============================================================--
@@ -496,6 +498,7 @@ makeText(Header, "Auto Raid", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.discord = makeButton(Header, "Discord", WINDOW_WIDTH - 142, 7, 64, 26, THEME.card, THEME.muted)
 UI.discord.TextSize = 12
+if (CONFIG.WEBHOOK_NORMAL or "") ~= "" or (CONFIG.WEBHOOK_SPECIAL or "") ~= "" then UI.discord.Visible = false end
 UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
 
 local Body = make("Frame", Main, {
@@ -6322,7 +6325,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.2
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.3
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6359,6 +6362,12 @@ local AfkMod = (function()
 -- Farm to the Sea page: it stands at the spot in the Aurelian Reef Shelf (UW1
 -- 768.852, 853.416) and only fights the bosses of Tidegrave and Aurelian, once at
 -- least 2 of them have spawned. The land bosses are left alone.
+--
+-- V2.3 (All in One): statlock trip for the Mine tab switch "Statlock bosses". While
+-- mining, once the bosses of Rimeveil Abyss, The Crimson Deep and Ashveil Badlands
+-- should all be up, the mining stops, Leefaan is read (Roman Port, through the
+-- cave's back gate), and only when all three are up the three bosses are killed
+-- (Stat Lock Stones). Then back to mining. See the STATLOCK TRIP section.
 --
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
@@ -6438,7 +6447,15 @@ local CHAIN = { "RP2", "RP1", "RPT", "O4", "O6", "O7" }
 local MAP_NAMES = {
     O4 = "Gilded Glass", O6 = "Mossbound", O7 = "Duskhollow",
     RP1 = "Outer Port", RP2 = "Sunken", RPT = "Roman Port", Town = "Town",
+    E5 = "Ashveil Badlands", S6 = "The Crimson Deep", N6 = "Rimeveil Abyss", CV1 = "Tidegrave Caverns",
 }
+-- Statlock trip (V2.3, All in One: Mine tab "Statlock bosses"). The bosses of these
+-- three maps drop Stat Lock Stones. Only the trip hunts them, never the normal AFK Farm.
+local STAT = { E5 = true, S6 = true, N6 = true }
+local STAT_ZONES = { "N6", "S6", "E5" }
+-- The walk from the Roman Port; the three maps are the last ones.
+local STAT_ROUTE = { "RPT", "O4", "O3", "O2", "O1", "E6", "W6", "N6", "S6", "E5" }
+local Stat = { trip = false, done = false, why = "", checkAt = 0, startedAt = 0, phase = nil, info = "" }
 -- All in One only: { get, set } for the trips to the sea bosses (Tidegrave
 -- Caverns, Aurelian Reef). Filled in by the build; the window then shows a switch.
 local SeaLink = {
@@ -6712,6 +6729,11 @@ do
         end
         addSlot(mini, spawns.miniBosses)
     end
+    -- Statlock maps: one boss slot each (the boss is rolled at spawn), not in the window.
+    for _, zone in ipairs(STAT_ZONES) do
+        addSlot({ zone = zone, id = "boss", title = "Boss", cooldown = 1200, stat = true },
+            (Spawns[zone] or {}).bosses)
+    end
 end
 
 -- "alive", "soon" (announced), "due" (should be there, not confirmed), "waiting",
@@ -6736,6 +6758,7 @@ end
 
 -- Are the bosses of this map hunted at all?
 function Timer.wanted(zone)
+    if STAT[zone] then return Stat.trip end
     if CONFIG.PORT_ONLY then return HARD[zone] == true end
     return not (CONFIG.EASY_ONLY and HARD[zone])
 end
@@ -7950,7 +7973,7 @@ function Hunt.giveUp(target)
     Dodge.clear()
     Dodge.enabled = false
     releaseKeys()
-    if not CONFIG.EASY_ONLY and not CONFIG.PORT_ONLY then
+    if not CONFIG.EASY_ONLY and not CONFIG.PORT_ONLY and not Stat.trip then
         CONFIG.EASY_ONLY = true
         Settings.save()
         if UI.showAutoBoss then pcall(UI.showAutoBoss) end
@@ -8177,6 +8200,256 @@ pcall(function()
 end)
 
 --==============================================================--
+-- STATLOCK TRIP (V2.3, All in One: Mine tab "Statlock bosses")
+-- The bosses of Rimeveil Abyss (N6), The Crimson Deep (S6) and Ashveil Badlands
+-- (E5) drop Stat Lock Stones. While mining, the Director asks Stat.wants(); when the
+-- timers say all three should be up, it stops the mining and starts this trip:
+--   1. read Leefaan (cave -> back gate -> Roman Port, or Town);
+--   2. not all three up: done, back to mining (next check when the last one is due);
+--   3. all three up: go there (Town fountain "wsReturn" when the Waystone return
+--      is one of the three maps, else walk Roman Port -> O4 -> O3 -> O2 -> O1 -> E6
+--      -> W6 -> N6), kill each boss, then leave by the Waystone (the return point
+--      is then one of the three maps, so the next trip is quick) and go back to mining.
+-- A death ends the trip.
+--==============================================================--
+
+local STAT_RECHECK = 120       -- at least this long between two Leefaan checks
+local STAT_NOT_LISTED = 1800   -- Leefaan does not list a map: ask again only after this
+
+function Stat.slots()
+    local list = {}
+    for _, slot in ipairs(Timer.slots) do
+        if slot.stat then table.insert(list, slot) end
+    end
+    return list
+end
+
+-- Up per Leefaan: spawned, announced, or "ready" (spawns as soon as someone comes).
+local function statUp(slot)
+    return slot.state == "up" or slot.state == "warn" or slot.state == "ready"
+end
+
+-- "N6 up, S6 12:30, E5 ?" for logs and the Mine tab.
+function Stat.summary()
+    local parts = {}
+    for _, slot in ipairs(Stat.slots()) do
+        local state, text = Timer.state(slot), nil
+        if statUp(slot) then
+            text = "up"
+        elseif state == "waiting" then
+            local left = math.max(0, math.ceil(slot.readyAt - os.clock()))
+            text = string.format("%d:%02d", left // 60, left % 60)
+        elseif state == "due" then
+            text = "due"
+        elseif state == "missing" then
+            text = "skipped"
+        else
+            text = "?"
+        end
+        table.insert(parts, slot.zone .. " " .. text)
+    end
+    return table.concat(parts, ", ")
+end
+
+-- Asked by the Director while mining: is a trip (first a Leefaan check) worth it now?
+function Stat.wants()
+    if Stat.trip or os.clock() < Stat.checkAt then return false end
+    local all = true
+    for _, slot in ipairs(Stat.slots()) do
+        local state = Timer.state(slot)
+        if state == "unknown" then return true, "statlock timers not read yet" end
+        if not (state == "alive" or state == "soon" or state == "due") then all = false end
+    end
+    return all, "all 3 statlock bosses should be up (" .. Stat.summary() .. ")"
+end
+
+-- What the Mine tab shows under the switch.
+function Stat.status()
+    if Stat.trip then return "On the trip: " .. tostring(Stat.phase) end
+    local left = Stat.checkAt - os.clock()
+    local text = Stat.summary()
+    if left > 0 then text = text .. string.format("  |  check in %d:%02d", left // 60, math.floor(left % 60)) end
+    return text
+end
+
+function Stat.start()
+    Stat.trip, Stat.done, Stat.why = true, false, ""
+    Stat.startedAt, Stat.phase = os.clock(), "check"
+    Log.add("statlock trip start at " .. place() .. ": " .. Stat.summary())
+end
+
+function Stat.finish(why)
+    Log.add("statlock trip done: " .. why .. " (" .. Stat.summary() .. ")")
+    Stat.trip, Stat.done, Stat.why, Stat.phase = false, true, why, nil
+    Hunt.reset()
+    Nav.reset()
+    Dodge.clear()
+    Dodge.enabled = false
+    releaseKeys()
+    -- The loop stops here; the Director starts the mining again.
+    running, touring = false, false
+    session = session + 1
+    setStatus("Statlock trip done", why)
+end
+
+-- The next Leefaan check: when the last boss that is not up should be back.
+function Stat.planNext()
+    local now = os.clock()
+    local at = now + STAT_RECHECK
+    for _, slot in ipairs(Stat.slots()) do
+        if slot.state == "unknown" then
+            at = math.max(at, now + STAT_NOT_LISTED)
+        elseif not statUp(slot) and slot.readyAt then
+            at = math.max(at, slot.readyAt + 5)
+        end
+    end
+    Stat.checkAt = at
+end
+
+-- Through a gate that asks for a confirm (the cave's back gate to the Roman Port).
+function Stat.confirmGate(to)
+    local map = World.map
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == to and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            setStatus("Statlock trip", string.format("Walking to the gate to %s, %.0f away.",
+                MAP_NAMES[to] or to, distanceTo(x, y)))
+            if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - Travel.requestAt >= 3 then
+                Travel.requestAt = os.clock()
+                local ok, accepted, answer = pcall(Store.act, "gateGo", { i = index })
+                Log.add(string.format("gateGo %d (%s) at %s: %s %s", index, to, place(),
+                    tostring(ok and accepted), Log.describe(ok and answer or accepted)))
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- The Waystone return point is one of the three maps: Town's fountain goes there.
+local function statReturn()
+    local back = Player:GetAttribute("WsReturn")
+    return type(back) == "string" and STAT[baseZone(back)] == true
+end
+
+-- One step towards a statlock map (or the Roman Port for the check).
+function Stat.travel(target)
+    local zone = getZone()
+    if zone == target then return true end
+    setStatus("Statlock trip", "Going to " .. (MAP_NAMES[target] or target) .. ".")
+    if zone == "Town" then
+        local direct = STAT[target] and statReturn() and Travel.refused < 3
+        if not direct and not Travel.portOpen() then
+            Stat.finish("the Roman Port warp is not open (make an offering at the fountain)")
+            return false
+        end
+        setStatus("Statlock trip", direct and "Fountain: back to the Waystone of "
+            .. tostring(MAP_NAMES[baseZone(Player:GetAttribute("WsReturn"))]) .. "." or "Fountain: to the Roman Port.")
+        if Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
+            Travel.request(direct and "wsReturn" or "rpGo")
+        end
+        return false
+    end
+    if zone == "CV1" then
+        if not Stat.confirmGate("RPT") then Travel.waystone() end
+        return false
+    end
+    local from, to = table.find(STAT_ROUTE, zone), table.find(STAT_ROUTE, target)
+    if from and to then
+        -- Far from the three maps but the Waystone return is one of them: Waystone + fountain.
+        if STAT[target] and not STAT[zone] and statReturn() and to - from > 2
+            and type(World.map.waystone) == "table" then
+            Travel.waystone()
+        else
+            Travel.walk(STAT_ROUTE[from + (to > from and 1 or -1)])
+        end
+        return false
+    end
+    Travel.waystone()
+    return false
+end
+
+-- The next of the three maps that still has a boss, nearest along the route first.
+function Stat.nextStop(zone)
+    local here = table.find(STAT_ROUTE, zone) or 1
+    local best, bestDistance
+    for _, candidate in ipairs(STAT_ZONES) do
+        if Timer.zoneLive(candidate) then
+            local distance = math.abs((table.find(STAT_ROUTE, candidate) or 1) - here)
+            if not best or distance < bestDistance then best, bestDistance = candidate, distance end
+        end
+    end
+    return best
+end
+
+function Stat.step(zone)
+    if Stat.phase == "check" then
+        -- Fresh timers from this trip: decide.
+        if Timer.updatedAt and Timer.updatedAt >= Stat.startedAt then
+            local up, listed = 0, 0
+            for _, slot in ipairs(Stat.slots()) do
+                if slot.state ~= "unknown" then listed = listed + 1 end
+                if statUp(slot) then up = up + 1 end
+            end
+            Stat.planNext()
+            if up < 3 then
+                if listed < 3 then Log.add("Leefaan did not list every statlock map") end
+                Stat.finish(string.format("only %d of 3 statlock bosses up (%s)", up, Stat.summary()))
+                return
+            end
+            Stat.phase = "hunt"
+            Log.add("statlock: all 3 up, going (" .. Stat.summary() .. ")")
+            return
+        end
+        -- Already on one of the three maps (or on the way): no need for Leefaan.
+        if STAT[zone] then
+            Stat.phase = "hunt"
+            return
+        end
+        if zone == "Town" or zone == "RPT" then
+            if not Travel.askNpc() then
+                if Travel.npcDone and not (Timer.updatedAt and Timer.updatedAt >= Stat.startedAt) then
+                    Stat.checkAt = os.clock() + 600
+                    Stat.finish("the boss timers could not be read (" .. tostring(Timer.reason) .. ")")
+                end
+            end
+            return
+        end
+        if zone == "CV1" then
+            if not Stat.confirmGate("RPT") then Travel.waystone() end
+        else
+            Travel.waystone()
+        end
+        return
+    end
+
+    if Stat.phase == "hunt" then
+        if STAT[zone] and Hunt.step(zone) then return end
+        local stop = Stat.nextStop(zone)
+        if stop then
+            Stat.travel(stop)
+            return
+        end
+        Stat.phase = "home"
+        Log.add("statlock: all three maps done, leaving by the Waystone")
+    end
+
+    -- Home: the Waystone of the map we are on, so the return point stays here.
+    if zone == "Town" then
+        Stat.checkAt = math.max(Stat.checkAt, os.clock() + STAT_RECHECK)
+        Stat.planNext()
+        Stat.finish("statlock bosses done")
+        return
+    end
+    setStatus("Statlock trip", "Done here, walking to the Waystone.")
+    Travel.waystone()
+end
+
+--==============================================================--
 -- FARM LOOP
 --==============================================================--
 
@@ -8197,6 +8470,12 @@ local function onDeath()
     local fighting = Hunt.target and Hunt.target.slot
     Hunt.deaths[zone] = (Hunt.deaths[zone] or 0) + 1
     Log.add("died at " .. place() .. ", death " .. Hunt.deaths[zone] .. " on this map")
+    if Stat.trip then
+        if fighting then Hunt.avoid(fighting, "died on the statlock trip") end
+        Stat.planNext()
+        Stat.finish("died at " .. place())
+        return
+    end
     if not CONFIG.AUTO_BOSS or Hunt.deaths[zone] < CONFIG.DEATH_LIMIT then return end
     Hunt.deaths[zone] = 0
     for _, slot in ipairs(Timer.slots) do
@@ -8238,6 +8517,11 @@ local function step()
         Dodge.clear()
         Dodge.enabled = false
         Travel.gateAt, Travel.npcAt, Travel.npcDone, Travel.refused = nil, nil, nil, 0
+    end
+
+    if Stat.trip then
+        Stat.step(zone)
+        return
     end
 
     if not CONFIG.AUTO_BOSS then
@@ -8314,6 +8598,11 @@ end
 
 local function stopFarm()
     if seaAfkOn() then SeaAfk.stop() end -- spot AURELIAN: the Sea page does the farming
+    if Stat.trip then -- stopped during a statlock trip: no new trip right away
+        Log.add("statlock trip stopped at " .. place())
+        Stat.trip, Stat.phase = false, nil
+        Stat.checkAt = math.max(Stat.checkAt, os.clock() + STAT_RECHECK)
+    end
     running, touring = false, false
     session = session + 1
     Dodge.enabled = false
@@ -8322,11 +8611,13 @@ local function stopFarm()
     setStatus("Stopped", stoppedText())
 end
 
-local function startFarm()
+local function startFarm(trip)
     if running then return end
     if Hooks.claim then Hooks.claim("afk") end
+    -- "statlock" (All in One, from the Director while mining): only the statlock trip.
+    if trip == "statlock" then Stat.start() else Stat.trip = false end
     -- Spot AURELIAN: the Sea page stands at the reef spot and fights the sea bosses.
-    if aurelian() then
+    if aurelian() and not Stat.trip then
         if not seaAfkOn() then
             Log.add("start at the Aurelian spot (the Sea page does it)")
             SeaAfk.start()
@@ -8386,7 +8677,9 @@ pcall(function()
 end)
 
 local ROW_HEIGHT = 19
-local TIMER_HEIGHT = 30 + #Timer.slots * ROW_HEIGHT + 4 * 5 + 6
+local SHOWN_SLOTS = 0 -- the statlock slots are not in the window
+for _, slot in ipairs(Timer.slots) do if not slot.stat then SHOWN_SLOTS = SHOWN_SLOTS + 1 end end
+local TIMER_HEIGHT = 30 + SHOWN_SLOTS * ROW_HEIGHT + 4 * 5 + 6
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local SEA_ROW = SeaLink and 42 or 0 -- the switch for the sea bosses
@@ -8525,15 +8818,17 @@ do
     UI.source.TextXAlignment = Enum.TextXAlignment.Right
     local y, zone = 28, nil
     for _, slot in ipairs(Timer.slots) do
-        if slot.zone ~= zone then
-            if zone then y = y + 5 end
-            zone = slot.zone
-            makeText(card, MAP_NAMES[zone], 12, y, 84, ROW_HEIGHT, 12, THEME.gold, true)
+        if not slot.stat then
+            if slot.zone ~= zone then
+                if zone then y = y + 5 end
+                zone = slot.zone
+                makeText(card, MAP_NAMES[zone], 12, y, 84, ROW_HEIGHT, 12, THEME.gold, true)
+            end
+            slot.label = makeText(card, slot.title, 98, y, 128, ROW_HEIGHT, 12, THEME.text)
+            slot.value = makeText(card, "--", 228, y, 70, ROW_HEIGHT, 12, THEME.muted, true)
+            slot.value.TextXAlignment = Enum.TextXAlignment.Right
+            y = y + ROW_HEIGHT
         end
-        slot.label = makeText(card, slot.title, 98, y, 128, ROW_HEIGHT, 12, THEME.text)
-        slot.value = makeText(card, "--", 228, y, 70, ROW_HEIGHT, 12, THEME.muted, true)
-        slot.value.TextXAlignment = Enum.TextXAlignment.Right
-        y = y + ROW_HEIGHT
     end
 end
 
@@ -8758,8 +9053,10 @@ local function updateDisplay()
         UI.source.Text, UI.source.TextColor3 = "Not read yet, only works in Town", THEME.gold
     end
     for _, slot in ipairs(Timer.slots) do
-        slot.label.Text = slot.state == "up" and slot.def and Timer.bossName(slot.def) or slot.title
-        slot.value.Text, slot.value.TextColor3 = slotText(slot)
+        if slot.label then
+            slot.label.Text = slot.state == "up" and slot.def and Timer.bossName(slot.def) or slot.title
+            slot.value.Text, slot.value.TextColor3 = slotText(slot)
+        end
     end
 end
 
@@ -8792,7 +9089,9 @@ task.spawn(function()
 end)
 
 Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
-print("[Pixel Empire] AFK Farm V2.2 module loaded")
+-- The Mine tab shows the statlock timers under its switch.
+Hooks.statStatus = function() return Stat.status() end
+print("[Pixel Empire] AFK Farm V2.3 module loaded")
 
 return {
     start = startFarm,
@@ -8801,9 +9100,14 @@ return {
     running = function() return running or seaAfkOn() end,
     kills = function() return Hunt.kills end,
     -- On a boss tour or fighting (or at the Aurelian spot): no sea trip now.
-    busy = function() return touring or Hunt.target ~= nil or Hunt.lootUntil ~= nil or seaAfkOn() end,
+    busy = function() return touring or Stat.trip or Hunt.target ~= nil or Hunt.lootUntil ~= nil or seaAfkOn() end,
     -- Sea trips only with Auto boss ON or PORT (OFF and EASY are for weak characters).
     seaOk = function() return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY end,
+    -- Statlock trip (Mine tab "Statlock bosses"): asked while mining.
+    statWants = function() return Stat.wants() end,
+    statStart = function() startFarm("statlock") end,
+    statDone = function() return Stat.done and not running end,
+    statTrip = function() return Stat.trip end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -12923,7 +13227,7 @@ end)()
 
 local MineMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE V1.2
+-- PIXEL EMPIRE | AUTO MINE V1.3
 -- Mines ore rocks in Tidegrave Caverns (zone CV1).
 --
 -- Travel: Town -> fountain (wsReturn to the cave, or rpGo to the Roman Port)
@@ -12953,6 +13257,12 @@ local MineMod = (function()
 -- Stone I first (V1.2): Bond Stone I (NyxBond1_*) can be dropped to another
 -- player, cave ore and stone II/III cannot. Pick "STONE I" goes to a stone I
 -- rock whenever one is up (even far away) and mines the best ore in between.
+--
+-- Statlock bosses (V1.3, All in One only): switch "Statlock bosses". When the
+-- bosses of Rimeveil Abyss, The Crimson Deep and Ashveil Badlands should all be up,
+-- the mining stops and the AFK Farm makes a trip: it reads Leefaan first and only
+-- goes when all three are up, kills them (Stat Lock Stones), then mining goes on.
+-- If not all three are up it comes straight back to mining.
 --
 -- What happened is saved in mine_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid, tower or AFK script: all press WASD.
@@ -13022,6 +13332,13 @@ local CONFIG = {
     BODY = 6,                  -- our radius for path finding
     STUCK_TIME = 1.5,
     SPRINT = true,             -- dash (skill + Space) on long straight walks
+    STATLOCK = false,          -- All in One: trips to the 3 statlock bosses when all are up
+}
+
+-- All in One only: { status } of the statlock trip (AFK Farm). Filled in by the
+-- build; the window then shows the switch "Statlock bosses".
+local StatLink = {
+    status = function() if Hooks.statStatus then return Hooks.statStatus() end return "" end,
 }
 
 local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
@@ -13045,13 +13362,14 @@ function Settings.load()
         end
         if tonumber(saved.saveEvery) then CONFIG.SAVE_EVERY = math.max(0, tonumber(saved.saveEvery)) end
         if type(saved.sprint) == "boolean" then CONFIG.SPRINT = saved.sprint end
+        if type(saved.statlock) == "boolean" then CONFIG.STATLOCK = saved.statlock end
     end)
 end
 
 function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({ v = 2, perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK,
-            saveEvery = CONFIG.SAVE_EVERY, sprint = CONFIG.SPRINT }))
+            saveEvery = CONFIG.SAVE_EVERY, sprint = CONFIG.SPRINT, statlock = CONFIG.STATLOCK }))
     end)
 end
 
@@ -14130,7 +14448,8 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 42 + 10
+local STAT_ROW = StatLink and 42 or 0 -- the switch "Statlock bosses"
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + STAT_ROW + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -14344,7 +14663,28 @@ do
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 328, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- All in One: trips to the statlock bosses (the AFK Farm does them).
+if StatLink then
+    local card = makeCard(Body, 10, 328, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Statlock bosses", 12, 2, 186, 16, 12, THEME.text)
+    UI.statInfo = makeText(card, "", 12, 17, 180, 14, 10, THEME.muted)
+    UI.statInfo.TextTruncate = Enum.TextTruncate.AtEnd
+    local switch = makeButton(card, "", 196, 5, 102, 24, THEME.green, THEME.goldText)
+    local function show()
+        switch.Text = CONFIG.STATLOCK and "ON" or "OFF"
+        switch.BackgroundColor3 = CONFIG.STATLOCK and THEME.green or THEME.line
+        switch.TextColor3 = CONFIG.STATLOCK and THEME.goldText or THEME.text
+    end
+    show()
+    switch.MouseButton1Click:Connect(function()
+        CONFIG.STATLOCK = not CONFIG.STATLOCK
+        show()
+        Settings.save()
+        Log.add("statlock bosses " .. (CONFIG.STATLOCK and "on" or "off"))
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 328 + STAT_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then
         if Hooks.userStop then Hooks.userStop("mine") end
@@ -14431,6 +14771,10 @@ local function updateDisplay()
             left // 60, math.floor(left % 60), State.saves)
     end
     UI.last.Text = last
+    if UI.statInfo then
+        local ok, text = pcall(StatLink.status)
+        UI.statInfo.Text = CONFIG.STATLOCK and (ok and tostring(text) or "") or "Rimeveil, Crimson Deep, Ashveil"
+    end
 end
 
 --==============================================================--
@@ -14459,10 +14803,11 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine V1.2 module loaded")
+print("[Pixel Empire] Auto Mine V1.3 module loaded")
 
 return {
     ores = function() return Mine.ores end,
+    statlockOn = function() return CONFIG.STATLOCK end,
     start = startMining,
     stop = function() if running then stopMining() end end,
     running = function() return running end,
@@ -18457,6 +18802,48 @@ local function seaLinkStep()
     end
 end
 
+--==============================================================--
+-- MINING + STATLOCK BOSSES (All in One)
+-- Mine tab switch "Statlock bosses": while mining, the AFK Farm is asked whether
+-- the bosses of Rimeveil Abyss, The Crimson Deep and Ashveil Badlands should all
+-- be up. Then the mining stops and the AFK Farm makes the statlock trip (it reads
+-- Leefaan first and only goes when all three are up). When the trip says it is
+-- done, the mining starts again.
+--==============================================================--
+
+local function statLinkStep()
+    local mine, afk = ExtraMods.mine, ExtraMods.afk
+    if not mine or not afk or type(afk.statWants) ~= "function" or D.on then
+        D.statTrip = nil
+        return
+    end
+    if D.statTrip then
+        local ok, done = pcall(afk.statDone)
+        if ok and done then
+            D.statTrip = nil
+            log("statlock trip done, back to mining")
+            Hooks.fromDirector = true
+            pcall(mine.start)
+            Hooks.fromDirector = false
+        elseif not isRunning(afk) then
+            D.statTrip = nil -- stopped by you, or another script started
+            log("statlock trip ended")
+        end
+        return
+    end
+    if not isRunning(mine) then return end
+    local ok, on = pcall(mine.statlockOn)
+    if not (ok and on) then return end
+    local asked, want, why = pcall(afk.statWants)
+    if asked and want then
+        D.statTrip = true
+        log("statlock trip: " .. tostring(why))
+        Hooks.fromDirector = true
+        pcall(afk.statStart)
+        Hooks.fromDirector = false
+    end
+end
+
 local function tick(dt)
     track()
     pcall(countStats, dt or 0)
@@ -18491,6 +18878,11 @@ local function tick(dt)
         if not linked and not D.seaWarned then
             D.seaWarned = true
             log("sea trip error: " .. tostring(problem5))
+        end
+        local stat, problem6 = pcall(statLinkStep)
+        if not stat and not D.statWarned then
+            D.statWarned = true
+            log("statlock trip error: " .. tostring(problem6))
         end
     end
     if not D.on or D.paused then return end
