@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.8
+-- PIXEL EMPIRE | ALL IN ONE V2.9
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -20,7 +20,7 @@
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
 
-local Hooks = { statStatus = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
+local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
 
 local RaidMod = (function()
 --==============================================================--
@@ -6892,6 +6892,17 @@ function Timer.ask(force)
             local read, count = pcall(Timer.read, rows)
             if Hooks.timerRows then pcall(Hooks.timerRows, rows) end
             Timer.updatedAt = os.clock()
+            -- The raw rows of the three statlock maps, once per change (to check the timers).
+            local statRows = ""
+            for _, row in ipairs(rows) do
+                if type(row) == "table" and STAT[baseZone(row.z)] then
+                    statRows = statRows .. Log.describe({ z = row.z, b = row.b, g = row.g }) .. " "
+                end
+            end
+            if statRows ~= (Timer.statRows or "") then
+                Timer.statRows = statRows
+                Log.add("statlock rows at " .. from .. ": " .. (statRows ~= "" and statRows or "none"))
+            end
             if not read then
                 problem = tostring(count)
             elseif count < #FARM then
@@ -8257,7 +8268,13 @@ function Stat.wants()
     local all = true
     for _, slot in ipairs(Stat.slots()) do
         local state = Timer.state(slot)
-        if state == "unknown" then return true, "statlock timers not read yet" end
+        if state == "unknown" then
+            -- Never read: a check trip. Read but not listed by Leefaan: ask again later.
+            if not Timer.updatedAt or os.clock() - Timer.updatedAt > STAT_NOT_LISTED then
+                return true, "statlock timers not read yet"
+            end
+            all = false
+        end
         if not (state == "alive" or state == "soon" or state == "due") then all = false end
     end
     return all, "all 3 statlock bosses should be up (" .. Stat.summary() .. ")"
@@ -9091,6 +9108,7 @@ end)
 Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
 -- The Mine tab shows the statlock timers under its switch.
 Hooks.statStatus = function() return Stat.status() end
+Hooks.statNeedRead = function() return Timer.updatedAt == nil end
 print("[Pixel Empire] AFK Farm V2.3 module loaded")
 
 return {
@@ -13339,6 +13357,7 @@ local CONFIG = {
 -- build; the window then shows the switch "Statlock bosses".
 local StatLink = {
     status = function() if Hooks.statStatus then return Hooks.statStatus() end return "" end,
+    needRead = function() return Hooks.statNeedRead ~= nil and Hooks.statNeedRead() end,
 }
 
 local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
@@ -13889,6 +13908,38 @@ function Travel.nerio()
     end
 end
 
+-- All in One, Statlock ON: walk to Leefaan (Town or the Roman Port) first, so the AFK Farm
+-- has read the boss timers before we go into the cave. True while busy with it.
+function Travel.statRead(zone)
+    if not (StatLink and StatLink.needRead and StatLink.needRead()) then
+        Travel.statReadAt = nil
+        return false
+    end
+    if Travel.statReadSkip or (zone ~= "Town" and zone ~= "RPT") then return false end
+    local npc
+    for _, entry in pairs(World.map.npcs or {}) do
+        if type(entry) == "table" and entry.id == "Leefaan" and tonumber(entry.x) then npc = entry end
+    end
+    if not npc then return false end
+    local distance = distanceTo(npc.x, npc.y)
+    if distance > 40 then
+        setStatus("Reading boss timers", string.format("Statlock: walking to Leefaan first, %.0f away.", distance))
+        if Travel.lane(npc.x, npc.y) then return true end
+        Nav.go(npc.x, npc.y, 30)
+        return true
+    end
+    releaseKeys()
+    Travel.statReadAt = Travel.statReadAt or os.clock()
+    if os.clock() - Travel.statReadAt > 15 then
+        Travel.statReadSkip = true
+        Log.add("statlock: Leefaan gave no timers at " .. place() .. ", mining anyway")
+        return false
+    end
+    setStatus("Reading boss timers", "Statlock: asking Leefaan before the cave.")
+    task.wait(0.2)
+    return true
+end
+
 -- One step towards the cave. Returns true when we are there.
 function Travel.toCave()
     local zone = getZone()
@@ -14353,6 +14404,9 @@ local function step()
         return
     end
 
+    -- Statlock ON: the boss timers first (Leefaan), then the cave.
+    if CONFIG.STATLOCK and zone ~= CONFIG.CAVE and Travel.statRead(zone) then return end
+
     if not Travel.toCave() then return end
 
     -- First visit: touch the cave Waystone, so we wake up and return here.
@@ -14397,6 +14451,7 @@ local function startMining()
     running = true
     State.zone, State.wasDead, State.waystoneDone, State.stoneAt = nil, false, false, nil
     State.saving, State.savedAt = nil, os.clock()
+    Travel.statReadAt, Travel.statReadSkip = nil, false
     Mine.current, Mine.target, Mine.skip = nil, nil, {}
     Mine.startedAt = Mine.startedAt or os.clock()
     Nav.reset()
@@ -19673,4 +19728,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.6" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.9" or "Auto Raid + Tower V1.3") .. " loaded")
