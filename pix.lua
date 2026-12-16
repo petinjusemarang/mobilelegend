@@ -1,10 +1,11 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V2.5
+-- PIXEL EMPIRE | ALL IN ONE V2.7
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
---   Raid    : Auto Raid V14.9        Tower   : Auto Tower V1.3
---   AFK     : AFK Farm V2.2          Sea     : Sea Boss Farm V2.1 (+ ritual, mining, dodge)
+--   Raid    : Auto Raid V15.0        Tower   : Auto Tower V1.3
+--             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
+--   AFK     : AFK Farm V2.2          Sea     : Sea Boss Farm V2.2 (+ ritual, mining, dodge, Safe Zones, Rahu)
 --   Mine    : Auto Mine V1.2         Forge   : Auto Reforge V1.0
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
@@ -21,7 +22,12 @@ local Hooks = { towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvit
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V14.9
+-- PIXEL EMPIRE | AUTO RAID V15.0
+-- V15.0: Memory Shards. Switch "Join splinters": in Town it joins every 10 Memory
+-- Splinters into a Memory Shard at the owl (raidSliver). Switch "Open gates": public
+-- gate 1 closed and 1 shard in the bag -> opens it at the owl (raidOpen); after the
+-- Prince falls (floor 2 offer, 60 s) and 2 shards -> opens gate 2 at the Seraph
+-- (raid2Open), before the loot. Not enough shards: waits for others as before.
 -- Raid loop, boss tracking, attack dodge and verified loot pickup
 -- Gate of Darkness has two doors now: public and private (party). This script
 -- only uses the PUBLIC one: it asks "raidEnter" (no "P"), waits away from the
@@ -289,6 +295,9 @@ local CONFIG = {
     LOOT_STUCK_TIME = 1.5,
     SPECIAL_DAMAGE = 360000,   -- weapons with at least this Weapon Damage count as special loot
     AUTO_LOCK_DAMAGE = nil,    -- lock found weapons with at least this Weapon Damage; nil = off (you sort them)
+    AUTO_SPLINTERS = true,     -- window switch: join 10 Memory Splinters into 1 Memory Shard at the owl in Town
+    AUTO_OPEN = false,         -- window switch: open gate 1 (1 shard) and gate 2 (2 shards) when we have them
+    OWL_REACH = 28,            -- this close to the owl / the Seraph before asking
 }
 
 local ROUTES = {
@@ -383,7 +392,7 @@ local THEME = {
 
 local WINDOW_WIDTH = 300
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = 460
+local WINDOW_HEIGHT = 504
 
 local UI = { connections = {}, minimized = false }
 
@@ -3179,6 +3188,141 @@ function Gate.isOpen(route)
     return type(attribute) == "string" and (getRemaining(attribute) or 0) > 0
 end
 
+--==============================================================--
+-- MEMORY SHARDS (V15.0)
+-- Join : "raidSliver" at the owl in Town, 10 splinters (safe in the bag) -> 1 shard.
+-- Gate 1: "raidOpen" (the public door) at the owl, 1 shard, while it is closed.
+-- Gate 2: "raid2Open" at the Seraph on floor 1, 2 shards, only while the floor 2
+--         offer runs (R2Phase "offer": 60 s after the Prince falls).
+-- Too few shards: nothing changes, it waits for someone else to open.
+--==============================================================--
+
+local Shard = { file = "pe_raidshard_" .. Player.UserId .. ".json", joinAt = 0, openAt = 0, open2At = 0,
+    joined = 0, opened = 0, last = nil }
+
+function Shard.load()
+    pcall(function()
+        if not isfile(Shard.file) then return end
+        local saved = game:GetService("HttpService"):JSONDecode(readfile(Shard.file))
+        if type(saved.join) == "boolean" then CONFIG.AUTO_SPLINTERS = saved.join end
+        if type(saved.open) == "boolean" then CONFIG.AUTO_OPEN = saved.open end
+    end)
+end
+
+function Shard.save()
+    pcall(function()
+        writefile(Shard.file, game:GetService("HttpService"):JSONEncode({
+            join = CONFIG.AUTO_SPLINTERS, open = CONFIG.AUTO_OPEN }))
+    end)
+end
+Shard.load()
+
+function Shard.count(id)
+    local mats = type(Store.data) == "table" and Store.data.mats
+    return tonumber(type(mats) == "table" and mats[id]) or 0
+end
+function Shard.shards() return Shard.count(Raid.SHARD or "MemoryShard") end
+function Shard.splinters() return Shard.count(Raid.SLIVER or "MemorySliver") end
+
+-- Beside the owl in Town (its west side: away from the gate).
+function Shard.owl()
+    local x, y = 728, 992
+    pcall(function()
+        Shard.World = Shard.World or require(Client:WaitForChild("World", 1))
+        for _, npc in pairs(Shard.World.map and Shard.World.map.npcs or {}) do
+            if type(npc) == "table" and npc.id == (Raid.NPC or "VoidOwl") and tonumber(npc.x) then
+                x, y = npc.x, npc.y
+            end
+        end
+    end)
+    return { x = x - 16, y = y }
+end
+
+-- One step towards a spot; true once there.
+function Shard.walk(spot)
+    local distance, dx, dy = distanceTo(spot)
+    if distance == math.huge then
+        releaseKeys()
+        return false
+    end
+    if distance <= CONFIG.OWL_REACH then
+        releaseKeys()
+        return true
+    end
+    moveToward(dx, dy)
+    return false
+end
+
+function Shard.ask(name)
+    local ok, accepted, reason = pcall(Store.request, name)
+    local answer = ok and reason or accepted
+    Shard.last = string.format("%s: %s %s", name, tostring(ok and accepted), tostring(answer))
+    print("[PE RAID] " .. Shard.last)
+    return ok and accepted, answer
+end
+
+-- In Town, before gate 1: join splinters, open the gate. True while it uses the step.
+function Shard.townStep()
+    local now = os.clock()
+    local join = CONFIG.AUTO_SPLINTERS and Shard.splinters() >= (tonumber(Raid.SLIVER_NEED) or 10)
+        and now >= Shard.joinAt
+    local open = CONFIG.AUTO_OPEN and not Gate.isOpen(ROUTES[1]) and Shard.shards() >= 1 and now >= Shard.openAt
+    if not join and not open then return false end
+    if not Shard.walk(Shard.owl()) then
+        stage = join and "Joining splinters" or "Opening gate 1"
+        setStatus(join and string.format("Walking to the owl: joining %d Memory Splinters.", Shard.splinters())
+            or "Walking to the owl: opening gate 1 with a Memory Shard.", THEME.gold)
+        return true
+    end
+    if join then
+        local ok, reason = Shard.ask("raidSliver")
+        if ok then
+            Shard.joined = Shard.joined + 1
+            Shard.joinAt = now + 3 -- the bag count follows a moment later
+            setStatus("Joined 10 Memory Splinters into a Memory Shard.", THEME.green)
+        else
+            Shard.joinAt = now + 120 -- e.g. splinters not safe in the bag yet
+            setStatus("Could not join the splinters (" .. tostring(reason) .. ").", THEME.gold)
+        end
+        return true
+    end
+    local ok, reason = Shard.ask("raidOpen")
+    if ok then
+        Shard.opened = Shard.opened + 1
+        Shard.openAt = now + 15
+        setStatus("Opened gate 1 with a Memory Shard.", THEME.green)
+    else
+        Shard.openAt = now + (reason == "raid_closing" and 5 or 30)
+        setStatus("Could not open gate 1 (" .. tostring(reason) .. ").", THEME.gold)
+    end
+    return true
+end
+
+-- On floor 1 after the Prince: open gate 2 while its offer runs. True while it uses the step.
+function Shard.gate2Step()
+    if not CONFIG.AUTO_OPEN or getZone() ~= ROUTES[2].gate.zone then return false end
+    local now = os.clock()
+    if now < Shard.open2At or Shard.shards() < (tonumber(Raid2.COST) or 2) then return false end
+    if workspace:GetAttribute(Raid2.ATTR_PHASE) ~= "offer" then return false end
+    local seraph = type(Raid2.SERAPH) == "table" and Raid2.SERAPH or { x = 714, y = 472 }
+    if not Shard.walk({ x = seraph.x, y = seraph.y }) then
+        stage = "Opening gate 2"
+        setStatus(string.format("Walking to the Seraph: opening gate 2 (%d shards).", Shard.shards()), THEME.gold)
+        return true
+    end
+    local key = (RaidRooms and RaidRooms.key and RaidRooms.key(getZone())) or ""
+    local ok, reason = Shard.ask("raid2Open" .. key)
+    if ok then
+        Shard.opened = Shard.opened + 1
+        Shard.open2At = now + 15
+        setStatus("Opened gate 2 with 2 Memory Shards.", THEME.green)
+    else
+        Shard.open2At = now + (reason == "raid2_not_ready" and 3 or 20)
+        setStatus("Could not open gate 2 (" .. tostring(reason) .. ").", THEME.gold)
+    end
+    return true
+end
+
 local function tryEnter(route)
     if os.clock() - lastRequest < CONFIG.ENTER_RETRY then
         return
@@ -3345,6 +3489,13 @@ local function startRoute(startFloor)
             lastProgressPosition = nil
         end
 
+        -- Gate 2 offer (60 s after the Prince falls): open it before the loot.
+        if floor == 1 and currentZone == ROUTES[1].boss.zone and (Loot.collecting or floor1Clear)
+            and Shard.gate2Step() then
+            task.wait(CONFIG.MOVE_INTERVAL)
+            return
+        end
+
         if Loot.collecting then
             local state = getFightState(floor)
             if currentZone ~= route.boss.zone or (state and state ~= "done") then
@@ -3381,6 +3532,10 @@ local function startRoute(startFloor)
         local target
         if floor == 1 then
             if currentZone == "Town" then
+                if Shard.townStep() then
+                    task.wait(CONFIG.MOVE_INTERVAL)
+                    return
+                end
                 target = ROUTES[1].gate
                 stage = "Going to gate 1"
             elseif currentZone == ROUTES[1].boss.zone then
@@ -3612,6 +3767,31 @@ stopButton.MouseButton1Click:Connect(function()
     if Hooks.userStop then Hooks.userStop("raid") end
     stopNavigation("Stopped.")
 end)
+
+-- Memory Shards: join splinters, open the gates (V15.0).
+do
+    local function toggle(x, label, get, set)
+        local card = makeCard(Body, x, 418, 136, 36)
+        makeText(card, label, 10, 0, 76, 36, 11, THEME.text)
+        local button = makeButton(card, "", 84, 5, 46, 26, THEME.line, THEME.text)
+        button.TextSize = 12
+        local function show()
+            local on = get()
+            button.Text = on and "ON" or "OFF"
+            button.BackgroundColor3 = on and THEME.green or THEME.line
+            button.TextColor3 = on and THEME.goldText or THEME.text
+        end
+        show()
+        button.MouseButton1Click:Connect(function()
+            set(not get())
+            show()
+            Shard.save()
+        end)
+    end
+    toggle(10, "Join splinters", function() return CONFIG.AUTO_SPLINTERS end,
+        function(v) CONFIG.AUTO_SPLINTERS = v end)
+    toggle(154, "Open gates", function() return CONFIG.AUTO_OPEN end, function(v) CONFIG.AUTO_OPEN = v end)
+end
 
 --==============================================================--
 -- DISCORD LINKS
@@ -3917,7 +4097,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V14.9 module loaded")
+print("[Pixel Empire] Auto Raid V15.0 module loaded")
 
 return {
     start = startRoute,
@@ -8632,7 +8812,7 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V2.1
+-- PIXEL EMPIRE | SEA BOSS FARM V2.2
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -8660,6 +8840,36 @@ local SeaMod = (function()
 -- stands at AFK_SPOT in the Aurelian Reef and only goes out once AFK_MIN_BOSSES
 -- bosses (cave boss, reef boss, roaming reef boss) have spawned; no minis, eye
 -- monsters, ritual or mining. When none is left it walks back to the spot.
+--
+-- V2.2 (patch 2026-12-16):
+--   * Safe Zones (Combat t="bsafe": 3 zones z, radius r, d s; "bsafeOff" by sid):
+--     a big boss of the reef uses a skill, inside a zone that boss cannot hurt
+--     us. It goes into the nearest zone it can reach in time (dash + roll on the
+--     way), stands in its middle and leaves at "bsafeOff" or when it ends.
+--   * Rahu (= the Crimson Devil-Ray Wyrm) dodge, from a logged fight: orb rings
+--     (planned from "charge" 0.6 s early, its gap is safe), blade fans (boomerang
+--     out and back), the guard ring wave (tgRing), the Bloodtide Whirlpools, and
+--     the life link (tgLink/tgYou: walk out of the 480 x 270 box around it until
+--     tgFree). While Rahu reflects shots (rwTele/rwOn .. rwOff) it stands out of
+--     our attack range (REFLECT_RANGE), so no shot goes back to heal it.
+--     V2.2b: the window is also seen from rsoak / rcatch (rwTele/rwOn never came in a
+--     logged fight), and the shots it sends back (rshot) are dodged.
+--     "DODGE" over Rahu = our hit missed (K.DODGE): gear, not position (Lumen runes
+--     Foresight candles / glaze, Shadow seal work on Rahu since this patch).
+--     Rahu's attacks carry src = our id: they were dropped as "ours" before.
+--     V2.2f: RAHU_RETREAT = false: no walking away, it fights on (the log keeps HP and venom).
+--     V2.2e: reads our venom (Client.Status): also leaves at RAHU_VENOM_MAX stacks, and
+--     comes back only at RAHU_RETURN_HP with no venom left (HP jumps back up while it runs).
+--     V2.2d: no dodge avoids the eddy, the bounced shots and the venoms: below
+--     RAHU_RETREAT_HP it walks RAHU_SAFE_DIST away and heals up to RAHU_RETURN_HP.
+--     Our HP goes into the dodge log during the fight.
+--     V2.2c: WYRM_RANGE 170 -> 100. The auto skills aim at the nearest monster within 170
+--     of us, so at 140-170 from Rahu they often hit reef monsters or nothing. floodGo
+--     (6-7 s before the flood) walks to the arena middle, where the coral pockets are.
+--   * RAHU_ONLY (the separate script autorahu.lua): only the ritual and Rahu.
+--     Walks to the reef, offers at Tialis (ore up to the "Ritual" switch, COMMON
+--     there), fights and dodges. Not enough points: mines in the cave (switch
+--     "Mine while waiting"); no eyes or Tialis resting: waits at Tialis.
 --
 -- How it finds bosses:
 --   * the boss timers, read at Leefaan in Town like the AFK farm of autofull.lua
@@ -8756,6 +8966,20 @@ local CONFIG = {
     DODGE_MARGIN = 10,         -- distance kept from the edge of an attack
     DODGE_LEAD = 0.25,         -- be out this many seconds before the hit (lag)
     DODGE_HORIZON = 3.2,       -- plan this many seconds ahead
+    SHELTER = true,            -- go into a boss's Safe Zone (follows the "Dodge attacks" switch)
+    REFLECT_RANGE = 250,       -- Rahu reflects shots: stand this far (our attacks reach 185)
+    LINK_PAD = 45,             -- Rahu's life link: this far out of its 480 x 270 box
+    -- Rahu hurts with things no dodge avoids: its basic eddy (225 around it, every 2 s),
+    -- our own shots it bounces back (K.REFLECT) and two venoms that a new hit renews
+    -- for 10 s. Below RETREAT_HP of our max HP it walks SAFE_DIST away from Rahu (no
+    -- eddy, no shots, so nothing renews the venom) and comes back at RETURN_HP (V2.2d).
+    RAHU_RETREAT = false,      -- false: never walk away from Rahu, fight on (V2.2f); HP/venom still logged
+    RAHU_RETREAT_HP = 0.7,     -- one undertow took 88% in a logged fight: leave early
+    RAHU_RETURN_HP = 0.95,     -- and only with no venom left (V2.2e)
+    RAHU_VENOM_MAX = 5,        -- this many Rahu's Venom stacks (1% max HP/s each): leave too
+    RAHU_SAFE_DIST = 320,
+    RAHU_RETREAT_MAX = 45,     -- HP not back after this many seconds: back in at 0.8
+    RAHU_ONLY = false,         -- autorahu.lua: only Tialis' ritual and Rahu
 
     -- Boss timers: only Leefaan in Town tells them. Read at the start, then the
     -- slots count down by themselves and the Boss events correct them.
@@ -8775,8 +8999,10 @@ local CONFIG = {
     RITUAL_POLL = 15,          -- seconds between ritual status requests on the reef
     RITUAL_POLL_FAR = 90,      -- the same anywhere else (the game may refuse there)
     OFFER_REACH = 22,          -- the game allows 36 from Tialis
-    WYRM_RANGE = 170,          -- distance kept from the Wyrm. Its basic attack (eddy) reaches 225
-                               -- around it, but our attacks only reach 185: it cannot be outranged.
+    WYRM_RANGE = 100,          -- distance kept from the Wyrm. Its basic attack (eddy) reaches 225
+                               -- around it, so standing further gains nothing. The game's auto skills
+                               -- aim at the NEAREST monster within 170 (UI.autoTarget): close in, so
+                               -- that is Rahu and not a reef monster (V2.2c; was 170).
     WYRM_STALL = 300,          -- the Wyrm loses no health this long: skip it
     WYRM_GIVE_UP = 1800,       -- fighting the Wyrm longer than this: skip it
 
@@ -8858,6 +9084,7 @@ end
 local function wanted(kind)
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
     if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
+    if CONFIG.RAHU_ONLY then return kind == "wyrm" end
     if kind == "boss" then return true end
     if kind == "mini" then return CONFIG.KILL_MINIS end
     if kind == "roam" then return CONFIG.ROAMING end
@@ -8991,6 +9218,37 @@ end
 local function place()
     return string.format("%s (%.0f, %.0f)", tostring(Me.zone or Store.zone),
         tonumber(Me.x) or 0, tonumber(Me.y) or 0)
+end
+
+-- Our HP as a share of max HP (Store.data.vitals), or nil.
+local function myHealth()
+    local vitals = type(Store.data) == "table" and Store.data.vitals
+    local hp, max = type(vitals) == "table" and tonumber(vitals.hp), type(vitals) == "table" and tonumber(vitals.maxHp)
+    if hp and max and max > 0 then return hp / max end
+    return nil
+end
+
+-- Rahu's two venoms on us, from the game's own status list (Client.Status.mine):
+-- stacks of "Rahu's Venom" (gwVenomStack) and the seconds the longest one still lasts.
+local StatusModule
+local function myVenom()
+    if StatusModule == nil then
+        local ok, module = pcall(function() return require(Client:WaitForChild("Status", 2)) end)
+        StatusModule = ok and module or false
+    end
+    if not StatusModule then return 0, 0 end
+    local stacks, left = 0, 0
+    local ok = pcall(function()
+        local now = os.clock()
+        for _, item in ipairs(StatusModule.mine() or {}) do
+            if (item.key == "gwVenomStack" or item.key == "gwVenom") and now < (item.untilT or 0) then
+                if item.key == "gwVenomStack" then stacks = math.max(stacks, tonumber(item.stacks) or 1) end
+                left = math.max(left, math.min(item.untilT - now, 60))
+            end
+        end
+    end)
+    if not ok then return 0, 0 end
+    return stacks, left
 end
 
 local function level()
@@ -10272,6 +10530,216 @@ Dodge.WYRM = {
     end,
 }
 
+-- Rahu (V2.2) -------------------------------------------------------
+-- Shapes from Client.GW03Fx and Shared.Config.GW03Defs (K, WHIRL, TOUGH), checked
+-- against a logged fight (rahu_*_events.txt).
+
+local TOUGH = type(Ritual.TOUGH) == "table" and Ritual.TOUGH or {}
+local WHIRL = type(Ritual.WHIRL) == "table" and Ritual.WHIRL or {}
+
+-- Safe Zones of a big boss, Rahu's life link and its reflect window.
+local Shelter = { zones = {}, active = false }   -- [sid] = { list = { {x, y} }, r, untilAt }
+local Escape = { untilAt = 0, active = false }    -- Rahu's life link
+local Reflect = { untilAt = 0 }                    -- Rahu reflects shots until
+local Retreat = { on = false, since = 0, logAt = 0, lastHp = nil, used = 0 } -- low HP: away from Rahu
+
+-- Projectiles flying straight out of (x, y) along `angles`. along(dt) is how far
+-- they are from (x, y) dt seconds after t0 (nil: gone). Between two samples a
+-- projectile moves `speed * step`, so half of that is added along its ray.
+function Dodge.rays(x, y, angles, along, speed, radius, t0, life, step)
+    local rays = {}
+    for _, angle in ipairs(angles) do table.insert(rays, { math.cos(angle), math.sin(angle) }) end
+    if #rays == 0 then return end
+    local smear = speed * step / 2
+    local now = os.clock()
+    Dodge.add(math.max(0, t0 - now - CONFIG.DODGE_LEAD), t0 - now + life, function(px, py, clock)
+        local rho = along(clock - t0)
+        if not rho then return 999 end
+        local dx, dy = px - x, py - y
+        local best = math.huge
+        for _, ray in ipairs(rays) do
+            local forward = dx * ray[1] + dy * ray[2]
+            local side = -dx * ray[2] + dy * ray[1]
+            local gap = math.max(0, math.abs(forward - rho) - smear)
+            best = math.min(best, math.sqrt(side * side + gap * gap) - radius)
+        end
+        return best
+    end, { step = step, margin = 6, hit = math.max(0, t0 - now) + 0.3 })
+end
+
+-- One ring of n orbs (orb i at angle i * tau / n + rot), the gap orbs g .. g+gap-1
+-- missing. Only the orbs next to our angle are checked.
+function Dodge.orbRing(x, y, n, g, gap, rot, speed, range, radius, t0)
+    local step = math.pi * 2 / n
+    local now = os.clock()
+    local life = range / speed
+    Dodge.add(math.max(0, t0 - now - CONFIG.DODGE_LEAD), t0 - now + life, function(px, py, clock)
+        local dt = clock - t0
+        if dt < 0 or dt > life then return 999 end
+        local rho = speed * dt
+        local dx, dy = px - x, py - y
+        local center = math.floor((math.atan2(dy, dx) - rot) / step + 0.5)
+        local best = 999
+        for i = center - 2, center + 2 do
+            if (i - g) % n >= gap then
+                local angle = i * step + rot
+                local c, s = math.cos(angle), math.sin(angle)
+                local forward = dx * c + dy * s
+                local side = -dx * s + dy * c
+                local off = math.max(0, math.abs(forward - rho) - speed * 0.05)
+                best = math.min(best, math.sqrt(side * side + off * off) - radius)
+            end
+        end
+        return best
+    end, { step = 0.1, margin = 5, hit = math.max(0, t0 - now) + 0.4 })
+end
+
+local RINGS = W.RINGS or {}
+local BLADES = W.BLADES or {}
+Dodge.ringPlan = {}
+
+-- The fan of boomerang blades: out at `out` to `reach`, then back at `back`.
+function Dodge.blades(e, t0)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y or type(e.aims) ~= "table" then return end
+    local count = math.max(1, num(e.fan, num(BLADES.fan, 7)))
+    local spread = math.rad(num(e.sp, num(BLADES.spread, 54)))
+    local reach, out, back = num(e.reach, num(BLADES.reach, 420)), num(e.out, num(BLADES.out, 760)),
+        num(e.back, num(BLADES.back, 600))
+    local angles = {}
+    for _, aim in ipairs(e.aims) do
+        aim = num(aim)
+        if aim then
+            for index = 0, count - 1 do
+                table.insert(angles, aim - spread / 2 + spread * index / math.max(1, count - 1))
+            end
+        end
+    end
+    local outTime = reach / out
+    local life = outTime + reach / back
+    Dodge.rays(x, y, angles, function(dt)
+        if dt < 0 or dt > life then return nil end
+        if dt <= outTime then return out * dt end
+        return reach - back * (dt - outTime)
+    end, out, num(e.r, num(BLADES.r, 12)) + CONFIG.BODY, t0, life, 0.08)
+end
+
+Dodge.WYRM.charge = function(e)
+    -- 0.6 s before the orb rings: plan them now (each next ring turns RINGS.turn degrees).
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local n, g, gap = num(e.n, num(RINGS.orbs, 24)), num(e.g, 0), num(e.gap, num(RINGS.gap, 3))
+    local start = os.clock() + num(e.d, num(RINGS.tele, 0.6))
+    local turn = math.rad(num(RINGS.turn, 10))
+    Dodge.ringPlan = { at = os.clock(), x = x, y = y, g = g, keys = {} }
+    for index = 0, 2 do
+        local rot = index * turn
+        Dodge.ringPlan.keys[math.floor(rot * 100 + 0.5)] = true
+        Dodge.orbRing(x, y, n, g, gap, rot, num(RINGS.speed, 440), num(RINGS.range, 700),
+            num(RINGS.r, 10) + CONFIG.BODY, start + index * num(RINGS.every, 0.45))
+    end
+end
+Dodge.WYRM.rings = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local plan = Dodge.ringPlan
+    local key = math.floor(num(e.rot, 0) * 100 + 0.5)
+    if plan.at and os.clock() - plan.at < 5 and plan.x == x and plan.y == y and plan.keys[key] then return end
+    Dodge.orbRing(x, y, num(e.n, 24), num(e.g, 0), num(e.gap, 3), num(e.rot, 0), num(e.v, 440), num(e.R, 700),
+        num(e.r, 10) + CONFIG.BODY, os.clock())
+end
+Dodge.WYRM.fan = function(e)
+    Dodge.fanAt = os.clock()
+    Dodge.blades(e, os.clock() + num(e.d, num(BLADES.tele, 0.5)))
+end
+Dodge.WYRM.blades = function(e)
+    if Dodge.fanAt and os.clock() - Dodge.fanAt < 1.2 then return end -- planned from the fan
+    Dodge.blades(e, os.clock())
+end
+-- Guard: a ring wave from r0 to r1 at v, w wide, after tele.
+Dodge.WYRM.tgRing = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local ring = type(TOUGH.ring) == "table" and TOUGH.ring or {}
+    local r0, r1 = num(e.r0, num(ring.r0, 40)), num(e.r1, num(ring.r1, 560))
+    local speed = math.max(num(e.v, num(ring.speed, 700)), 1)
+    local half = num(e.w, num(ring.w, 56)) / 2 + CONFIG.BODY
+    local t0 = os.clock() + num(e.tele, num(ring.tele, 0.6))
+    local life = (r1 - r0) / speed
+    local smear = speed * 0.05 / 2
+    Dodge.add(math.max(0, t0 - os.clock() - CONFIG.DODGE_LEAD), t0 - os.clock() + life, function(px, py, clock)
+        local dt = clock - t0
+        if dt < 0 or dt > life then return 999 end
+        local distance = math.sqrt((px - x)^2 + (py - y)^2)
+        return math.max(0, math.abs(distance - (r0 + speed * dt)) - smear) - half
+    end, { step = 0.05, margin = 6, hit = t0 - os.clock() + 0.2 })
+end
+-- Bloodtide Whirlpool: red circles that pull in after tele; new ones every WHIRL.every s.
+Dodge.WYRM.whirl = function(e)
+    local list = circles(e.p, num(e.r, num(WHIRL.r, 80)) + num(WHIRL.pad, 5) + 10)
+    if #list == 0 then return end
+    local tele = num(e.tele, num(WHIRL.tele, 0.8))
+    Dodge.add(0, tele + num(WHIRL.every, 3) + 0.3, Dodge.union(list), { step = 0.25, hit = tele })
+end
+-- Life link: out of the box around Rahu until tgFree / tgCut.
+local function linkStart(e, why)
+    Escape.untilAt = os.clock() + 15
+    if e.id ~= nil then Escape.bossId = e.id end
+    Dodge.log("link: " .. why .. " " .. Log.describe(e))
+end
+Dodge.WYRM.tgLink = function(e)
+    local me = Entities.localId()
+    for _, id in pairs(type(e.to) == "table" and e.to or { e.to }) do
+        if id == me or tostring(id) == tostring(me) then linkStart(e, "tgLink") return end
+    end
+end
+Dodge.WYRM.tgYou = function(e) linkStart(e, "tgYou") end
+Dodge.WYRM.tgFree = function() Escape.untilAt = 0 end
+-- Flood (phase 2): floodGo warns d s early, the safe coral pockets come only 0.5 s before
+-- it hits. In a logged fight they were around the arena middle: be there by then.
+Dodge.WYRM.floodGo = function(e) Dodge.floodUntil = os.clock() + num(e.d, 6) + 1 end
+Dodge.WYRM.tgCut = function() Escape.untilAt = 0 end
+-- Reflect window: rwTele (starts in d s), rwOn/rwPause (left s), rwOff/rwCancel.
+local REFLECT_WIN = type(W.REFLECT_WIN) == "table" and W.REFLECT_WIN or {}
+Dodge.WYRM.rwTele = function(e)
+    Reflect.untilAt = os.clock() + num(e.d, num(REFLECT_WIN.tele, 0.8)) + num(REFLECT_WIN.dur, 5) + 0.5
+end
+Dodge.WYRM.rwOn = function(e) Reflect.untilAt = os.clock() + num(e.left, num(REFLECT_WIN.dur, 5)) + 0.5 end
+Dodge.WYRM.rwPause = function(e) Reflect.untilAt = os.clock() + num(e.left, 3) + 0.5 end
+Dodge.WYRM.rwOff = function() Reflect.untilAt = 0 end
+Dodge.WYRM.rwCancel = function() Reflect.untilAt = 0 end
+-- Logged fight: no rwTele/rwOn came, but rsoak / rcatch (Rahu catching our shots)
+-- do while the window is on: they keep "holding fire" on for a moment.
+Dodge.WYRM.rsoak = function() Reflect.untilAt = math.max(Reflect.untilAt, os.clock() + 2.5) end
+Dodge.WYRM.rcatch = Dodge.WYRM.rsoak
+-- A shot sent back at its shooter: from (x, y) along a, r far at v.
+Dodge.WYRM.rshot = function(e)
+    Reflect.untilAt = math.max(Reflect.untilAt, os.clock() + 2.5)
+    local x, y, angle, speed, reach = num(e.x), num(e.y), num(e.a), num(e.v, 400), num(e.r)
+    if not x or not y or not angle or not reach or speed <= 0 then return end
+    Dodge.rays(x, y, { angle }, function(dt)
+        if dt < 0 or dt > reach / speed then return nil end
+        return speed * dt
+    end, speed, num(REFLECT_WIN.r, 10) + CONFIG.BODY, os.clock(), reach / speed + 0.1, 0.08)
+end
+
+-- Safe Zones (all big bosses of the reef).
+function Shelter.add(e)
+    local sid = e.sid
+    if sid == nil or type(e.z) ~= "table" then return end
+    local list = {}
+    for _, point in ipairs(e.z) do
+        if type(point) == "table" and num(point[1]) and num(point[2]) then table.insert(list, { point[1], point[2] }) end
+    end
+    if #list == 0 then return end
+    Shelter.zones[tostring(sid)] = { list = list, r = num(e.r, 42), untilAt = os.clock() + num(e.d, 7) - 0.2 }
+    Dodge.log("safe zone " .. Log.describe(e) .. " at " .. place())
+end
+
+function Shelter.remove(e)
+    if e.sid ~= nil then Shelter.zones[tostring(e.sid)] = nil end
+end
+
 -- Events --------------------------------------------------------
 
 function Dodge.fromPlayer(e)
@@ -10295,7 +10763,14 @@ end
 function Dodge.onEvent(e)
     local t = tostring(e.t)
     if QUIET[t] then return end
-    if Dodge.fromPlayer(e) then return end
+    if t == "bsafe" or t == "bsafeOff" then
+        Recorder.add(e)
+        Dodge.logKind(t, e, CONFIG.DODGE and CONFIG.SHELTER)
+        if t == "bsafe" then Shelter.add(e) else Shelter.remove(e) end
+        return
+    end
+    -- Rahu's attacks name the player they aim at in src: not ours.
+    if t ~= "gw03" and Dodge.fromPlayer(e) then return end
     Recorder.add(e)
     local kind, handler
     if t == "gw03" then
@@ -10519,7 +10994,7 @@ local Hunt = {
 
 -- Dash while walking: not while fighting or while attacks are on the ground.
 function Sprint.allowed()
-    return Hunt.target == nil and #Dodge.hazards == 0
+    return (Hunt.target == nil and #Dodge.hazards == 0) or Shelter.active or Escape.active or Retreat.on
 end
 
 function Hunt.reset()
@@ -10613,6 +11088,39 @@ function Sight.find(target, hold, keep)
     return best or false
 end
 
+-- A free spot SAFE_DIST (+30) from Rahu, the nearest to us; kept while still good.
+function Retreat.spot(target, px, py)
+    local now = os.clock()
+    local old = Retreat.target
+    if old and now - old.at < 2 and (old.x - target.x)^2 + (old.y - target.y)^2 >= CONFIG.RAHU_SAFE_DIST^2 then
+        return old
+    end
+    if not World.map or not World.col then return nil end
+    local map = World.map
+    local width, height = map.w or 1536, map.h or 1536
+    local best, bestCost
+    local radius = CONFIG.RAHU_SAFE_DIST + 30
+    for _, extra in ipairs({ 0, 80, 160 }) do
+        for step = 0, 23 do
+            local angle = step * math.pi / 12
+            local x, y = target.x + math.cos(angle) * (radius + extra), target.y + math.sin(angle) * (radius + extra)
+            local cx, cy = math.floor(x / CONFIG.CELL), math.floor(y / CONFIG.CELL)
+            if x > 20 and y > 20 and x < width - 20 and y < height - 20 and not Nav.blocked(cx, cy) then
+                x, y = (cx + 0.5) * CONFIG.CELL, (cy + 0.5) * CONFIG.CELL
+                -- Nearest to us, and not through Rahu: a spot behind it costs more.
+                local cost = math.sqrt((x - px)^2 + (y - py)^2) + extra
+                local tx, ty = target.x - px, target.y - py
+                if (x - px) * tx + (y - py) * ty > 0 and tx * tx + ty * ty < (radius * 0.7)^2 then cost = cost + 400 end
+                if not bestCost or cost < bestCost then best, bestCost = { x = x, y = y }, cost end
+            end
+        end
+        if best then break end
+    end
+    if best then best.at = now end
+    Retreat.target = best
+    return best
+end
+
 function Hunt.fight(target)
     local now = os.clock()
     if not Hunt.target or Hunt.target.key ~= target.key then
@@ -10629,6 +11137,42 @@ function Hunt.fight(target)
     local giveUp = wyrm and CONFIG.WYRM_GIVE_UP or CONFIG.GIVE_UP
     local stall = wyrm and CONFIG.WYRM_STALL or CONFIG.FIGHT_STALL
     local range = wyrm and CONFIG.WYRM_RANGE or CONFIG.BOSS_RANGE
+    -- Rahu reflects our shots (and heals from them): stand out of our attack range.
+    local reflecting = wyrm and now < Reflect.untilAt
+    if reflecting then range = CONFIG.REFLECT_RANGE end
+    -- Low HP against Rahu: walk away until it is back (V2.2d).
+    local hp = myHealth()
+    if wyrm and hp then
+        -- Logged fight: HP jumps from 40% back to 100% in a moment (heals) while the venom
+        -- still runs, so coming back on HP alone walked straight into the next drop.
+        local stacks, venomLeft = myVenom()
+        if not CONFIG.RAHU_RETREAT then
+            Retreat.on = false
+        elseif not Retreat.on and (hp < CONFIG.RAHU_RETREAT_HP or stacks >= CONFIG.RAHU_VENOM_MAX) then
+            Retreat.on, Retreat.since, Retreat.used = true, now, Retreat.used + 1
+            Nav.reset()
+            Log.add(string.format("rahu: HP %.0f%%, venom %d stacks (%.0f s): walking away to heal",
+                hp * 100, stacks, venomLeft))
+            Dodge.log(string.format("RETREAT at HP %.0f%%, venom %d stacks %.1f s", hp * 100, stacks, venomLeft))
+        elseif Retreat.on and now - Retreat.since > 1.5 and ((hp >= CONFIG.RAHU_RETURN_HP and venomLeft <= 0)
+            or (now - Retreat.since > CONFIG.RAHU_RETREAT_MAX and hp >= 0.8 and stacks < CONFIG.RAHU_VENOM_MAX)) then
+            Retreat.on = false
+            Nav.reset()
+            Log.add(string.format("rahu: HP %.0f%%, venom %d after %.0f s, back in", hp * 100, stacks, now - Retreat.since))
+            Dodge.log(string.format("RETURN at HP %.0f%%, venom %d stacks %.1f s", hp * 100, stacks, venomLeft))
+        end
+        -- HP and venom in the dodge log: what hurts us can be read next to the attacks.
+        local venomKey = stacks * 100 + math.floor(venomLeft / 3)
+        if now - Retreat.logAt >= 1 and (not Retreat.lastHp or math.abs(hp - Retreat.lastHp) >= 0.02
+            or venomKey ~= Retreat.venomKey) then
+            Retreat.logAt, Retreat.lastHp, Retreat.venomKey = now, hp, venomKey
+            Dodge.log(string.format("hp %.0f%%, venom %d stacks %.0f s, %.0f from Rahu%s", hp * 100, stacks, venomLeft,
+                distanceTo(target.x, target.y), Retreat.on and " (retreating)" or ""))
+        end
+    elseif not wyrm then
+        Retreat.on = false
+    end
+    local retreating = wyrm and Retreat.on
     if now - Hunt.fightSince[target.key] > giveUp then
         Hunt.skipDef(target.def, "still alive after " .. giveUp .. " s")
         Hunt.dead[target.key] = true
@@ -10646,12 +11190,14 @@ function Hunt.fight(target)
 
     local distance = distanceTo(target.x, target.y)
     setStatus(wyrm and "Ritual boss fight" or "Boss fight",
-        string.format("%s, %.2f%% health, %.0f away.", target.name, health * 100, distance))
+        string.format("%s, %.2f%% health, %.0f away.%s", target.name, health * 100, distance,
+            (retreating and string.format(" Low HP (%.0f%%): healing away from it.", (hp or 0) * 100))
+            or (reflecting and " It reflects shots: holding fire.") or ""))
     local keep = range - CONFIG.BOSS_RANGE_SLACK * 2
     -- A wall between us and the boss eats our shots: find a spot with a clear line.
     local px, py = getPosition()
     local spot = nil
-    if px and distance <= range + 40 and not Sight.clear(px, py, target.x, target.y) then
+    if px and not retreating and distance <= range + 40 and not Sight.clear(px, py, target.x, target.y) then
         spot = Sight.find(target, range, keep)
     elseif Sight.spot and Sight.spot.key == target.key then
         Sight.spot = nil
@@ -10660,8 +11206,27 @@ function Hunt.fight(target)
     -- (or to reach the spot with a clear line).
     local goal = spot and { x = spot.x, y = spot.y, hold = 12 }
         or { x = target.x, y = target.y, hold = range, keep = keep }
+    local flooding = wyrm and now < (Dodge.floodUntil or 0)
+    local away = retreating and not flooding and px and Retreat.spot(target, px, py)
+    if away then goal = { x = away.x, y = away.y, hold = 12 } end
+    if flooding then goal = { x = tonumber(Ritual.CX) or 879, y = tonumber(Ritual.CY) or 626, hold = 40 } end
     if Dodge.step(goal) then
         status = status .. " Dodging " .. tostring(Dodge.reason) .. "."
+        return
+    end
+    if flooding then
+        status = status .. " Flood coming: to the arena middle."
+        Nav.go(goal.x, goal.y, 30)
+        return
+    end
+    if retreating then
+        if away and distance < CONFIG.RAHU_SAFE_DIST then
+            Nav.go(away.x, away.y, 10)
+        elseif not away then
+            moveToward(px - target.x, py - target.y)
+        else
+            releaseKeys()
+        end
         return
     end
     if spot then
@@ -11498,6 +12063,127 @@ function AfkReef.step(zone)
     return true
 end
 
+--==============================================================--
+-- SAFE ZONES, RAHU'S LINK, RAHU ONLY (V2.2)
+--==============================================================--
+
+-- The zone to stand in: the nearest one we can reach before it ends.
+function Shelter.pick()
+    local now, px, py = os.clock(), getPosition()
+    if not px then return nil end
+    local speed = Dodge.speed()
+    local best, bestDistance
+    for sid, entry in pairs(Shelter.zones) do
+        if now >= entry.untilAt then
+            Shelter.zones[sid] = nil
+        else
+            local reach = speed * math.max(0, entry.untilAt - now - 0.8) + 60
+            for _, point in ipairs(entry.list) do
+                local distance = math.sqrt((point[1] - px)^2 + (point[2] - py)^2)
+                if distance <= reach and (not best or distance < bestDistance) then
+                    best, bestDistance = { x = point[1], y = point[2], r = entry.r, sid = sid }, distance
+                end
+            end
+        end
+    end
+    return best, bestDistance
+end
+
+-- Into the nearest Safe Zone and stay in its middle. Returns true while it does.
+function Shelter.step()
+    Shelter.active = false
+    if not CONFIG.DODGE or not CONFIG.SHELTER or not next(Shelter.zones) then return false end
+    local zone, distance = Shelter.pick()
+    if not zone then return false end
+    Shelter.active = true
+    Hunt.seenAt = os.clock()
+    if Shelter.sid ~= zone.sid then
+        Shelter.sid = zone.sid
+        Shelter.used = (Shelter.used or 0) + 1
+        Nav.reset()
+        Dodge.log(string.format("safe zone %s: going to (%.0f, %.0f), %.0f away", zone.sid, zone.x, zone.y, distance))
+    end
+    -- The drawn zone is an ellipse r wide and 0.8 r high: the middle third is safe either way.
+    if distance <= zone.r * 0.35 then
+        releaseKeys()
+        setStatus("Safe Zone", "Standing in a Safe Zone until the boss skill ends.")
+    else
+        setStatus("Safe Zone", string.format("Going into a Safe Zone, %.0f away.", distance))
+        Nav.go(zone.x, zone.y, zone.r * 0.25)
+    end
+    return true
+end
+
+-- Rahu's life link: walk out of the box (TOUGH.link hw x hh) around it.
+function Escape.step()
+    Escape.active = false
+    if not CONFIG.DODGE or os.clock() >= Escape.untilAt then return false end
+    local id = Escape.bossId or (Rite.info and Rite.info.bossId)
+    local entity = id ~= nil and (Entities.get(id) or (Entities.views or {})[id]) or nil
+    local bx, by = entityPosition(entity)
+    local px, py = getPosition()
+    if not bx or not px then return false end
+    Escape.active = true
+    local link = type(TOUGH.link) == "table" and TOUGH.link or {}
+    local hw, hh = num(link.hw, 480) + CONFIG.LINK_PAD, num(link.hh, 270) + CONFIG.LINK_PAD
+    if math.abs(px - bx) > hw or math.abs(py - by) > hh then
+        releaseKeys()
+        setStatus("Rahu's link", "Out of its reach, waiting for the link to break.")
+        return true
+    end
+    -- The nearest way out: up/down (the box is lower than wide) or left/right.
+    local map = World.map or {}
+    local width, height = map.w or 1536, map.h or 1536
+    local options = {
+        { px, by - hh }, { px, by + hh }, { bx - hw, py }, { bx + hw, py },
+    }
+    local best, bestDistance
+    for _, point in ipairs(options) do
+        local x, y = point[1], point[2]
+        if x > 20 and y > 20 and x < width - 20 and y < height - 20
+            and not Nav.blocked(math.floor(x / CONFIG.CELL), math.floor(y / CONFIG.CELL)) then
+            local distance = math.abs(x - px) + math.abs(y - py)
+            if not best or distance < bestDistance then best, bestDistance = point, distance end
+        end
+    end
+    if not best then
+        moveToward(px - bx, py - by)
+    else
+        Nav.go(best[1], best[2], 10)
+    end
+    setStatus("Rahu's link", "Linked to Rahu: getting out of its reach.")
+    return true
+end
+
+-- RAHU_ONLY: nothing to fight or offer now. Not enough points: mine in the cave;
+-- else (no eyes, Tialis resting) wait at Tialis.
+local function rahuIdle(zone)
+    local _, why = Rite.goal()
+    local info = Rite.current() or {}
+    local bag = Rite.bag()
+    local short = (tonumber(info.pts) or 0) + bag.points < (tonumber(info.need) or NEED)
+    local phase = info.ph
+    -- No rock known in the cave: no mining for a while (no walking back and forth).
+    local noRocks = os.clock() - (Dig.noRocksAt or -math.huge) < 300
+    if short and phase ~= "rest" and CONFIG.MINE_WAIT and CONFIG.RITUAL ~= "join" and not noRocks then
+        if zone ~= Dig.ZONE then
+            if not Travel.to(Dig.ZONE) then setStatus("Going to mine", "Ore for Rahu: " .. tostring(why) .. ".") end
+            return
+        end
+        Dig.anchor = nil
+        Dig.waitText = "Ore for Rahu: " .. tostring(why) .. "."
+        if Dig.step() then return end
+        Dig.noRocksAt = os.clock()
+        Log.add("rahu: no rock known in the cave, waiting at Tialis for 5 min")
+    end
+    if zone ~= Ritual.ZONE then
+        if not Travel.to(Ritual.ZONE) then setStatus("Going to Tialis", tostring(why) .. ".") end
+        return
+    end
+    setStatus("Waiting for Rahu", "At Tialis: " .. tostring(why) .. ".")
+    if Nav.go(ORACLE.x, ORACLE.y, 30) then task.wait(0.15) end
+end
+
 local function step()
     if Me.dead then
         releaseKeys()
@@ -11505,7 +12191,10 @@ local function step()
             State.wasDead = true
             Hunt.deaths = Hunt.deaths + 1
             local target = Hunt.target
-            Log.add("died at " .. place() .. (target and (" fighting " .. target.name) or ""))
+            local lastHp = Retreat.lastHp
+            Log.add("died at " .. place() .. (target and (" fighting " .. target.name) or "")
+                .. (lastHp and string.format(" (last HP seen %.0f%%)", lastHp * 100) or ""))
+            Dodge.log("DIED at " .. place())
             if target then
                 Hunt.deathsBy[target.def] = (Hunt.deathsBy[target.def] or 0) + 1
                 if Hunt.deathsBy[target.def] >= CONFIG.DEATH_LIMIT then
@@ -11515,6 +12204,7 @@ local function step()
             end
             Hunt.reset()
             Dodge.clear()
+            Shelter.zones, Escape.untilAt, Reflect.untilAt, Retreat.on = {}, 0, 0, false
             Dig.current, Dig.target = nil, nil
         end
         setStatus("You died", "Waiting to wake up at the Waystone.")
@@ -11537,6 +12227,7 @@ local function step()
         State.zone = zone
         Hunt.reset()
         Dodge.clear()
+        Shelter.zones, Escape.untilAt, Reflect.untilAt, Retreat.on = {}, 0, 0, false
         Nav.reset()
         Dig.current, Dig.target = nil, nil
         Travel.refused = 0
@@ -11547,6 +12238,16 @@ local function step()
         releaseKeys()
         setStatus("Level too low", "The sea maps need Lv " .. CONFIG.MIN_LEVEL .. ".")
         task.wait(1)
+        return
+    end
+
+    -- Safe Zones and Rahu's link come before everything else.
+    if SEA[zone] and Shelter.step() then
+        Dig.stop(true)
+        return
+    end
+    if zone == Ritual.ZONE and Escape.step() then
+        Dig.stop(true)
         return
     end
 
@@ -11570,6 +12271,10 @@ local function step()
     -- Tialis' ritual: offer, or find the Wyrm.
     if ritual and Rite.step(zone) then
         Link.activeAt = os.clock()
+        return
+    end
+    if CONFIG.RAHU_ONLY then
+        rahuIdle(zone)
         return
     end
 
@@ -12104,7 +12809,8 @@ local function updateDisplay()
     for def, untilAt in pairs(Hunt.skip) do
         if untilAt > os.clock() then table.insert(skipped, bossName(def)) end
     end
-    UI.deaths.Text = string.format("Deaths %d  |  Dodged %d, hit %d", Hunt.deaths, Dodge.dodged, Dodge.hits)
+    UI.deaths.Text = string.format("Deaths %d  |  Dodged %d, hit %d, safe zones %d, heal breaks %d", Hunt.deaths, Dodge.dodged,
+        Dodge.hits, Shelter.used or 0, Retreat.used)
         .. (#skipped > 0 and ("  |  Skipping: " .. table.concat(skipped, ", ")) or "")
     UI.event.Text = Track.last
     local ritualText, ritualReady = Rite.text()
@@ -12191,7 +12897,7 @@ Hooks.seaAfkStart = function() startFarm("afk") end
 Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
 Hooks.seaAfkRunning = function() return running and Link.afk == true end
 Hooks.seaAfkStatus = function() return stage, status end
-print("[Pixel Empire] Sea Boss Farm V2.1 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.2 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -18575,4 +19281,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V2.5" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V2.6" or "Auto Raid + Tower V1.3") .. " loaded")
