@@ -1,12 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V3.0
+-- PIXEL EMPIRE | ALL IN ONE V3.2
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V15.0        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
---   AFK     : AFK Farm V2.4          Sea     : Sea Boss Farm V2.2 (+ ritual, mining, dodge, Safe Zones, Rahu)
---   Mine    : Auto Mine V1.4         Forge   : Auto Reforge V1.0
+--   AFK     : AFK Farm V2.5          Sea     : Sea Boss Farm V2.3 (+ ritual, mining, dodge, Safe Zones, Rahu)
+--   Mine    : Auto Mine V1.5         Forge   : Auto Reforge V1.0
 --             (V1.3: switch "Statlock bosses": while mining, a trip to the bosses of
 --              Gilded Glass, Mossbound and Duskhollow, only when all 3 are up)
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
@@ -6374,6 +6374,11 @@ local AfkMod = (function()
 -- statlock); the AFK Farm still hunts these maps as before. During a trip only
 -- these three maps are hunted. Route: Roman Port -> O4 -> O6 -> O7.
 --
+-- V2.5: statlock = every boss AND mini-boss. Outer Port and Sunken too with the Mine
+-- tab switch "Dangerous areas". Trip when 2+ are up (or 1 and no other due soon); one
+-- sweep along the row, the shorter side first; home by the Roman Port when next door.
+-- The Town fountain may also use the paid warp (50,000 gold) when the free one is shut.
+--
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
 --==============================================================--
@@ -6454,12 +6459,18 @@ local MAP_NAMES = {
     RP1 = "Outer Port", RP2 = "Sunken", RPT = "Roman Port", Town = "Town",
     E5 = "Ashveil Badlands", S6 = "The Crimson Deep", N6 = "Rimeveil Abyss", CV1 = "Tidegrave Caverns",
 }
--- Statlock trip (V2.4, All in One: Mine tab "Statlock bosses"): the bosses of these
--- three maps (one boss slot each, the normal AFK Farm slots).
-local STAT = { O4 = true, O6 = true, O7 = true }
-local STAT_ZONES = { "O4", "O6", "O7" }
--- The walk from the Roman Port.
-local STAT_ROUTE = { "RPT", "O4", "O6", "O7" }
+-- Statlock trip (V2.5, All in One: Mine tab "Statlock bosses"): every boss and mini-boss
+-- of these maps. Outer Port and Sunken only with the Mine tab switch "Dangerous areas"
+-- (StatOpts.danger, filled in by the build).
+local STAT_SAFE = { O4 = true, O6 = true, O7 = true }
+local STAT_RISKY = { RP1 = true, RP2 = true }
+local StatOpts = {
+    danger = function() return Hooks.statDanger ~= nil and Hooks.statDanger() == true end,
+}
+local function statDanger() return StatOpts ~= nil and StatOpts.danger() == true end
+local STAT = setmetatable({}, { __index = function(_, zone)
+    return STAT_SAFE[zone] or (statDanger() and STAT_RISKY[zone]) or nil
+end })
 local Stat = { trip = false, done = false, why = "", checkAt = 0, startedAt = 0, phase = nil, info = "" }
 -- All in One only: { get, set } for the trips to the sea bosses (Tidegrave
 -- Caverns, Aurelian Reef). Filled in by the build; the window then shows a switch.
@@ -6733,10 +6744,6 @@ do
             end
         end
         addSlot(mini, spawns.miniBosses)
-    end
-    -- Statlock maps: their normal boss slot (the boss is rolled at spawn) counts for the trip.
-    for _, slot in ipairs(Timer.slots) do
-        if STAT[slot.zone] and not slot.mini then slot.statlock = true end
     end
 end
 
@@ -7824,6 +7831,24 @@ function Travel.portOpen()
     return Player:GetAttribute("RpOpen") == true
 end
 
+-- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
+-- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
+-- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
+-- Returns the way, or nil and why not.
+local PORT_FEE = 50000
+pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
+function Travel.portWarp()
+    local data = type(Store.data) == "table" and Store.data or {}
+    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
+    if not (type(data.regions) == "table" and data.regions.RPT == true) then
+        return nil, "the Roman Port was never visited: walk there once from the south"
+    end
+    if (tonumber(data.gold) or 0) < PORT_FEE then
+        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
+    end
+    return "paid"
+end
+
 -- A request that moves us to another map, at most once per 2.5 seconds.
 function Travel.request(name)
     if os.clock() - Travel.requestAt < 2.5 then return end
@@ -7936,9 +7961,10 @@ function Travel.to(target)
         -- The fountain leads to the Roman Port, or back to the last waystone.
         local back = Player:GetAttribute("WsReturn")
         local direct = type(back) == "string" and baseZone(back) == target and Travel.refused < 3
-        if not direct and not Travel.portOpen() then
+        local way, why = Travel.portWarp()
+        if not direct and not way then
             releaseKeys()
-            setStatus("Cannot travel", "Make an offering at the Roman Port fountain first. It opens the free warp.")
+            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
             return false
         end
         setStatus(stage, "Walking to the fountain in Town.")
@@ -8018,7 +8044,7 @@ function Hunt.find()
             local x, y = entityPosition(entity)
             local gone = slot and Timer.isGone(slot, entity.def)
             local hard = not mini and not Timer.wanted(slot and slot.zone or getZone())
-            if x and y and not avoid and not gone and not hard and (CONFIG.KILL_MINIS or not mini) then
+            if x and y and not avoid and not gone and not hard and (CONFIG.KILL_MINIS or Stat.trip or not mini) then
                 local distance = distanceTo(x, y)
                 if Hunt.target and Hunt.target.key == key then distance = -1 end
                 if not best or distance < bestDistance then
@@ -8142,7 +8168,7 @@ function Hunt.step(zone)
 
     -- Bosses are visible from far away (seen at 826). From the farm spot we see
     -- every arena of Sunken Ruins, and from the middle of a map all of it.
-    if zone == CONFIG.AFK_ZONE or not Timer.zoneLive(zone) then return false end
+    if (zone == CONFIG.AFK_ZONE and not Stat.trip) or not Timer.zoneLive(zone) then return false end
     -- Only "due" left (an old timer ran out, no warn or spawn seen): just after a kill
     -- on this map we already see its arenas, so do not walk to the middle to wait.
     local sure = false
@@ -8215,25 +8241,35 @@ pcall(function()
 end)
 
 --==============================================================--
--- STATLOCK TRIP (V2.3/V2.4, All in One: Mine tab "Statlock bosses")
--- The bosses of Gilded Glass Palace (O4), Mossbound Tribunal (O6) and Duskhollow
--- (O7) drop Stat Lock Stones. While mining, the Director asks Stat.wants(); when the
--- timers say all three should be up, it stops the mining and starts this trip:
---   1. read Leefaan (cave -> back gate -> Roman Port, or Town);
---   2. not all three up: done, back to mining (next check when the last one is due);
---   3. all three up: go there (Town fountain "wsReturn" when the Waystone return
---      is one of the three maps, else walk Roman Port -> O4 -> O6 -> O7), kill each boss, then leave by the Waystone (the return point
---      is then one of the three maps, so the next trip is quick) and go back to mining.
+-- STATLOCK TRIP (V2.5, All in One: Mine tab "Statlock bosses")
+-- Every boss and mini-boss drops Stat Lock Stones. The land maps lie in one row:
+--   Sunken (RP2) - Outer Port (RP1) - Roman Port - Gilded Glass (O4) - Mossbound (O6) - Duskhollow (O7)
+-- O4, O6 and O7 always; Outer Port and Sunken only with the Mine tab switch "Dangerous
+-- areas" (Tidegrave and Aurelian then go to the Sea page, see the Director).
+-- While mining, the Director asks Stat.wants() (timers only, no walking):
+--   2+ bosses/minis up (or due), or 1 up and nothing else due within STAT_BATCH s.
+-- Then this trip:
+--   1. read Leefaan (cave -> back gate -> Roman Port);
+--   2. nothing up: done, back to mining;
+--   3. else one sweep: the shorter side of the Roman Port first, then the other side,
+--      never back and forth. On each map: the bosses, then the mini-boss (alive, announced
+--      or "ready": its spot is visited, STAT_MINI_WAIT s at most);
+--   4. home: next to the Roman Port walk there (Nerio is there), else the Waystone.
 -- A death ends the trip.
 --==============================================================--
 
 local STAT_RECHECK = 120       -- at least this long between two Leefaan checks
-local STAT_NOT_LISTED = 1800   -- Leefaan does not list a map: ask again only after this
+local STAT_NOT_LISTED = 1800   -- timers this old (or never read): a check trip
+local STAT_BATCH = 240         -- 1 up and another due within this: wait for both
+local STAT_MINI_WAIT = 40      -- at a mini-boss spot that is "ready": wait this long at most
+
+local function chainIndex(zone) return table.find(CHAIN, zone) end
+local PORT_INDEX = chainIndex("RPT")
 
 function Stat.slots()
     local list = {}
     for _, slot in ipairs(Timer.slots) do
-        if slot.statlock then table.insert(list, slot) end
+        if STAT[slot.zone] then table.insert(list, slot) end
     end
     return list
 end
@@ -8243,64 +8279,89 @@ local function statUp(slot)
     return slot.state == "up" or slot.state == "warn" or slot.state == "ready"
 end
 
--- "O4 up, O6 12:30, O7 ?" for logs and the Mine tab.
-function Stat.summary()
-    local parts = {}
+-- Worth a trip: a boss alive, announced or due (timer ran out); a mini-boss only when
+-- alive or announced (a "ready" one is visited when we are on its map anyway).
+local function statLive(slot)
+    local state = Timer.state(slot)
+    if state == "missing" then return false end
+    if slot.mini then return state == "alive" or state == "soon" end
+    return state == "alive" or state == "soon" or state == "due"
+end
+
+-- On its map: the same, plus a "ready" mini-boss with a known spot.
+local function statHere(slot)
+    if statLive(slot) then return true end
+    return slot.mini and slot.x ~= nil and slot.state == "ready" and Timer.state(slot) ~= "missing"
+end
+
+local function statName(slot)
+    return slot.zone .. (slot.mini and " mini" or (slot.id ~= "boss" and (" " .. slot.id) or ""))
+end
+
+-- Live slots now, and slots due within STAT_BATCH seconds.
+function Stat.count()
+    local now, up, soon = os.clock(), 0, 0
     for _, slot in ipairs(Stat.slots()) do
-        local state, text = Timer.state(slot), nil
-        if statUp(slot) then
-            text = "up"
-        elseif state == "waiting" then
-            local left = math.max(0, math.ceil(slot.readyAt - os.clock()))
-            text = string.format("%d:%02d", left // 60, left % 60)
-        elseif state == "due" then
-            text = "due"
-        elseif state == "missing" then
-            text = "skipped"
-        else
-            text = "?"
+        if statLive(slot) then
+            up = up + 1
+        elseif slot.readyAt and slot.readyAt - now <= STAT_BATCH and Timer.state(slot) == "waiting"
+            and not slot.mini then
+            soon = soon + 1
         end
-        table.insert(parts, slot.zone .. " " .. text)
     end
-    return table.concat(parts, ", ")
+    return up, soon
+end
+
+-- "up: O4, O6 mini | next O7 4:10" for logs and the Mine tab.
+function Stat.summary()
+    local now, up, nextSlot = os.clock(), {}, nil
+    for _, slot in ipairs(Stat.slots()) do
+        if statLive(slot) then
+            table.insert(up, statName(slot))
+        elseif slot.readyAt and Timer.state(slot) == "waiting" and (not nextSlot or slot.readyAt < nextSlot.readyAt) then
+            nextSlot = slot
+        end
+    end
+    local text = #up > 0 and ("up: " .. table.concat(up, ", ")) or "none up"
+    if nextSlot then
+        local left = math.max(0, math.ceil(nextSlot.readyAt - now))
+        text = text .. string.format(" | next %s %d:%02d", statName(nextSlot), left // 60, left % 60)
+    end
+    return text
 end
 
 -- Asked by the Director while mining: is a trip (first a Leefaan check) worth it now?
 function Stat.wants()
     if Stat.trip or os.clock() < Stat.checkAt then return false end
-    local all = true
-    for _, slot in ipairs(Stat.slots()) do
-        local state = Timer.state(slot)
-        if state == "unknown" then
-            -- Never read: a check trip. Read but not listed by Leefaan: ask again later.
-            if not Timer.updatedAt or os.clock() - Timer.updatedAt > STAT_NOT_LISTED then
-                return true, "statlock timers not read yet"
-            end
-            all = false
-        end
-        if not (state == "alive" or state == "soon" or state == "due") then all = false end
+    if not Timer.updatedAt or os.clock() - Timer.updatedAt > STAT_NOT_LISTED then
+        return true, "statlock timers not read yet (or old)"
     end
-    return all, "all 3 statlock bosses should be up (" .. Stat.summary() .. ")"
+    local up, soon = Stat.count()
+    if up >= 2 then return true, up .. " statlock bosses up (" .. Stat.summary() .. ")" end
+    if up == 1 and soon == 0 then return true, "1 statlock boss up, no other soon (" .. Stat.summary() .. ")" end
+    return false
 end
 
 -- What the Mine tab shows under the switch.
 function Stat.status()
-    if Stat.trip then return "On the trip: " .. tostring(Stat.phase) end
+    if Stat.trip then return "On the trip: " .. tostring(Stat.phase) .. " | " .. Stat.summary() end
     local left = Stat.checkAt - os.clock()
     local text = Stat.summary()
-    if left > 0 then text = text .. string.format("  |  check in %d:%02d", left // 60, math.floor(left % 60)) end
+    if left > 0 then text = text .. string.format(" | check in %d:%02d", left // 60, math.floor(left % 60)) end
     return text
 end
 
 function Stat.start()
     Stat.trip, Stat.done, Stat.why = true, false, ""
-    Stat.startedAt, Stat.phase = os.clock(), "check"
-    Log.add("statlock trip start at " .. place() .. ": " .. Stat.summary())
+    Stat.startedAt, Stat.phase, Stat.dir, Stat.miniAt = os.clock(), "check", nil, nil
+    Log.add("statlock trip start at " .. place() .. (statDanger() and " (dangerous areas on)" or "")
+        .. ": " .. Stat.summary())
 end
 
 function Stat.finish(why)
     Log.add("statlock trip done: " .. why .. " (" .. Stat.summary() .. ")")
     Stat.trip, Stat.done, Stat.why, Stat.phase = false, true, why, nil
+    Stat.checkAt = math.max(Stat.checkAt, os.clock() + STAT_RECHECK)
     Hunt.reset()
     Nav.reset()
     Dodge.clear()
@@ -8310,20 +8371,6 @@ function Stat.finish(why)
     running, touring = false, false
     session = session + 1
     setStatus("Statlock trip done", why)
-end
-
--- The next Leefaan check: when the last boss that is not up should be back.
-function Stat.planNext()
-    local now = os.clock()
-    local at = now + STAT_RECHECK
-    for _, slot in ipairs(Stat.slots()) do
-        if slot.state == "unknown" then
-            at = math.max(at, now + STAT_NOT_LISTED)
-        elseif not statUp(slot) and slot.readyAt then
-            at = math.max(at, slot.readyAt + 5)
-        end
-    end
-    Stat.checkAt = at
 end
 
 -- Through a gate that asks for a confirm (the cave's back gate to the Roman Port).
@@ -8350,42 +8397,47 @@ function Stat.confirmGate(to)
     return false
 end
 
--- The Waystone return point is one of the three maps: Town's fountain goes there.
+-- The map the Waystone return of Town's fountain leads to (nil when not on the row).
 local function statReturn()
     local back = Player:GetAttribute("WsReturn")
-    return type(back) == "string" and STAT[baseZone(back)] == true
+    local zone = type(back) == "string" and baseZone(back) or nil
+    return zone and chainIndex(zone) and zone or nil
 end
 
--- One step towards a statlock map (or the Roman Port for the check).
+-- One step towards a map of the row.
 function Stat.travel(target)
     local zone = getZone()
     if zone == target then return true end
     setStatus("Statlock trip", "Going to " .. (MAP_NAMES[target] or target) .. ".")
+    local to = chainIndex(target)
+    local back = statReturn()
+    local backGain = back and to and math.abs(PORT_INDEX - to) - math.abs(chainIndex(back) - to) or 0
     if zone == "Town" then
-        local direct = STAT[target] and statReturn() and Travel.refused < 3
-        if not direct and not Travel.portOpen() then
-            Stat.finish("the Roman Port warp is not open (make an offering at the fountain)")
+        local direct = backGain > 0 and Travel.refused < 3
+        local way, why = Travel.portWarp()
+        if not direct and not way then
+            Stat.finish("Roman Port fountain: " .. tostring(why))
             return false
         end
-        setStatus("Statlock trip", direct and "Fountain: back to the Waystone of "
-            .. tostring(MAP_NAMES[baseZone(Player:GetAttribute("WsReturn"))]) .. "." or "Fountain: to the Roman Port.")
+        setStatus("Statlock trip", direct and ("Fountain: back to the Waystone of " .. tostring(MAP_NAMES[back] or back) .. ".")
+            or (way == "paid" and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).") or "Fountain: to the Roman Port."))
         if Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
             Travel.request(direct and "wsReturn" or "rpGo")
         end
         return false
     end
-    if zone == "CV1" then
-        if not Stat.confirmGate("RPT") then Travel.waystone() end
+    if zone == "CV1" or zone == "UW1" then
+        if zone == "UW1" or not Stat.confirmGate("RPT") then Travel.waystone() end
         return false
     end
-    local from, to = table.find(STAT_ROUTE, zone), table.find(STAT_ROUTE, target)
+    local from = chainIndex(zone)
     if from and to then
-        -- Far from the three maps but the Waystone return is one of them: Waystone + fountain.
-        if STAT[target] and not STAT[zone] and statReturn() and to - from > 2
+        -- Far away and the Waystone return lies much closer: Waystone + fountain.
+        if back and math.abs(from - to) - math.abs(chainIndex(back) - to) > 2
             and type(World.map.waystone) == "table" then
             Travel.waystone()
         else
-            Travel.walk(STAT_ROUTE[from + (to > from and 1 or -1)])
+            Travel.walk(CHAIN[from + (to > from and 1 or -1)])
         end
         return false
     end
@@ -8393,39 +8445,106 @@ function Stat.travel(target)
     return false
 end
 
--- The next of the three maps that still has a boss, nearest along the route first.
+-- Maps of the row that still have something for us (by row index).
+function Stat.liveIndexes(zone)
+    local list = {}
+    for _, slot in ipairs(Stat.slots()) do
+        local index = chainIndex(slot.zone)
+        if index and (statLive(slot) or (slot.zone == zone and statHere(slot))) then list[index] = true end
+    end
+    return list
+end
+
+-- The next map: one sweep. Both sides have work: the side whose far end is nearer first
+-- (it is walked twice), then the other side; never back and forth.
 function Stat.nextStop(zone)
-    local here = table.find(STAT_ROUTE, zone) or 1
-    local best, bestDistance
-    for _, candidate in ipairs(STAT_ZONES) do
-        if Timer.zoneLive(candidate) then
-            local distance = math.abs((table.find(STAT_ROUTE, candidate) or 1) - here)
-            if not best or distance < bestDistance then best, bestDistance = candidate, distance end
+    local here = chainIndex(zone) or PORT_INDEX
+    local live = Stat.liveIndexes(zone)
+    local low, high
+    for index in pairs(live) do
+        if index ~= here then
+            low = (not low or index < low) and index or low
+            high = (not high or index > high) and index or high
         end
     end
-    return best
+    if not low then return nil end
+    if not Stat.dir then
+        if high < here then
+            Stat.dir = -1
+        elseif low > here then
+            Stat.dir = 1
+        else
+            Stat.dir = (here - low) <= (high - here) and -1 or 1
+        end
+        Log.add(string.format("statlock route from %s: %s first", zone, Stat.dir < 0 and "west (Outer Port side)" or "east (O4 side)"))
+    end
+    local best
+    for index in pairs(live) do
+        if index ~= here and (index - here) * Stat.dir > 0 then
+            if not best or math.abs(index - here) < math.abs(best - here) then best = index end
+        end
+    end
+    if not best then
+        Stat.dir = -Stat.dir
+        Log.add("statlock route: turning to the other side")
+        for index in pairs(live) do
+            if index ~= here and (not best or math.abs(index - here) < math.abs(best - here)) then best = index end
+        end
+    end
+    return CHAIN[best]
+end
+
+-- A mini-boss of this map that is up or "ready": go to its spot and wait a little.
+-- Returns true while busy with it.
+function Stat.miniStep(zone)
+    local now = os.clock()
+    for _, slot in ipairs(Stat.slots()) do
+        if slot.zone == zone and slot.mini and statHere(slot) then
+            -- Its spot from the map's monster zones; unknown: the middle of the map.
+            local x = slot.x or (World.map.w or 1536) / 2
+            local y = slot.y or (World.map.h or 1536) / 2
+            local distance = distanceTo(x, y)
+            if distance > 60 then
+                setStatus("Statlock trip", string.format("%s mini-boss: walking to its spot, %.0f away.", MAP_NAMES[zone] or zone, distance))
+                Nav.go(x, y, 40)
+                Stat.miniAt = nil
+                return true
+            end
+            Stat.miniAt = Stat.miniAt or now
+            local patience = (Timer.state(slot) == "alive" or Timer.state(slot) == "soon") and 120 or STAT_MINI_WAIT
+            if now - Stat.miniAt < patience then
+                releaseKeys()
+                setStatus("Statlock trip", string.format("%s mini-boss: waiting at its spot (%d s).", MAP_NAMES[zone] or zone,
+                    math.floor(patience - (now - Stat.miniAt))))
+                return true
+            end
+            Stat.miniAt = nil
+            slot.skipUntil = now + CONFIG.RECHECK
+            Log.add("statlock: no mini-boss at its spot on " .. zone .. ", skipped")
+        end
+    end
+    return false
 end
 
 function Stat.step(zone)
     if Stat.phase == "check" then
         -- Fresh timers from this trip: decide.
         if Timer.updatedAt and Timer.updatedAt >= Stat.startedAt then
-            local up, listed = 0, 0
+            local up = 0
             for _, slot in ipairs(Stat.slots()) do
-                if slot.state ~= "unknown" then listed = listed + 1 end
-                if statUp(slot) then up = up + 1 end
+                if statUp(slot) and Timer.state(slot) ~= "missing" and (not slot.mini or slot.state ~= "ready") then
+                    up = up + 1
+                end
             end
-            Stat.planNext()
-            if up < 3 then
-                if listed < 3 then Log.add("Leefaan did not list every statlock map") end
-                Stat.finish(string.format("only %d of 3 statlock bosses up (%s)", up, Stat.summary()))
+            if up == 0 then
+                Stat.finish("no statlock boss up (" .. Stat.summary() .. ")")
                 return
             end
             Stat.phase = "hunt"
-            Log.add("statlock: all 3 up, going (" .. Stat.summary() .. ")")
+            Log.add("statlock: " .. up .. " up, going (" .. Stat.summary() .. ")")
             return
         end
-        -- Already on one of the three maps (or on the way): no need for Leefaan.
+        -- Already on a map of the trip: no need for Leefaan.
         if STAT[zone] then
             Stat.phase = "hunt"
             return
@@ -8448,21 +8567,25 @@ function Stat.step(zone)
     end
 
     if Stat.phase == "hunt" then
-        if STAT[zone] and Hunt.step(zone) then return end
+        if STAT[zone] and (Hunt.step(zone) or Stat.miniStep(zone)) then return end
         local stop = Stat.nextStop(zone)
         if stop then
             Stat.travel(stop)
             return
         end
         Stat.phase = "home"
-        Log.add("statlock: all three maps done, leaving by the Waystone")
+        Log.add("statlock: nothing left on the row, going home from " .. zone)
     end
 
-    -- Home: the Waystone of the map we are on, so the return point stays here.
-    if zone == "Town" then
-        Stat.checkAt = math.max(Stat.checkAt, os.clock() + STAT_RECHECK)
-        Stat.planNext()
+    -- Home: the Roman Port (Nerio, back to the cave) when it is next door, else the Waystone.
+    local here = chainIndex(zone)
+    if zone == "RPT" or zone == "Town" then
         Stat.finish("statlock bosses done")
+        return
+    end
+    if here and math.abs(here - PORT_INDEX) <= 1 then
+        setStatus("Statlock trip", "Done, walking back to the Roman Port.")
+        Travel.walk("RPT")
         return
     end
     setStatus("Statlock trip", "Done here, walking to the Waystone.")
@@ -8492,7 +8615,6 @@ local function onDeath()
     Log.add("died at " .. place() .. ", death " .. Hunt.deaths[zone] .. " on this map")
     if Stat.trip then
         if fighting then Hunt.avoid(fighting, "died on the statlock trip") end
-        Stat.planNext()
         Stat.finish("died at " .. place())
         return
     end
@@ -9112,7 +9234,7 @@ Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
 -- The Mine tab shows the statlock timers under its switch.
 Hooks.statStatus = function() return Stat.status() end
 Hooks.statNeedRead = function() return Timer.updatedAt == nil end
-print("[Pixel Empire] AFK Farm V2.3 module loaded")
+print("[Pixel Empire] AFK Farm V2.5 module loaded")
 
 return {
     start = startFarm,
@@ -9137,7 +9259,7 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V2.2
+-- PIXEL EMPIRE | SEA BOSS FARM V2.3
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -9195,6 +9317,11 @@ local SeaMod = (function()
 --     Walks to the reef, offers at Tialis (ore up to the "Ritual" switch, COMMON
 --     there), fights and dodges. Not enough points: mines in the cave (switch
 --     "Mine while waiting"); no eyes or Tialis resting: waits at Tialis.
+--
+-- V2.3: Roman Port bridge walked with the analog touch stick on a computed lane (it got
+-- stuck there); the Town fountain may use the paid warp (50,000 gold). All in One: statlock
+-- trip from the Mine tab ("Dangerous areas" on): startFarm("stat") hunts every boss,
+-- mini-boss and roaming boss of both sea maps, no ritual, no mining; Link.statWants().
 --
 -- How it finds bosses:
 --   * the boss timers, read at Leefaan in Town like the AFK farm of autofull.lua
@@ -9407,6 +9534,8 @@ local function bossName(def)
 end
 
 local function wanted(kind)
+    -- Statlock trip from the Mine tab (V2.3): every boss, mini-boss and roaming boss.
+    if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
     if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
     if CONFIG.RAHU_ONLY then return kind == "wyrm" end
@@ -9419,6 +9548,7 @@ local function wanted(kind)
 end
 
 local function mapAllowed(zone)
+    if Link.stat then return SEA[zone] == true end
     if CONFIG.MAPS == "cave" then return zone == "CV1" end
     if CONFIG.MAPS == "reef" then return zone == "UW1" end
     return SEA[zone] == true
@@ -9590,7 +9720,17 @@ local function holdKey(name, state)
     pcall(function() VIM:SendKeyEvent(state, keyCodes[name], false, game) end)
 end
 
+-- The bridge walk (Travel.lane) steers with the game's touch stick (Me.touch, analog):
+-- every other move takes it back.
+local function clearTouch()
+    if Me.touchByScript then
+        Me.touchByScript = nil
+        pcall(function() Me.touch = Vector2.zero end)
+    end
+end
+
 local function releaseKeys()
+    clearTouch()
     for name in pairs(keyCodes) do holdKey(name, false) end
 end
 
@@ -9600,6 +9740,7 @@ local function forceReleaseKeys()
 end
 
 local function moveToward(dx, dy)
+    clearTouch()
     local horizontal = math.abs(dx) > CONFIG.AXIS_DEADZONE
     local vertical = math.abs(dy) > CONFIG.AXIS_DEADZONE
     holdKey("A", horizontal and dx < 0)
@@ -9950,34 +10091,92 @@ local function request(kind, name, data)
     end
 end
 
--- Roman Port: the bridge to Nerio's pier is one lane (y 624-656) with two barrels
--- at its east end (1110,638 and 1124,644). The gap is about one unit wide, too
--- narrow for the path grid, so the bridge is walked along fixed points.
+-- Roman Port: the bridge to Nerio's pier (V1.4c / V2.2h, from the map data 147_RPT and
+-- Units.PLAYER_RADIUS = 5). Walls y 616-624 and 656-664 for x 992-1112, so the middle of
+-- our body must stay at y 629-651 there. A barrel at (1110, 638) r 5 leaves only y 648-651
+-- beside it, and a barrel at (1124, 644) r 5 is passed below (y >= 654). The walk keys
+-- had a dead zone of 2.5: entering at y 652 pushed into the wall corner for ever, and past
+-- x 1112 the path finder walked straight into the second barrel. So the bridge is walked
+-- here with the game's analog touch stick (Me.touch), holding the lane line laneY(x).
+local BRIDGE = { west = 962, east = 1134, from = 948, to = 1152, band = 22 }
+
+-- The line with the most room on both sides (computed from those walls and barrels): at
+-- x 1116 (wall corner 1112,656 and the second barrel) there is only about 1 unit to spare.
+local LANE_LINE = { { 1113, 649.4 }, { 1114, 649.8 }, { 1115, 650.6 }, { 1116, 651.5 }, { 1117, 652.6 },
+    { 1118, 653.7 }, { 1119, 655 }, { 1120, 656.2 }, { 1124, 657 }, { 1130, 659 } }
+
+local function laneY(x)
+    if x <= LANE_LINE[1][1] then return 649.5 end
+    for index = 2, #LANE_LINE do
+        local a, b = LANE_LINE[index - 1], LANE_LINE[index]
+        if x <= b[1] then return a[2] + (b[2] - a[2]) * (x - a[1]) / (b[1] - a[1]) end
+    end
+    return LANE_LINE[#LANE_LINE][2]
+end
+
 -- Returns true while it walks the bridge.
-local LANE = { { 972, 650 }, { 1113, 650 }, { 1120, 655 }, { 1140, 662 } }
 function Travel.lane(x, y)
     if getZone() ~= "RPT" then return false end
     local px, py = getPosition()
     if not px or not py then return false end
     local function pier(ax, ay) return ax > 1112 and ay > 600 and ay < 690 end
-    local onBridge = px > 984 and px <= 1112 and py > 616 and py < 664
     local east = pier(x, y)
-    if not onBridge and pier(px, py) == east then return false end
-    local from, to, step = 1, #LANE, 1
-    if not east then from, to, step = #LANE, 1, -1 end
-    for index = from, to, step do
-        local point = LANE[index]
-        if (east and point[1] > px + 3) or (not east and point[1] < px - 3) then
-            if index == from and not onBridge then
-                Nav.go(point[1], point[2], 4)
-            else
-                Nav.reset()
-                moveToward(point[1] - px, point[2] - py)
-            end
-            return true
-        end
+    local onLane = px > BRIDGE.from and px < BRIDGE.to and math.abs(py - laneY(px)) < BRIDGE.band
+    if not onLane then
+        clearTouch()
+        if pier(px, py) == east then return false end
+        -- To the mouth of the bridge on our side first.
+        local mx = east and BRIDGE.west or BRIDGE.east + 6
+        Nav.go(mx, laneY(mx), 4)
+        return true
     end
-    return false
+    if (east and px >= BRIDGE.east) or (not east and px <= BRIDGE.west) then
+        Travel.laneState = nil
+        clearTouch()
+        return false
+    end
+    Nav.reset()
+    local now = os.clock()
+    local lane = Travel.laneState
+    if not lane or now - lane.calledAt > 1 then
+        lane = { x = px, y = py, movedAt = now, back = 0 }
+        Travel.laneState = lane
+    end
+    lane.calledAt = now
+    if (px - lane.x)^2 + (py - lane.y)^2 >= 4 then
+        lane.x, lane.y, lane.movedAt = px, py, now
+    elseif now - lane.movedAt > 1.2 then
+        -- Still caught: a step back, then line up again.
+        lane.backUntil, lane.movedAt = now + 0.3, now
+        Log.add(string.format("bridge: stuck at (%.1f, %.1f), lane y %.1f: a step back", px, py, laneY(px)))
+    end
+    local dy = laneY(px) - py
+    local forward = east and 1 or -1
+    if now < (lane.backUntil or 0) then forward = -forward end
+    -- One tick moves about speed x 0.06 at full stick: the gain and the speed through the
+    -- narrow part follow it, so no tick jumps past the line (checked in a simulation at
+    -- speed 45-160 with ticks of 0.05-0.09 s).
+    local derived = type(Store.data) == "table" and Store.data.derived
+    local tickStep = math.clamp(derived and tonumber(derived.move) or 66, 30, 160) * 0.06
+    local gain = math.min(0.45, 0.6 / tickStep)
+    -- Not lined up at the narrow part yet: line up first, do not push into the wall.
+    local mouth = (east and px < 990 and px > 978) or (not east and px > 1118 and px < 1130)
+    if px > 1098 and px < 1132 then forward = forward * math.min(0.6, 1.2 / tickStep) end
+    local side
+    if mouth and math.abs(dy) > 1.5 then
+        forward = 0
+        side = math.sign(dy) * math.max(math.abs(dy) * gain, math.min(0.3, 1 / tickStep))
+    else
+        -- Follow the slope of the line and correct the offset.
+        local slope = laneY(px + 0.5) - laneY(px - 0.5)
+        side = math.clamp(slope * forward + dy * gain, -1, 1)
+    end
+    -- The stick is analog: a small offset gives a small sideways step (the keys moved
+    -- 3+ units a tick, as much as the whole gap beside the first barrel).
+    releaseKeys()
+    Me.touch = Vector2.new(forward, side)
+    Me.touchByScript = true
+    return true
 end
 
 function Travel.waystone()
@@ -10025,6 +10224,24 @@ function Travel.nerio()
     if Nav.go(x, y, CONFIG.NERIO.reach) then request("request", "caveEnter") end
 end
 
+-- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
+-- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
+-- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
+-- Returns the way, or nil and why not.
+local PORT_FEE = 50000
+pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
+function Travel.portWarp()
+    local data = type(Store.data) == "table" and Store.data or {}
+    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
+    if not (type(data.regions) == "table" and data.regions.RPT == true) then
+        return nil, "the Roman Port was never visited: walk there once from the south"
+    end
+    if (tonumber(data.gold) or 0) < PORT_FEE then
+        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
+    end
+    return "paid"
+end
+
 -- One step towards a sea map. Returns true when we are there.
 function Travel.to(target)
     local zone = getZone()
@@ -10041,12 +10258,15 @@ function Travel.to(target)
     if zone == "Town" then
         local back = Player:GetAttribute("WsReturn")
         local direct = type(back) == "string" and SEA[baseZone(back)] and Travel.refused < 3
-        if not direct and Player:GetAttribute("RpOpen") ~= true then
+        local way, why = Travel.portWarp()
+        if not direct and not way then
             releaseKeys()
-            setStatus("Cannot travel", "Make an offering at the Roman Port fountain first. It opens the free warp.")
+            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
             return false
         end
-        setStatus("Travelling", direct and "Fountain: back to the sea Waystone." or "Fountain: to the Roman Port.")
+        setStatus("Travelling", direct and "Fountain: back to the sea Waystone."
+            or (way == "paid" and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).")
+            or "Fountain: to the Roman Port."))
         if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
             request("request", direct and "wsReturn" or "rpGo")
         end
@@ -11919,7 +12139,7 @@ end
 -- Sets Dig.anchor: the spot of a cave boss that comes soon, the mining stays near it.
 function Dig.wanted(slot, state)
     Dig.anchor = nil
-    if Link.afk then return false end -- AFK Farm at the Aurelian spot: no mining
+    if Link.afk or Link.stat then return false end -- AFK Farm at the Aurelian spot: no mining
     if not CONFIG.MINE_WAIT or not mapAllowed(Dig.ZONE) then return false end
     if not slot then
         -- No timer known: every DIG_ROUND seconds one round over the learned boss spots.
@@ -12181,6 +12401,7 @@ end
 
 Link.activeAt, Link.coolUntil = 0, 0
 local LINK_IDLE, LINK_COOL = 600, 600
+local LINK_STAT_IDLE = 240 -- statlock trip: nothing to fight this long, back to mining
 
 -- The big boss of both sea maps (only the allowed ones). Returns
 -- "up" (all alive or announced), "due" (all alive or past their timer: ask Leefaan)
@@ -12208,7 +12429,7 @@ end
 -- During a trip: anything to fight right now (no waiting for timers)?
 local function tripBusy()
     local goal, why = Rite.goal()
-    if goal then return true, "ritual: " .. why end
+    if goal and not Link.stat then return true, "ritual: " .. why end
     local fresh = freshBoss()
     if fresh then return true, bossName(fresh.def) .. " announced" end
     local now = os.clock()
@@ -12219,6 +12440,29 @@ local function tripBusy()
             -- "ready" at Leefaan: it spawns when we walk in (not minis: they need monsters first).
             if state == "due" and slot.state == "ready" and slot.kind ~= "mini" then
                 return true, slot.title .. " spawns when we walk in"
+            end
+        end
+    end
+    return false
+end
+
+-- Mine tab "Statlock bosses" with "Dangerous areas" (V2.3): a boss, mini-boss or roaming
+-- boss of Tidegrave or Aurelian alive, announced, or "ready" at Leefaan (not minis: they
+-- need monsters first). Asked while mining, the Sea page is not running then.
+function Link.statWants()
+    local now = os.clock()
+    for def, info in pairs(Track.info) do
+        local kind = info.kind
+        if Track.fresh(info) and (kind == "boss" or kind == "mini" or kind == "roam") and SEA[info.zone or ""]
+            and (Hunt.skip[def] or 0) <= now then
+            return true, bossName(def) .. (info.state == "warn" and " is coming" or " is up")
+        end
+    end
+    for _, slot in ipairs(Timer.slots) do
+        if (Hunt.skip[slot.def or ""] or 0) <= now then
+            local state = Timer.state(slot)
+            if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
+                return true, slot.title .. " is up"
             end
         end
     end
@@ -12261,10 +12505,20 @@ local function tripOver()
     if not Link.trip then return false end
     local now = os.clock()
     local want, why = Link.wants()
-    local idle = now - Link.activeAt > LINK_IDLE
+    local idle = now - Link.activeAt > (Link.stat and LINK_STAT_IDLE or LINK_IDLE)
     if want and not idle then
         Link.reason = why
         return false
+    end
+    -- A statlock trip found nothing for a while: what the timers said is old (killed by
+    -- others out of our sight), so it does not call the next trip at once.
+    if Link.stat and want and idle then
+        for _, slot in ipairs(Timer.slots) do
+            if slot.state == "up" or slot.state == "warn" or slot.state == "ready" then
+                slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil
+            end
+        end
+        for _, info in pairs(Track.info) do info.at = -math.huge end
     end
     if not Link.done then
         Log.add("trip done: " .. (want and ("nothing happened for " .. LINK_IDLE .. " s (" .. tostring(why) .. ")")
@@ -12585,7 +12839,7 @@ local function step()
 
     Rite.poll()
     local ritual = Rite.goal()
-    if Link.afk then ritual = nil end -- AFK Farm at the Aurelian spot: bosses only
+    if Link.afk or Link.stat then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
     -- At the Aurelian spot: no fight until enough bosses are up (one already on is finished).
     local mayHunt = not Link.afk or AfkReef.engaged or Hunt.target ~= nil or Hunt.lootUntil ~= nil
     if mayHunt and (mapAllowed(zone) or (zone == Ritual.ZONE and ritual == "fight")) and Hunt.step() then
@@ -12761,7 +13015,7 @@ local function stopFarm()
     Hunt.reset()
     Dig.stop(true)
     Dig.target = nil
-    Link.trip, Link.afk = false, false
+    Link.trip, Link.afk, Link.stat = false, false, false
     AfkReef.engaged, AfkReef.atSpot = false, false
     forceReleaseKeys()
     setStatus("Stopped", "Press Start. It walks to the sea maps by itself.")
@@ -12777,7 +13031,8 @@ local function startFarm(trip)
     running = true
     State.zone, State.wasDead, State.home, State.seenAt = nil, false, nil, os.clock()
     Timer.giveUpRead, Travel.npcAt = false, nil
-    Link.trip, Link.done, Link.activeAt, Link.reason = trip == true, false, os.clock(), nil
+    Link.trip, Link.done, Link.activeAt, Link.reason = trip == true or trip == "stat", false, os.clock(), nil
+    Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
     Link.afk = trip == "afk"
     AfkReef.engaged, AfkReef.atSpot = false, false
     Link.waitAt, Link.verify = nil, trip == true
@@ -13222,7 +13477,7 @@ Hooks.seaAfkStart = function() startFarm("afk") end
 Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
 Hooks.seaAfkRunning = function() return running and Link.afk == true end
 Hooks.seaAfkStatus = function() return stage, status end
-print("[Pixel Empire] Sea Boss Farm V2.2 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.3 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -13230,6 +13485,7 @@ return {
     running = function() return running end,
     afk = function() return running and Link.afk == true end,
     wants = function() return Link.wants() end,
+    statWants = function() return Link.statWants() end,
     tripDone = function() return Link.done end,
     idle = function() return running and Link.idle() end,
     linkOn = function() return CONFIG.AFK_LINK end,
@@ -13248,7 +13504,7 @@ end)()
 
 local MineMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE V1.4
+-- PIXEL EMPIRE | AUTO MINE V1.5
 -- Mines ore rocks in Tidegrave Caverns (zone CV1).
 --
 -- Travel: Town -> fountain (wsReturn to the cave, or rpGo to the Roman Port)
@@ -13284,6 +13540,11 @@ local MineMod = (function()
 -- the mining stops and the AFK Farm makes a trip: it reads Leefaan first and only
 -- goes when all three are up, kills them (Stat Lock Stones), then mining goes on.
 -- If not all three are up it comes straight back to mining.
+-- V1.5: every boss AND mini-boss drops them. A trip goes when 2+ are up (or 1 and no
+-- other due soon), one sweep along the row of maps. Switch "Dangerous areas": also Outer
+-- Port and Sunken (AFK Farm) and Tidegrave and Aurelian (Sea page, mode "stat").
+-- Roman Port bridge: walked with the analog touch stick on a computed lane. The Town
+-- fountain may use the paid warp (50,000 gold) when the free one is not open.
 --
 -- What happened is saved in mine_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid, tower or AFK script: all press WASD.
@@ -13353,7 +13614,8 @@ local CONFIG = {
     BODY = 6,                  -- our radius for path finding
     STUCK_TIME = 1.5,
     SPRINT = true,             -- dash (skill + Space) on long straight walks
-    STATLOCK = false,          -- All in One: trips to the 3 statlock bosses when all are up
+    STATLOCK = false,          -- All in One: trips to every boss and mini-boss (Stat Lock Stones)
+    STAT_DANGER = false,       -- the same trips also to Outer Port, Sunken, Tidegrave and Aurelian
 }
 
 -- All in One only: { status } of the statlock trip (AFK Farm). Filled in by the
@@ -13385,13 +13647,15 @@ function Settings.load()
         if tonumber(saved.saveEvery) then CONFIG.SAVE_EVERY = math.max(0, tonumber(saved.saveEvery)) end
         if type(saved.sprint) == "boolean" then CONFIG.SPRINT = saved.sprint end
         if type(saved.statlock) == "boolean" then CONFIG.STATLOCK = saved.statlock end
+        if type(saved.statDanger) == "boolean" then CONFIG.STAT_DANGER = saved.statDanger end
     end)
 end
 
 function Settings.save()
     pcall(function()
         writefile(Settings.file, HttpService:JSONEncode({ v = 2, perfect = CONFIG.PERFECT_TARGET, pick = CONFIG.PICK,
-            saveEvery = CONFIG.SAVE_EVERY, sprint = CONFIG.SPRINT, statlock = CONFIG.STATLOCK }))
+            saveEvery = CONFIG.SAVE_EVERY, sprint = CONFIG.SPRINT, statlock = CONFIG.STATLOCK,
+            statDanger = CONFIG.STAT_DANGER }))
     end)
 end
 
@@ -13477,7 +13741,17 @@ local function holdKey(name, state)
     pcall(function() VIM:SendKeyEvent(state, keyCodes[name], false, game) end)
 end
 
+-- The bridge walk (Travel.lane) steers with the game's touch stick (Me.touch, analog):
+-- every other move takes it back.
+local function clearTouch()
+    if Me.touchByScript then
+        Me.touchByScript = nil
+        pcall(function() Me.touch = Vector2.zero end)
+    end
+end
+
 local function releaseKeys()
+    clearTouch()
     for name in pairs(keyCodes) do holdKey(name, false) end
 end
 
@@ -13487,6 +13761,7 @@ local function forceReleaseKeys()
 end
 
 local function moveToward(dx, dy)
+    clearTouch()
     local horizontal = math.abs(dx) > CONFIG.AXIS_DEADZONE
     local vertical = math.abs(dy) > CONFIG.AXIS_DEADZONE
     holdKey("A", horizontal and dx < 0)
@@ -13854,34 +14129,92 @@ function Travel.gate(to)
     return nil
 end
 
--- Roman Port: the bridge to Nerio's pier is one lane (y 624-656) with two barrels
--- at its east end (1110,638 and 1124,644). The gap is about one unit wide, too
--- narrow for the path grid, so the bridge is walked along fixed points.
+-- Roman Port: the bridge to Nerio's pier (V1.4c / V2.2h, from the map data 147_RPT and
+-- Units.PLAYER_RADIUS = 5). Walls y 616-624 and 656-664 for x 992-1112, so the middle of
+-- our body must stay at y 629-651 there. A barrel at (1110, 638) r 5 leaves only y 648-651
+-- beside it, and a barrel at (1124, 644) r 5 is passed below (y >= 654). The walk keys
+-- had a dead zone of 2.5: entering at y 652 pushed into the wall corner for ever, and past
+-- x 1112 the path finder walked straight into the second barrel. So the bridge is walked
+-- here with the game's analog touch stick (Me.touch), holding the lane line laneY(x).
+local BRIDGE = { west = 962, east = 1134, from = 948, to = 1152, band = 22 }
+
+-- The line with the most room on both sides (computed from those walls and barrels): at
+-- x 1116 (wall corner 1112,656 and the second barrel) there is only about 1 unit to spare.
+local LANE_LINE = { { 1113, 649.4 }, { 1114, 649.8 }, { 1115, 650.6 }, { 1116, 651.5 }, { 1117, 652.6 },
+    { 1118, 653.7 }, { 1119, 655 }, { 1120, 656.2 }, { 1124, 657 }, { 1130, 659 } }
+
+local function laneY(x)
+    if x <= LANE_LINE[1][1] then return 649.5 end
+    for index = 2, #LANE_LINE do
+        local a, b = LANE_LINE[index - 1], LANE_LINE[index]
+        if x <= b[1] then return a[2] + (b[2] - a[2]) * (x - a[1]) / (b[1] - a[1]) end
+    end
+    return LANE_LINE[#LANE_LINE][2]
+end
+
 -- Returns true while it walks the bridge.
-local LANE = { { 972, 650 }, { 1113, 650 }, { 1120, 655 }, { 1140, 662 } }
 function Travel.lane(x, y)
     if getZone() ~= "RPT" then return false end
     local px, py = getPosition()
     if not px or not py then return false end
     local function pier(ax, ay) return ax > 1112 and ay > 600 and ay < 690 end
-    local onBridge = px > 984 and px <= 1112 and py > 616 and py < 664
     local east = pier(x, y)
-    if not onBridge and pier(px, py) == east then return false end
-    local from, to, step = 1, #LANE, 1
-    if not east then from, to, step = #LANE, 1, -1 end
-    for index = from, to, step do
-        local point = LANE[index]
-        if (east and point[1] > px + 3) or (not east and point[1] < px - 3) then
-            if index == from and not onBridge then
-                Nav.go(point[1], point[2], 4)
-            else
-                Nav.reset()
-                moveToward(point[1] - px, point[2] - py)
-            end
-            return true
-        end
+    local onLane = px > BRIDGE.from and px < BRIDGE.to and math.abs(py - laneY(px)) < BRIDGE.band
+    if not onLane then
+        clearTouch()
+        if pier(px, py) == east then return false end
+        -- To the mouth of the bridge on our side first.
+        local mx = east and BRIDGE.west or BRIDGE.east + 6
+        Nav.go(mx, laneY(mx), 4)
+        return true
     end
-    return false
+    if (east and px >= BRIDGE.east) or (not east and px <= BRIDGE.west) then
+        Travel.laneState = nil
+        clearTouch()
+        return false
+    end
+    Nav.reset()
+    local now = os.clock()
+    local lane = Travel.laneState
+    if not lane or now - lane.calledAt > 1 then
+        lane = { x = px, y = py, movedAt = now, back = 0 }
+        Travel.laneState = lane
+    end
+    lane.calledAt = now
+    if (px - lane.x)^2 + (py - lane.y)^2 >= 4 then
+        lane.x, lane.y, lane.movedAt = px, py, now
+    elseif now - lane.movedAt > 1.2 then
+        -- Still caught: a step back, then line up again.
+        lane.backUntil, lane.movedAt = now + 0.3, now
+        Log.add(string.format("bridge: stuck at (%.1f, %.1f), lane y %.1f: a step back", px, py, laneY(px)))
+    end
+    local dy = laneY(px) - py
+    local forward = east and 1 or -1
+    if now < (lane.backUntil or 0) then forward = -forward end
+    -- One tick moves about speed x 0.06 at full stick: the gain and the speed through the
+    -- narrow part follow it, so no tick jumps past the line (checked in a simulation at
+    -- speed 45-160 with ticks of 0.05-0.09 s).
+    local derived = type(Store.data) == "table" and Store.data.derived
+    local tickStep = math.clamp(derived and tonumber(derived.move) or 66, 30, 160) * 0.06
+    local gain = math.min(0.45, 0.6 / tickStep)
+    -- Not lined up at the narrow part yet: line up first, do not push into the wall.
+    local mouth = (east and px < 990 and px > 978) or (not east and px > 1118 and px < 1130)
+    if px > 1098 and px < 1132 then forward = forward * math.min(0.6, 1.2 / tickStep) end
+    local side
+    if mouth and math.abs(dy) > 1.5 then
+        forward = 0
+        side = math.sign(dy) * math.max(math.abs(dy) * gain, math.min(0.3, 1 / tickStep))
+    else
+        -- Follow the slope of the line and correct the offset.
+        local slope = laneY(px + 0.5) - laneY(px - 0.5)
+        side = math.clamp(slope * forward + dy * gain, -1, 1)
+    end
+    -- The stick is analog: a small offset gives a small sideways step (the keys moved
+    -- 3+ units a tick, as much as the whole gap beside the first barrel).
+    releaseKeys()
+    Me.touch = Vector2.new(forward, side)
+    Me.touchByScript = true
+    return true
 end
 
 function Travel.waystone()
@@ -13943,6 +14276,24 @@ function Travel.statRead(zone)
     return true
 end
 
+-- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
+-- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
+-- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
+-- Returns the way, or nil and why not.
+local PORT_FEE = 50000
+pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
+function Travel.portWarp()
+    local data = type(Store.data) == "table" and Store.data or {}
+    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
+    if not (type(data.regions) == "table" and data.regions.RPT == true) then
+        return nil, "the Roman Port was never visited: walk there once from the south"
+    end
+    if (tonumber(data.gold) or 0) < PORT_FEE then
+        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
+    end
+    return "paid"
+end
+
 -- One step towards the cave. Returns true when we are there.
 function Travel.toCave()
     local zone = getZone()
@@ -13951,13 +14302,15 @@ function Travel.toCave()
     if zone == "Town" then
         local back = Player:GetAttribute("WsReturn")
         local direct = type(back) == "string" and baseZone(back) == CONFIG.CAVE and Travel.refused < 3
-        if not direct and Player:GetAttribute("RpOpen") ~= true then
+        local way, why = Travel.portWarp()
+        if not direct and not way then
             releaseKeys()
-            setStatus("Cannot travel", "Make an offering at the Roman Port fountain first. It opens the free warp.")
+            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
             return false
         end
         setStatus("Going to the cave", direct and "Fountain: back to the cave Waystone."
-            or "Fountain: to the Roman Port.")
+            or (way == "paid" and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).")
+            or "Fountain: to the Roman Port."))
         if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
             Travel.request(direct and "wsReturn" or "rpGo")
         end
@@ -14506,7 +14859,7 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local STAT_ROW = StatLink and 42 or 0 -- the switch "Statlock bosses"
+local STAT_ROW = StatLink and 84 or 0 -- the switches "Statlock bosses" and "Dangerous areas"
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 82 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + STAT_ROW + 42 + 10
 
 local THEME = {
@@ -14740,6 +15093,25 @@ if StatLink then
         Settings.save()
         Log.add("statlock bosses " .. (CONFIG.STATLOCK and "on" or "off"))
     end)
+
+    -- Outer Port, Sunken (AFK Farm) and Tidegrave, Aurelian (Sea page) on the trips too.
+    local risky = makeCard(Body, 10, 370, WINDOW_WIDTH - 20, 34)
+    makeText(risky, "Dangerous areas", 12, 2, 186, 16, 12, THEME.text)
+    local riskyInfo = makeText(risky, "Outer Port, Sunken, Tidegrave, Aurelian", 12, 17, 180, 14, 10, THEME.muted)
+    riskyInfo.TextTruncate = Enum.TextTruncate.AtEnd
+    local riskySwitch = makeButton(risky, "", 196, 5, 102, 24, THEME.line, THEME.text)
+    local function showRisky()
+        riskySwitch.Text = CONFIG.STAT_DANGER and "ON" or "OFF"
+        riskySwitch.BackgroundColor3 = CONFIG.STAT_DANGER and THEME.red or THEME.line
+        riskySwitch.TextColor3 = THEME.text
+    end
+    showRisky()
+    riskySwitch.MouseButton1Click:Connect(function()
+        CONFIG.STAT_DANGER = not CONFIG.STAT_DANGER
+        showRisky()
+        Settings.save()
+        Log.add("statlock dangerous areas " .. (CONFIG.STAT_DANGER and "on" or "off"))
+    end)
 end
 
 UI.start = makeButton(Body, "Start", 10, 328 + STAT_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
@@ -14831,7 +15203,8 @@ local function updateDisplay()
     UI.last.Text = last
     if UI.statInfo then
         local ok, text = pcall(StatLink.status)
-        UI.statInfo.Text = CONFIG.STATLOCK and (ok and tostring(text) or "") or "Gilded Glass, Mossbound, Duskhollow"
+        UI.statInfo.Text = CONFIG.STATLOCK and (ok and tostring(text) or "")
+            or "Every boss + mini: Gilded Glass, Mossbound, Duskhollow"
     end
 end
 
@@ -14861,11 +15234,13 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine V1.4 module loaded")
+Hooks.statDanger = function() return CONFIG.STATLOCK and CONFIG.STAT_DANGER end
+print("[Pixel Empire] Auto Mine V1.5 module loaded")
 
 return {
     ores = function() return Mine.ores end,
     statlockOn = function() return CONFIG.STATLOCK end,
+    statDanger = function() return CONFIG.STAT_DANGER end,
     start = startMining,
     stop = function() if running then stopMining() end end,
     running = function() return running end,
@@ -18862,17 +19237,32 @@ end
 
 --==============================================================--
 -- MINING + STATLOCK BOSSES (All in One)
--- Mine tab switch "Statlock bosses": while mining, the AFK Farm is asked whether
--- the bosses of Gilded Glass, Mossbound and Duskhollow should all
--- be up. Then the mining stops and the AFK Farm makes the statlock trip (it reads
--- Leefaan first and only goes when all three are up). When the trip says it is
--- done, the mining starts again.
+-- Mine tab switch "Statlock bosses": every boss and mini-boss drops Stat Lock Stones.
+-- While mining, the AFK Farm is asked whether a trip along the row of land maps is
+-- worth it (2+ up, or 1 and no other due soon); then the mining stops and the AFK Farm
+-- makes it (Leefaan first). With "Dangerous areas" ON the Sea page is asked first
+-- (we mine in Tidegrave): a boss, mini-boss or roaming boss of Tidegrave or Aurelian
+-- up starts it in mode "stat". When a trip says it is done, the mining starts again.
 --==============================================================--
 
 local function statLinkStep()
-    local mine, afk = ExtraMods.mine, ExtraMods.afk
+    local mine, afk, sea = ExtraMods.mine, ExtraMods.afk, ExtraMods.sea
     if not mine or not afk or type(afk.statWants) ~= "function" or D.on then
-        D.statTrip = nil
+        D.statTrip, D.statSea = nil, nil
+        return
+    end
+    if D.statSea then
+        local ok, done = pcall(sea.tripDone)
+        if ok and done then
+            D.statSea, D.statSeaEnd = nil, os.clock()
+            log("statlock sea trip done, back to mining")
+            Hooks.fromDirector = true
+            pcall(mine.start)
+            Hooks.fromDirector = false
+        elseif not isRunning(sea) then
+            D.statSea = nil -- stopped by you, or another script started
+            log("statlock sea trip ended")
+        end
         return
     end
     if D.statTrip then
@@ -18892,6 +19282,19 @@ local function statLinkStep()
     if not isRunning(mine) then return end
     local ok, on = pcall(mine.statlockOn)
     if not (ok and on) then return end
+    local risky, danger = pcall(mine.statDanger)
+    if sea and type(sea.statWants) == "function" and risky and danger
+        and os.clock() - (D.statSeaEnd or -math.huge) > 30 then
+        local asked, want, why = pcall(sea.statWants)
+        if asked and want then
+            D.statSea = true
+            log("statlock sea trip: " .. tostring(why))
+            Hooks.fromDirector = true
+            pcall(sea.start, "stat")
+            Hooks.fromDirector = false
+            return
+        end
+    end
     local asked, want, why = pcall(afk.statWants)
     if asked and want then
         D.statTrip = true
@@ -19731,4 +20134,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V3.0" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V3.2" or "Auto Raid + Tower V1.3") .. " loaded")
