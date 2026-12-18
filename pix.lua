@@ -1,17 +1,19 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V3.5
+-- PIXEL EMPIRE | ALL IN ONE V3.6
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V15.0        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
---   AFK     : AFK Farm V2.6          Sea     : Sea Boss Farm V2.3 (+ ritual, mining, dodge, Safe Zones, Rahu)
+--   AFK     : AFK Farm V2.6          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
 --   Mine    : Auto Mine V1.5         Forge   : Auto Reforge V1.0
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
 --              of the whole map; Outer Port/Sunken/sea only with "Dangerous areas")
 --   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
---   Rahu    : Auto Rahu V1.1 (V3.5): only Tialis' ritual and Rahu (same as autorahu.lua,
+--   Rahu    : Auto Rahu V1.2 (V3.5): only Tialis' ritual and Rahu (same as autorahu.lua,
 --             own settings pe_rahu_<id>.json and logs autorahu_*.txt)
+--             (V3.6 / Rahu V1.2: Rahu dies while we are dead or respawning = after the
+--              respawn it walks back to Rahu's last spot and stands 2 s for the loot)
 --   Trade   : Auto Trade V1.0 (V3.4): move items between accounts by dropping them.
 --             RECEIVER walks to the partner, drops 1 useless item as the start signal and
 --             picks up; SENDER waits for that item, then drops the ticked items at its feet.
@@ -9346,7 +9348,12 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V2.3
+-- PIXEL EMPIRE | SEA BOSS FARM V2.4
+-- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
+--   we fought it) while we are dead or respawning: after the respawn we go back to the
+--   spot where Rahu was last seen and stand there RAHU_LOOT_WAIT (2) s to pick up the
+--   drops; also after our own kill (instead of only walking through). Given up after
+--   RAHU_LOOT_FOR (120) s. The death event has no position: last seen spot of Rahu.
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -9489,6 +9496,8 @@ local CONFIG = {
     LOOT_TIME = 15,            -- at most this long walking over the drops
     LOOT_PASS = 12,            -- walk through the corpse spot (no stop there)
     LOOT_FAR = 1600,           -- a boss killed by others: pass its spot when it is this close
+    RAHU_LOOT_WAIT = 2,        -- Rahu died: stand this many seconds on its spot for the drops (V2.4)
+    RAHU_LOOT_FOR = 120,       -- ... going back there (after a respawn too) for this long at most
     WARN_FRESH = 90,           -- a warn/spawn event is worth a trip for this long
     SPOT_VISIT = 150,          -- seconds before a learned spot is patrolled again
     SWITCH_MAP = 300,          -- "both": nothing seen for this long, try the other map
@@ -10709,6 +10718,62 @@ function Respawn.step()
     end)
 end
 
+-- Rahu loot stop (V2.4): where Rahu was last seen while we fought it; when it dies
+-- (also while we were dead) walk back there and stand RAHU_LOOT_WAIT s.
+local RahuLoot = { x = nil, y = nil, zone = nil, seenAt = -math.huge, key = nil, markedAt = -math.huge, spot = nil }
+
+function RahuLoot.saw(target)
+    RahuLoot.x, RahuLoot.y, RahuLoot.zone = target.x, target.y, getZone()
+    RahuLoot.seenAt, RahuLoot.key = os.clock(), target.key
+end
+
+function RahuLoot.mark(why, x, y, zone)
+    local now = os.clock()
+    if now - RahuLoot.markedAt < 60 then return end -- the same death told twice
+    x, y, zone = tonumber(x) or RahuLoot.x, tonumber(y) or RahuLoot.y, zone or RahuLoot.zone
+    if not x or not y or not zone then
+        Log.add("rahu died (" .. why .. "), but no spot known: no loot stop")
+        return
+    end
+    RahuLoot.markedAt, RahuLoot.key = now, nil
+    RahuLoot.spot = { x = x, y = y, zone = zone, at = now }
+    Log.add(string.format("rahu died (%s): loot stop at (%.0f, %.0f) on %s", why, x, y, zone))
+end
+
+-- Returns true while busy (walking there or standing on the spot).
+function RahuLoot.step(zone)
+    local spot = RahuLoot.spot
+    if not spot then return false end
+    local now = os.clock()
+    if now - spot.at > CONFIG.RAHU_LOOT_FOR then
+        Log.add("rahu loot stop given up (too late)")
+        RahuLoot.spot = nil
+        return false
+    end
+    if zone ~= spot.zone then
+        spot.standAt = nil
+        if not Travel.to(spot.zone) then setStatus("Rahu loot", "Going back to where Rahu died.") end
+        return true
+    end
+    if not spot.standAt then
+        if not Nav.go(spot.x, spot.y, 8) then
+            setStatus("Rahu loot", string.format("Walking to where Rahu died, %.0f away.", distanceTo(spot.x, spot.y)))
+            return true
+        end
+        spot.standAt = now
+    end
+    releaseKeys()
+    if now - spot.standAt >= CONFIG.RAHU_LOOT_WAIT then
+        Log.add("rahu loot stop done")
+        RahuLoot.spot = nil
+        Nav.reset()
+        return false
+    end
+    setStatus("Rahu loot", "Standing on Rahu's spot to pick up the drops.")
+    task.wait(0.1)
+    return true
+end
+
 local Track = { info = {}, last = "No boss event yet." }
 
 function Track.fresh(info)
@@ -10747,6 +10812,10 @@ table.insert(UI.connections, Net.event("Boss").OnClientEvent:Connect(function(da
         Track.last = bossName(def) .. " has appeared."
     elseif data.t == "dead" then
         info.state = "dead"
+        -- Rahu: part = we took part (loot for us). No position in this event.
+        if def == WYRM and (data.part or os.clock() - RahuLoot.seenAt < 90) then
+            RahuLoot.mark("boss event", data.x, data.y, info.zone)
+        end
         Track.last = bossName(def) .. " was defeated."
     end
 end))
@@ -11790,6 +11859,7 @@ function Hunt.fight(target)
         Nav.reset()
     end
     Hunt.target, Hunt.seenAt, Hunt.lastSeenAt = target, now, now
+    if target.kind == "wyrm" then RahuLoot.saw(target) end
     Hunt.fightSince[target.key] = Hunt.fightSince[target.key] or now
     -- The Wyrm has far more health than any other boss: more patience.
     local wyrm = target.kind == "wyrm"
@@ -11919,7 +11989,10 @@ function Hunt.finished(target)
     Hunt.deathsBy[target.def] = 0
     Hunt.target = nil
     Hunt.killedAt = os.clock()
-    if target.kind == "wyrm" then Rite.askAt = -math.huge end
+    if target.kind == "wyrm" then
+        Rite.askAt = -math.huge
+        RahuLoot.mark("killed", target.x, target.y, getZone())
+    end
     Hunt.lootAt(target.x, target.y)
 end
 
@@ -11992,6 +12065,10 @@ end
 table.insert(UI.connections, Net.event("EntityEvent").OnClientEvent:Connect(function(data)
     if type(data) == "table" and data.t == "die" and data.id ~= nil then
         Hunt.dead[tostring(data.id)] = true
+        -- Rahu died while we were dead / respawning (Hunt.target is gone by then).
+        if RahuLoot.key and tostring(data.id) == RahuLoot.key and os.clock() - RahuLoot.seenAt < 90 then
+            RahuLoot.mark("seen die")
+        end
     end
 end))
 table.insert(UI.connections, Net.event("EntitySpawn").OnClientEvent:Connect(function(data)
@@ -12952,6 +13029,12 @@ local function step()
         return
     end
 
+    -- Rahu died (maybe while we were dead): stand on its spot for the drops first.
+    if not Hunt.target and RahuLoot.step(zone) then
+        Link.activeAt = os.clock()
+        return
+    end
+
     Rite.poll()
     local ritual = Rite.goal()
     if Link.afk or Link.stat then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
@@ -13592,7 +13675,7 @@ Hooks.seaAfkStart = function() startFarm("afk") end
 Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
 Hooks.seaAfkRunning = function() return running and Link.afk == true end
 Hooks.seaAfkStatus = function() return stage, status end
-print("[Pixel Empire] Sea Boss Farm V2.3 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.4 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -13619,7 +13702,7 @@ end)()
 
 local RahuMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAHU V1.1  (built from Sea Boss Farm V2.3 by build.py)
+-- PIXEL EMPIRE | AUTO RAHU V1.2  (built from Sea Boss Farm V2.4 by build.py)
 -- Only Tialis' ritual and Rahu (the Crimson Devil-Ray Wyrm) on the Aurelian Reef:
 --   * walks to the reef by itself (Town -> Nerio -> cave -> reef gate);
 --   * Rahu not up and Tialis not resting: offers the Golden Eye, the Sky-Gold Eye
@@ -13631,7 +13714,12 @@ local RahuMod = (function()
 -- The switches Maps, Mini-bosses, Roaming, Eye monsters, Read timers do nothing here.
 -- Its own settings (pe_rahu_<id>.json) and logs (autorahu_*.txt).
 --
--- Sea Boss Farm V2.3 notes:
+-- Sea Boss Farm V2.4 notes:
+-- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
+--   we fought it) while we are dead or respawning: after the respawn we go back to the
+--   spot where Rahu was last seen and stand there RAHU_LOOT_WAIT (2) s to pick up the
+--   drops; also after our own kill (instead of only walking through). Given up after
+--   RAHU_LOOT_FOR (120) s. The death event has no position: last seen spot of Rahu.
 -- Hunts the bosses, mini-bosses and roaming bosses of Tidegrave Caverns (CV1)
 -- and the Aurelian Reef Shelf (UW1). Optionally also the eye monsters
 -- (Goldvein Mole, Gilded Hippocamp) for Tialis' ritual.
@@ -13774,6 +13862,8 @@ local CONFIG = {
     LOOT_TIME = 15,            -- at most this long walking over the drops
     LOOT_PASS = 12,            -- walk through the corpse spot (no stop there)
     LOOT_FAR = 1600,           -- a boss killed by others: pass its spot when it is this close
+    RAHU_LOOT_WAIT = 2,        -- Rahu died: stand this many seconds on its spot for the drops (V2.4)
+    RAHU_LOOT_FOR = 120,       -- ... going back there (after a respawn too) for this long at most
     WARN_FRESH = 90,           -- a warn/spawn event is worth a trip for this long
     SPOT_VISIT = 150,          -- seconds before a learned spot is patrolled again
     SWITCH_MAP = 300,          -- "both": nothing seen for this long, try the other map
@@ -14994,6 +15084,62 @@ function Respawn.step()
     end)
 end
 
+-- Rahu loot stop (V2.4): where Rahu was last seen while we fought it; when it dies
+-- (also while we were dead) walk back there and stand RAHU_LOOT_WAIT s.
+local RahuLoot = { x = nil, y = nil, zone = nil, seenAt = -math.huge, key = nil, markedAt = -math.huge, spot = nil }
+
+function RahuLoot.saw(target)
+    RahuLoot.x, RahuLoot.y, RahuLoot.zone = target.x, target.y, getZone()
+    RahuLoot.seenAt, RahuLoot.key = os.clock(), target.key
+end
+
+function RahuLoot.mark(why, x, y, zone)
+    local now = os.clock()
+    if now - RahuLoot.markedAt < 60 then return end -- the same death told twice
+    x, y, zone = tonumber(x) or RahuLoot.x, tonumber(y) or RahuLoot.y, zone or RahuLoot.zone
+    if not x or not y or not zone then
+        Log.add("rahu died (" .. why .. "), but no spot known: no loot stop")
+        return
+    end
+    RahuLoot.markedAt, RahuLoot.key = now, nil
+    RahuLoot.spot = { x = x, y = y, zone = zone, at = now }
+    Log.add(string.format("rahu died (%s): loot stop at (%.0f, %.0f) on %s", why, x, y, zone))
+end
+
+-- Returns true while busy (walking there or standing on the spot).
+function RahuLoot.step(zone)
+    local spot = RahuLoot.spot
+    if not spot then return false end
+    local now = os.clock()
+    if now - spot.at > CONFIG.RAHU_LOOT_FOR then
+        Log.add("rahu loot stop given up (too late)")
+        RahuLoot.spot = nil
+        return false
+    end
+    if zone ~= spot.zone then
+        spot.standAt = nil
+        if not Travel.to(spot.zone) then setStatus("Rahu loot", "Going back to where Rahu died.") end
+        return true
+    end
+    if not spot.standAt then
+        if not Nav.go(spot.x, spot.y, 8) then
+            setStatus("Rahu loot", string.format("Walking to where Rahu died, %.0f away.", distanceTo(spot.x, spot.y)))
+            return true
+        end
+        spot.standAt = now
+    end
+    releaseKeys()
+    if now - spot.standAt >= CONFIG.RAHU_LOOT_WAIT then
+        Log.add("rahu loot stop done")
+        RahuLoot.spot = nil
+        Nav.reset()
+        return false
+    end
+    setStatus("Rahu loot", "Standing on Rahu's spot to pick up the drops.")
+    task.wait(0.1)
+    return true
+end
+
 local Track = { info = {}, last = "No boss event yet." }
 
 function Track.fresh(info)
@@ -15032,6 +15178,10 @@ table.insert(UI.connections, Net.event("Boss").OnClientEvent:Connect(function(da
         Track.last = bossName(def) .. " has appeared."
     elseif data.t == "dead" then
         info.state = "dead"
+        -- Rahu: part = we took part (loot for us). No position in this event.
+        if def == WYRM and (data.part or os.clock() - RahuLoot.seenAt < 90) then
+            RahuLoot.mark("boss event", data.x, data.y, info.zone)
+        end
         Track.last = bossName(def) .. " was defeated."
     end
 end))
@@ -16075,6 +16225,7 @@ function Hunt.fight(target)
         Nav.reset()
     end
     Hunt.target, Hunt.seenAt, Hunt.lastSeenAt = target, now, now
+    if target.kind == "wyrm" then RahuLoot.saw(target) end
     Hunt.fightSince[target.key] = Hunt.fightSince[target.key] or now
     -- The Wyrm has far more health than any other boss: more patience.
     local wyrm = target.kind == "wyrm"
@@ -16204,7 +16355,10 @@ function Hunt.finished(target)
     Hunt.deathsBy[target.def] = 0
     Hunt.target = nil
     Hunt.killedAt = os.clock()
-    if target.kind == "wyrm" then Rite.askAt = -math.huge end
+    if target.kind == "wyrm" then
+        Rite.askAt = -math.huge
+        RahuLoot.mark("killed", target.x, target.y, getZone())
+    end
     Hunt.lootAt(target.x, target.y)
 end
 
@@ -16277,6 +16431,10 @@ end
 table.insert(UI.connections, Net.event("EntityEvent").OnClientEvent:Connect(function(data)
     if type(data) == "table" and data.t == "die" and data.id ~= nil then
         Hunt.dead[tostring(data.id)] = true
+        -- Rahu died while we were dead / respawning (Hunt.target is gone by then).
+        if RahuLoot.key and tostring(data.id) == RahuLoot.key and os.clock() - RahuLoot.seenAt < 90 then
+            RahuLoot.mark("seen die")
+        end
     end
 end))
 table.insert(UI.connections, Net.event("EntitySpawn").OnClientEvent:Connect(function(data)
@@ -17237,6 +17395,12 @@ local function step()
         return
     end
 
+    -- Rahu died (maybe while we were dead): stand on its spot for the drops first.
+    if not Hunt.target and RahuLoot.step(zone) then
+        Link.activeAt = os.clock()
+        return
+    end
+
     Rite.poll()
     local ritual = Rite.goal()
     if Link.afk or Link.stat then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
@@ -17863,7 +18027,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Rahu V1.1 module loaded")
+print("[Pixel Empire] Auto Rahu V1.2 module loaded")
 
 return {
     start = function() startFarm() end,
@@ -25478,4 +25642,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V3.5" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V3.6" or "Auto Raid + Tower V1.3") .. " loaded")
