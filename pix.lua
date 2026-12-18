@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V3.7
+-- PIXEL EMPIRE | ALL IN ONE V3.9
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -9,7 +9,7 @@
 --   Mine    : Auto Mine V1.5         Forge   : Auto Reforge V1.0
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
 --              of the whole map; Outer Port/Sunken/sea only with "Dangerous areas")
---   Tree    : Auto Passive V1.1      Ore     : Auto Ore Upgrade V1.4 (Bond Forge to a target, Retune with kept elements)
+--   Tree    : Auto Passive V1.1      Craft   : Auto Craft V1.5 (Bond Forge to a target, Retune with kept elements, King's Seal -> Hero Seal)
 --   Rahu    : Auto Rahu V1.2 (V3.5): only Tialis' ritual and Rahu (same as autorahu.lua,
 --             own settings pe_rahu_<id>.json and logs autorahu_*.txt)
 --             (V3.6 / Rahu V1.2: Rahu dies while we are dead or respawning = after the
@@ -17,6 +17,10 @@
 --   Trade   : Auto Trade V1.0 (V3.4): move items between accounts by dropping them.
 --             RECEIVER walks to the partner, drops 1 useless item as the start signal and
 --             picks up; SENDER waits for that item, then drops the ticked items at its feet.
+-- Craft tab (V3.9, was Ore): Auto Craft V1.5 adds King's Seal -> Hero Seal (own switch,
+-- "Stop at", uses Keep gold; Store.act("craft", {id="HeroSeal", n<=10})).
+-- Bag tabs (V3.8, game patch 12-18): the bag is split into tabs of their own size;
+--   the bag reminder and the home line use the fullest tab, the website gets every tab.
 -- Window (V3.7): drag it from anywhere, not only the header (buttons, boxes and lists
 -- still work as before).
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
@@ -2442,8 +2446,8 @@ end
 function Discord.footer()
     local text = "Running for " .. UI.runtime.Text
     pcall(function()
-        local used, size = Stats.bag()
-        text = text .. string.format(", bag %d/%d", used, size)
+        local used, size, _, tab = Stats.bag()
+        text = text .. string.format(", bag %s%d/%d", tab and (tab .. " ") or "", used, size)
     end)
     return { text = text }
 end
@@ -2647,9 +2651,20 @@ do
     pcall(function() Monetization = require(ReplicatedStorage.Shared.Config.Monetization) end)
     pcall(function() ItemUtil = require(ReplicatedStorage.Shared.ItemUtil) end)
 
-    -- Same calculation as bagFree() in the game's capsule panel.
+    local BagTabs
+    pcall(function() BagTabs = require(ReplicatedStorage.Shared.Config.BagTabs) end)
+
+    -- 12-18 patch: the bag is split into tabs (weapon, wear, jewel, rune, mats,
+    -- use, pet, other), each BagTabs.size(data) slots. Returns the fullest tab:
+    -- used, size, then { [tab] = used } and the fullest tab's id.
+    -- Older game: same calculation as bagFree() in the capsule panel.
     function Stats.bag()
         local data = Store.data
+        if BagTabs and type(data.slots) == "table" then
+            local usage = BagTabs.usage(data.slots, data.items)
+            local tab, used = BagTabs.fullest(usage)
+            return used, BagTabs.size(data), usage, tab
+        end
         local used = 0
         if type(data.slots) == "table" then
             for _, slot in ipairs(data.slots) do
@@ -21378,7 +21393,11 @@ end)()
 
 local BondMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO ORE UPGRADE V1.4
+-- PIXEL EMPIRE | AUTO CRAFT V1.5 (was Auto Ore Upgrade)
+-- V1.5: Hero Seal card: King's Seal -> Hero Seal at the Blacksmith, the game's own
+-- craft request Store.act("craft", { id = "HeroSeal", n }); 5 King's Seal + 150k gold,
+-- 20% a try (read from Economy.RECIPES), at most 10 tries at once (the game's limit).
+-- Own switch (OFF on load), "Stop at" = Hero Seals to hold (0 = no limit), uses Keep gold.
 -- Bond Forge up to a target, and Retune (Alchemist > Bond). Same requests as
 -- the game's own buttons: Store.act("bondForge", { el, tier, lens }) and
 -- Store.act("bondRetune", { from, to, all }).
@@ -21441,6 +21460,8 @@ local CONFIG = {
     RETUNE_CONFIRM = 5,      -- seconds to press Retune a second time
     LENS = false,            -- use a lens on II -> III (+chance)
     ELEMENTS = {},           -- [key] = true
+    HERO_STOP = 0,           -- Hero Seal: stop once the bag holds this many (0 = no limit)
+    HERO_GAP = 1.2,          -- seconds between Hero Seal crafts
 }
 
 local ELEMENTS = {}
@@ -21495,6 +21516,7 @@ function Settings.load()
                 CONFIG.RETUNE_FROM[element.key] = saved.retuneFrom[element.key] ~= false
             end
         end
+        if tonumber(saved.heroStop) then CONFIG.HERO_STOP = math.max(0, math.floor(tonumber(saved.heroStop))) end
         if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
         -- Before V1.3 there was no target and every element was ticked: choose again once.
         if saved.v ~= 3 then return end
@@ -21519,6 +21541,7 @@ function Settings.save()
             v = 3, goal = CONFIG.GOAL, target = CONFIG.TARGET, useStone1 = CONFIG.USE_STONE1,
             lens = CONFIG.LENS, auto = CONFIG.AUTO, retuneTo = CONFIG.RETUNE_TO,
             keepGold = CONFIG.KEEP_GOLD, elements = CONFIG.ELEMENTS, retuneFrom = CONFIG.RETUNE_FROM,
+            heroStop = CONFIG.HERO_STOP,
         }))
     end)
 end
@@ -21854,6 +21877,99 @@ local function startRun()
 end
 
 --==============================================================--
+-- HERO SEAL (V1.5)
+--==============================================================--
+
+local HERO = { id = "HeroSeal", seal = "KingsSeal", per = 5, gold = 150000, rate = 0.2, out = "HeroSeal", batch = 10 }
+pcall(function()
+    for _, r in ipairs(require(Shared.Config.Economy).RECIPES or {}) do
+        if type(r) == "table" and r.id == "HeroSeal" then
+            local input = r.inputs and r.inputs[1]
+            if input then HERO.seal, HERO.per = input[1], tonumber(input[2]) or HERO.per end
+            HERO.gold = tonumber(r.gold) or HERO.gold
+            HERO.rate = tonumber(r.rate) or HERO.rate
+            HERO.out = type(r.out) == "table" and r.out[1] or HERO.out
+            break
+        end
+    end
+end)
+
+local Hero = { running = false, tries = 0, made = 0, seals = 0, gold = 0, refused = 0, pauseUntil = 0,
+    text = "Off. Press the switch to start." }
+
+-- Tries for the next craft, or 0 and why (finished = stop the switch).
+function Hero.batch()
+    local heroes = have(HERO.out)
+    if CONFIG.HERO_STOP > 0 and heroes >= CONFIG.HERO_STOP then
+        return 0, string.format("Done: %d Hero Seals (stop at %d).", heroes, CONFIG.HERO_STOP), true
+    end
+    local bySeals = math.floor(have(HERO.seal) / HERO.per)
+    local byGold = HERO.gold > 0 and math.floor((gold() - CONFIG.KEEP_GOLD) / HERO.gold) or HERO.batch
+    local n = math.min(HERO.batch, bySeals, byGold)
+    if CONFIG.HERO_STOP > 0 then
+        -- Average tries still needed: do not overshoot by a whole batch.
+        n = math.min(n, math.max(1, math.ceil((CONFIG.HERO_STOP - heroes) / HERO.rate)))
+    end
+    if n >= 1 then return n end
+    if bySeals < 1 then
+        return 0, string.format("Out of King's Seals (%d, need %d a try).", have(HERO.seal), HERO.per), true
+    end
+    return 0, "Not enough gold above Keep gold.", true
+end
+
+function Hero.once()
+    local n, why, finished = Hero.batch()
+    if n < 1 then return why, finished end
+    local before = have(HERO.out)
+    local ok, accepted, answer = pcall(Store.act, "craft", { id = HERO.id, n = n })
+    if not (ok and accepted) then
+        local reason = tostring(ok and answer or accepted)
+        Hero.refused = Hero.refused + 1
+        Log.add(string.format("hero seal x%d refused: %s", n, reason))
+        if Hero.refused >= 2 then
+            Hero.refused, Hero.pauseUntil = 0, os.clock() + CONFIG.BLOCK_FOR
+            return "Refused twice: " .. reason .. ". Again in 10 min."
+        end
+        return "Refused: " .. reason
+    end
+    Hero.refused = 0
+    task.wait(0.3)
+    local got = type(answer) == "table" and tonumber(answer[HERO.out]) or nil
+    got = got or math.max(0, have(HERO.out) - before)
+    Hero.tries, Hero.made = Hero.tries + n, Hero.made + got
+    Hero.seals, Hero.gold = Hero.seals + n * HERO.per, Hero.gold + n * HERO.gold
+    Log.add(string.format("hero seal x%d: %d made (%s), now %d Hero / %d King's", n, got,
+        Log.describe(answer), have(HERO.out), have(HERO.seal)))
+    return string.format("Last craft: %d tries, %d Hero Seal.", n, got)
+end
+
+function Hero.start()
+    if Hero.running then return end
+    Hero.running, Hero.refused, Hero.pauseUntil = true, 0, 0
+    Log.add(string.format("hero seal on: %d King's, %d Hero, gold %d", have(HERO.seal), have(HERO.out), gold()))
+    task.spawn(function()
+        while Hero.running do
+            if os.clock() >= Hero.pauseUntil then
+                local ok, text, finished = pcall(Hero.once)
+                Hero.text = ok and text or ("Error: " .. tostring(text))
+                if finished then
+                    Hero.running = false
+                    Log.add("hero seal stopped: " .. tostring(text))
+                end
+            else
+                Hero.text = string.format("Paused, %d s left.", math.ceil(Hero.pauseUntil - os.clock()))
+            end
+            task.wait(CONFIG.HERO_GAP)
+        end
+    end)
+end
+
+function Hero.stop(text)
+    Hero.running = false
+    Hero.text = text or "Off."
+end
+
+--==============================================================--
 -- WINDOW
 --==============================================================--
 
@@ -21868,7 +21984,7 @@ local ROW = 24
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ELEMENT_CARD = 22 + #ELEMENTS * ROW + 6
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 124 + 8 + 44 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + ELEMENT_CARD + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 124 + 8 + 70 + 8 + 44 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -21974,7 +22090,7 @@ UI.light = make("Frame", Header, {
     BorderSizePixel = 0,
 })
 round(UI.light, 4)
-makeText(Header, "Auto Ore Upgrade", 30, 0, 200, HEADER_HEIGHT, 15, THEME.text, true)
+makeText(Header, "Auto Craft", 30, 0, 200, HEADER_HEIGHT, 15, THEME.text, true)
 UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
 
@@ -22168,6 +22284,40 @@ do
     y = y + 124 + 8
 end
 
+-- Hero Seal (V1.5): King's Seal -> Hero Seal, own switch.
+do
+    local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 70)
+    UI.heroInfo = makeText(card, "", 12, 3, WINDOW_WIDTH - 44, 18, 11, THEME.muted)
+    UI.hero = makeButton(card, "", 8, 22, 150, 24, THEME.line, THEME.text)
+    UI.hero.TextSize = 11
+    makeText(card, "Stop at", 166, 22, 50, 24, 11, THEME.muted, true)
+    local box = make("TextBox", card, {
+        Position = UDim2.fromOffset(218, 22),
+        Size = UDim2.fromOffset(84, 24),
+        BackgroundColor3 = THEME.window,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = THEME.gold,
+        ClearTextOnFocus = false,
+        Text = tostring(CONFIG.HERO_STOP),
+    })
+    round(box, 6)
+    box.FocusLost:Connect(function()
+        local value = tonumber(box.Text)
+        if value and value == value then
+            CONFIG.HERO_STOP = math.max(0, math.floor(value))
+            Settings.save()
+        end
+        box.Text = tostring(CONFIG.HERO_STOP)
+    end)
+    UI.heroStatus = makeText(card, "", 12, 48, WINDOW_WIDTH - 44, 18, 11, THEME.text)
+    UI.hero.MouseButton1Click:Connect(function()
+        if Hero.running then Hero.stop("Off.") else Hero.start() end
+    end)
+    y = y + 70 + 8
+end
+
 -- Totals of this session.
 do
     local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 44)
@@ -22277,6 +22427,12 @@ local function updateDisplay()
     UI.retune.BackgroundColor3 = red and THEME.red or (ready and THEME.gold or THEME.line)
     UI.retune.TextColor3 = (red or not ready) and THEME.text or THEME.goldText
 
+    UI.heroInfo.Text = string.format("Hero Seal: %d King's -> %d Hero  |  %d + %s, %d%%",
+        have(HERO.seal), have(HERO.out), HERO.per, short(HERO.gold), math.floor(HERO.rate * 100 + 0.5))
+    paintToggle(UI.hero, Hero.running, "Hero Seal: ON", "Hero Seal: OFF")
+    UI.heroStatus.Text = Hero.tries > 0 and string.format("%s  (%d tries, %d made, %s gold)", Hero.text,
+        Hero.tries, Hero.made, short(Hero.gold)) or Hero.text
+
     UI.totals.Text = string.format("%d tries  |  %d win  |  %d fail  |  %s gold", State.tries, State.wins,
         State.fails, short(State.gold))
     local parts = {}
@@ -22293,6 +22449,7 @@ end
 Gui.Destroying:Connect(function()
     if State.running then stopRun("Stopped", "Window closed.") end
     Retune.running = false
+    Hero.running = false
     for _, connection in ipairs(UI.connections) do connection:Disconnect() end
     Log.save(true)
 end)
@@ -22314,13 +22471,14 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Ore Upgrade V1.4 module loaded")
+print("[Pixel Empire] Auto Craft V1.5 module loaded")
 
 return {
-    running = function() return State.running or Retune.running end,
+    running = function() return State.running or Retune.running or Hero.running end,
     start = startRun,
     stop = function()
         Retune.running = false
+        Hero.stop("Stopped from Home.")
         if State.running then stopRun("Off", "Stopped from Home (auto stays on for the next load).") end
     end,
     gui = Gui,
@@ -23772,7 +23930,7 @@ local function runningText()
     if isRunning(ExtraMods.rahu) then table.insert(parts, "Auto Rahu") end
     if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
     if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
-    if isRunning(ExtraMods.bond) then table.insert(parts, "Upgrading ore") end
+    if isRunning(ExtraMods.bond) then table.insert(parts, "Crafting") end
     if isRunning(ExtraMods.trade) then table.insert(parts, "Trading") end
     if D.paused then table.insert(parts, 1, D.paused) end
     return #parts > 0 and table.concat(parts, " + ") or nil
@@ -23788,9 +23946,21 @@ local function checkBag()
     local bag, now = D.bag, os.clock()
     if now - bag.checkedAt < 5 then return end
     bag.checkedAt = now
-    local ok, used, size = pcall(RaidMod.bag)
+    local ok, used, size, tabs, tab = pcall(RaidMod.bag)
     if not ok or not tonumber(used) or not tonumber(size) or size <= 0 then return end
+    -- 12-18 patch: used/size are the fullest bag tab; tabs = { [tab id] = used }.
     bag.used, bag.size = used, size
+    bag.tabs = type(tabs) == "table" and tabs or nil
+    bag.tab = type(tab) == "string" and tab or nil
+    local label = "Bag"
+    if bag.tab then
+        local name = bag.tab
+        pcall(function()
+            local BagTabs = require(game:GetService("ReplicatedStorage").Shared.Config.BagTabs)
+            name = BagTabs.name(bag.tab, "en")
+        end)
+        label = "Bag tab " .. tostring(name)
+    end
     local share, full = used / size, used >= size
     if share < CFG.BAG_REARM then
         bag.warned, bag.full = false, false
@@ -23809,8 +23979,8 @@ local function checkBag()
     pcall(function()
         sent = RaidMod.notify("BAG", {
             author = { name = who },
-            title = full and string.format("Bag FULL (%d/%d)", used, size)
-                or string.format("Bag %d%% full (%d/%d)", math.floor(share * 100), used, size),
+            title = full and string.format("%s FULL (%d/%d)", label, used, size)
+                or string.format("%s %d%% full (%d/%d)", label, math.floor(share * 100), used, size),
             description = string.format("%s\nNow: %s, at %s%s.",
                 full and "Loot is no longer picked up. Sell or store items."
                     or "Almost full. Sell or store items soon.",
@@ -23818,7 +23988,7 @@ local function checkBag()
             color = full and 0xDE5458 or 0xE8B85C,
         })
     end)
-    log(string.format("bag %d/%d%s", used, size, sent and ", reminder sent to Discord" or ", no BAG link set"))
+    log(string.format("%s %d/%d%s", string.lower(label), used, size, sent and ", reminder sent to Discord" or ", no BAG link set"))
 end
 
 --==============================================================--
@@ -23875,6 +24045,18 @@ do
     pcall(function() Web.Monsters = require(Shared.Config.Monsters) end)
     pcall(function() Web.ItemText = require(Client:WaitForChild("UI", 5):WaitForChild("ItemText", 5)) end)
     pcall(function() Web.Assets = require(Shared:WaitForChild("Assets", 5)) end)
+    pcall(function() Web.BagTabs = require(Shared.Config:FindFirstChild("BagTabs")) end)
+end
+
+-- 12-18 patch: which bag tab an item or a material sits in, or nil (older game).
+function Web.itemTab(item)
+    local ok, tab = pcall(function() return Web.BagTabs.ofItem(item) end)
+    return ok and type(tab) == "string" and tab or nil
+end
+
+function Web.stackTab(key)
+    local ok, tab = pcall(function() return Web.BagTabs.ofStack(key) end)
+    return ok and type(tab) == "string" and tab or nil
 end
 
 -- The icon name the game's bag shows for an item or a material, or nil.
@@ -24020,6 +24202,7 @@ function Web.itemList(data)
                 lock = item.lock and true or false,
                 eq = worn[tostring(uid)] == true,
                 ic = Web.iconOf(item),
+                t = Web.itemTab(item),
                 ln = Web.itemLines(item, data.level),
                 ru = Web.itemRunes(item),
                 sv = numbers,
@@ -24404,10 +24587,15 @@ function Web.step()
         class = data.class, level = data.level,
         zone = zone, floor = zone == "Tower" and myFloor() or nil,
         activity = runningText() or "Idle",
-        bag = { used = D.bag.used, size = D.bag.size },
+        bag = { used = D.bag.used, size = D.bag.size, tabs = D.bag.tabs, tab = D.bag.tab },
         gold = tonumber(data.gold), diamonds = tonumber(data.diamonds),
         mats = mats, stats = stats,
     }
+    if Web.BagTabs then
+        local tabs = {}
+        for name in pairs(mats) do tabs[name] = Web.stackTab(name) end
+        body.matTabs = tabs
+    end
     local named = table.clone(mats)
     local tree = Web.treeRunes(data)
     body.treeRunes = tree
@@ -25154,7 +25342,7 @@ UIx.start.TextSize = 14
 local layout
 local TAB_NAMES = { "home", "director", "raid", "tower" }
 local TAB_TITLES = { home = "Home", director = FULL and "Auto" or "Director", raid = "Raid", tower = "Tower",
-    afk = "AFK", sea = "Sea", rahu = "Rahu", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Ore",
+    afk = "AFK", sea = "Sea", rahu = "Rahu", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Craft",
     trade = "Trade" }
 local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
 for _, name in ipairs({ "afk", "sea", "rahu", "mine", "reforge", "passive", "bond", "trade" }) do
@@ -25670,4 +25858,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V3.7" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V3.9" or "Auto Raid + Tower V1.3") .. " loaded")
