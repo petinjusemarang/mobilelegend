@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V3.9
+-- PIXEL EMPIRE | ALL IN ONE V4.1
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -17,6 +17,10 @@
 --   Trade   : Auto Trade V1.0 (V3.4): move items between accounts by dropping them.
 --             RECEIVER walks to the partner, drops 1 useless item as the start signal and
 --             picks up; SENDER waits for that item, then drops the ticked items at its feet.
+-- Special gear everywhere (V4.1): new GOD gear and the Dormant Night Crown go to the site's
+-- special loot from any activity (Auto Rahu, sea, AFK...), not only from raids.
+-- Veza remove (V4.0): every report carries run = an id new on each execute; a character
+-- removed on the site stays away until the script is executed again.
 -- Craft tab (V3.9, was Ore): Auto Craft V1.5 adds King's Seal -> Hero Seal (own switch,
 -- "Stop at", uses Keep gold; Store.act("craft", {id="HeroSeal", n<=10})).
 -- Bag tabs (V3.8, game patch 12-18): the bag is split into tabs of their own size;
@@ -24241,9 +24245,15 @@ end
 -- Special loot: the same as the SPECIAL Discord channel (god tier gear, weapons
 -- from SPECIAL_DAMAGE up, god runes). Waits here until a report carried it;
 -- a new one makes the next report go out within a few seconds.
-Web.loot, Web.lootCount = {}, 0
+Web.loot, Web.lootCount, Web.lootUids = {}, 0, {}
 Hooks.loot = function(entry, embed)
     if not Web.link() then return end
+    -- The same gear seen by the raid module and by Web.watch (V4.1) goes once.
+    if not entry.rune and entry.drop then
+        local uid = tostring(entry.drop.uid)
+        if Web.lootUids[uid] then return end
+        Web.lootUids[uid] = true
+    end
     Web.lootCount = Web.lootCount + 1
     local record = { at = os.time(), zone = baseZone() }
     if entry.rune then
@@ -24275,6 +24285,57 @@ Hooks.loot = function(entry, embed)
     table.insert(Web.loot, record)
     while #Web.loot > 100 do table.remove(Web.loot, 1) end
     Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3)
+end
+
+-- Special gear everywhere (V4.1): the raid module only sees loot inside raids, so gear
+-- from Auto Rahu, the sea bosses, AFK and so on never reached the site. Every new item
+-- in the bag is looked at here: GOD gear and the WATCH_GEAR ids (Dormant Night Crown)
+-- go to the site's special loot, which shows them as a pop-up.
+local WATCH_GEAR = { NyxCrown_dormant = true }
+Web.watch = { known = nil, fresh = {}, at = 0 }
+
+local function baseIdOf(item)
+    local base = type(item.b) == "table" and item.b or {}
+    return tostring(base.id or item.base or item.id or "")
+end
+
+function Web.watchStep()
+    local now = os.clock()
+    if now - Web.watch.at < 2 then return end
+    Web.watch.at = now
+    local data = Store.data
+    if type(data) ~= "table" or type(data.items) ~= "table" or not Web.link() then return end
+    local w = Web.watch
+    if not w.known then -- what was there at load is not new
+        w.known = {}
+        for uid in pairs(data.items) do w.known[tostring(uid)] = true end
+        return
+    end
+    for uid, item in pairs(data.items) do
+        uid = tostring(uid)
+        if not w.known[uid] then
+            w.known[uid] = true
+            if type(item) == "table" and (tostring(item.r) == "GOD" or WATCH_GEAR[baseIdOf(item)]) then
+                table.insert(w.fresh, { uid = uid, at = now })
+            end
+        end
+    end
+    -- A few seconds later the item has its name and stats; the raid module may have
+    -- sent it by then (Hooks.loot skips it then).
+    for index = #w.fresh, 1, -1 do
+        local entry = w.fresh[index]
+        if now - entry.at >= 5 then
+            table.remove(w.fresh, index)
+            local item = data.items[entry.uid] or data.items[tonumber(entry.uid) or entry.uid]
+            if type(item) == "table" and not Web.lootUids[entry.uid] then
+                local name, damage = "", 0
+                pcall(function() name = Web.ItemUtil.displayName(item, "en") or "" end)
+                pcall(function() damage = tonumber(Web.ItemUtil.stats(item).weaponDmg) or 0 end)
+                log(string.format("special gear: %s (%s) at %s", tostring(name), baseIdOf(item), baseZone()))
+                pcall(Hooks.loot, { drop = { uid = entry.uid, item = item, name = name, damage = damage } })
+            end
+        end
+    end
 end
 
 -- Commands from the website, handed out with the answer to a report: "lock",
@@ -24582,7 +24643,11 @@ function Web.step()
     stats.busyTime = math.floor(D.busyTime)
 
     local zone = baseZone()
+    -- run (V4.0): new on every execute; the site keeps a character removed there away
+    -- until a new run reports.
+    Web.run = Web.run or string.format("%d-%d-%d", Player.UserId, os.time(), math.random(1, 1e9))
     local body = {
+        run = Web.run,
         player = { id = Player.UserId, name = Player.Name, display = Player.DisplayName },
         class = data.class, level = data.level,
         zone = zone, floor = zone == "Tower" and myFloor() or nil,
@@ -25007,6 +25072,11 @@ local function tick(dt)
     if not ok and not D.bagWarned then
         D.bagWarned = true
         log("bag check error: " .. tostring(problem))
+    end
+    local watched, trouble0 = pcall(Web.watchStep)
+    if not watched and not D.watchWarned then
+        D.watchWarned = true
+        log("special gear watch error: " .. tostring(trouble0))
     end
     local sent, trouble = pcall(Web.step)
     if not sent and not D.webWarned then
@@ -25858,4 +25928,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V3.9" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V4.1" or "Auto Raid + Tower V1.3") .. " loaded")
