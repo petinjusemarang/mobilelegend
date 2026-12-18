@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V3.6
+-- PIXEL EMPIRE | ALL IN ONE V3.7
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -17,6 +17,8 @@
 --   Trade   : Auto Trade V1.0 (V3.4): move items between accounts by dropping them.
 --             RECEIVER walks to the partner, drops 1 useless item as the start signal and
 --             picks up; SENDER waits for that item, then drops the ticked items at its feet.
+-- Window (V3.7): drag it from anywhere, not only the header (buttons, boxes and lists
+-- still work as before).
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
 -- it comes back by itself (AFK tab, "Tidegrave + Aurelian bosses").
@@ -25520,13 +25522,39 @@ UIx.close.MouseButton1Click:Connect(function()
 end)
 
 do
+    -- V3.7: the whole window drags, not only its header. A press on a button, a text box
+    -- or a scrolling list does what it always did; anywhere else in the window drags it.
     local dragInput, dragStart, startPosition
-    Header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput, dragStart, startPosition = input, input.Position, Main.Position
+    local function inside(obj, x, y)
+        local at, size = obj.AbsolutePosition, obj.AbsoluteSize
+        return x >= at.X and y >= at.Y and x <= at.X + size.X and y <= at.Y + size.Y
+    end
+    local function shown(obj)
+        while obj and obj ~= Main do
+            if obj:IsA("GuiObject") and not obj.Visible then return false end
+            obj = obj.Parent
         end
-    end)
+        return obj == Main
+    end
+    local function overControl(x, y)
+        for _, obj in ipairs(Main:GetDescendants()) do
+            if (obj:IsA("GuiButton") or obj:IsA("TextBox") or obj:IsA("ScrollingFrame"))
+                and inside(obj, x, y) and shown(obj) then
+                return true
+            end
+        end
+        return false
+    end
+    table.insert(UIx.connections, UIS.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1
+            and input.UserInputType ~= Enum.UserInputType.Touch then
+            return
+        end
+        if not Gui.Enabled or not Main.Visible then return end
+        local x, y = input.Position.X, input.Position.Y
+        if not inside(Main, x, y) or overControl(x, y) then return end
+        dragInput, dragStart, startPosition = input, input.Position, Main.Position
+    end))
     table.insert(UIx.connections, UIS.InputChanged:Connect(function(input)
         if not dragInput then return end
         if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
@@ -25642,4 +25670,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V3.6" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V3.7" or "Auto Raid + Tower V1.3") .. " loaded")
