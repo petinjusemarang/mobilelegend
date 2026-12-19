@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.2
+-- PIXEL EMPIRE | ALL IN ONE V4.4
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -18,9 +18,11 @@
 --             ticked materials (never Stat Lock Stone, Radiance Core, Soulmend, Memory Shard /
 --             Splinter), and Rune Fragment -> Rune I -> upgrade every loose rune up to V.
 --             The window is 420 wide (was 380) so 13 tabs fit.
---   Trade   : Auto Trade V1.0 (V3.4): move items between accounts by dropping them.
---             RECEIVER walks to the partner, drops 1 useless item as the start signal and
---             picks up; SENDER waits for that item, then drops the ticked items at its feet.
+--   Trade   : Auto Trade V2.0 (V4.3): move items between accounts through the Swap Dome
+--             in Town. Both accounts tick what they give and press Start: walk to the dome
+--             (names decide red / blue), enter, place, Ready, Confirm, leave, again for the
+--             next item. One item / stack per side per swap; a side with nothing left places
+--             a filler (1 cheap material). Fee 2 Silver FAAN a swap, 15 swaps a pair a day.
 -- Special gear everywhere (V4.1): new GOD gear and the Dormant Night Crown go to the site's
 -- special loot from any activity (Auto Rahu, sea, AFK...), not only from raids.
 -- Veza remove (V4.0): every report carries run = an id new on each execute; a character
@@ -37,6 +39,7 @@
 -- Only one script walks at a time: starting Raid, Tower, AFK, Sea, Rahu or Mine stops the others.
 -- Auto respawn (V3.5): dead while a script runs (Me.dead / AllyRevive t="down") = it presses
 -- Respawn at once: Store.request("allyRevive", {act="respawn"}), back at the last save point.
+-- V4.4: never in a raid (O5 floor 1 / RD2 floor 2): dead there = it stays down.
 -- After a reload or reconnect it resumes what was running (Home > Resume).
 -- Bag 90% full or more: a reminder goes to the BAG Discord channel.
 -- Walking (mining, sea, AFK travel, Town) uses the dash skill + Space on long straight paths.
@@ -22497,23 +22500,30 @@ end)()
 
 local TradeMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TRADE V1.0
--- Moves items from one account to another by dropping them on the ground
--- (the game's own "drop" from the bag: Store.act("tossItem", ...)).
--- A dropped item can be picked up by everyone except the one who dropped it.
+-- PIXEL EMPIRE | AUTO TRADE V2.0  (Swap Dome)
+-- Moves items between two accounts through the game's Swap Dome in Town
+-- (the two domes north of the fountain, red x1048 y393 and blue x1190 y392).
+-- Same requests as the game's own dome panel:
+--   swapEnter { side }  ->  swapDrop { uid } / { id, n }  ->  swapReady { ver }
+--   ->  swapConfirm { ver }  ->  swapExit {}
 --
---   RECEIVER : walks next to the sender, drops ONE useless item (lowest rarity
---              material, else the cheapest loose gear) as the start signal,
---              then picks up everything the sender drops.
---   SENDER   : waits for that start item from the partner, then drops the
---              ticked items at the receiver's feet, one by one. Waits while
---              too many of its drops still lie on the ground.
+-- Game rules (Shared.Config.SwapDome):
+--   * ONE item per side per swap: 1 gear, or 1 stack of a material (any amount).
+--   * BOTH sides must place something before Ready works.
+--   * Fee: 2 Silver FAAN Seals for each swap that goes through (keep them in the bag).
+--   * At most 15 swaps per pair of accounts per day. Lv 20+, account 7+ days old.
 --
--- Both accounts: same map, close to each other (Town is best). Type the other
--- account's name in "Partner" (or press Nearest), pick a role, press Start.
--- Start the RECEIVER first or second, it does not matter: the sender waits.
--- Only items the game lets you drop are listed: not worn, not locked, not
--- bound to the character.
+-- How to use (run it on BOTH accounts, in Town):
+--   1. Type the other account's name in Partner (or press Nearest).
+--   2. Tick what THIS account gives. The other account ticks what it gives.
+--   3. Start on both. Each walks to its dome (the names decide who takes red and
+--      who takes blue), enters, places the next ticked item, Ready, Confirm,
+--      leaves the dome and goes in again for the next item.
+--   A side with nothing ticked left places a FILLER (1 piece of its cheapest
+--   material) so the other side can still give its item. When neither side has
+--   anything left (nobody places for a few seconds), both leave and stop.
+-- Never placed: worn or locked gear, bound items, pet capsules, the Silver FAAN
+-- Seals kept for the fee.
 -- What happened is saved in trade_log.txt (the executor's workspace folder).
 --==============================================================--
 
@@ -22533,6 +22543,7 @@ local Store = require(Client:WaitForChild("Store"))
 local Entities = require(Client:WaitForChild("Entities"))
 local Net = require(Shared.Net)
 local Items = require(Shared.Config.Items)
+local Dome = require(Shared.Config.SwapDome)
 local ItemUtil, CaveBound, MailDefs
 pcall(function() ItemUtil = require(Shared.ItemUtil) end)
 pcall(function() CaveBound = require(Shared.Config.CaveBound) end)
@@ -22546,20 +22557,19 @@ local Hooks = Hooks
 --==============================================================--
 
 local CONFIG = {
-    ROLE = "receiver",         -- "sender" or "receiver" (window switch)
     PARTNER = "",              -- the other account (Roblox name, display name or character name)
-    TOSS_GAP = 0.4,            -- seconds between two drops (the game's own bag uses 0.35)
-    MAX_ON_GROUND = 12,        -- sender waits while this many of its drops still lie there
-    GROUND_WAIT = 90,          -- ... for at most this long, then stops (receiver gone?)
-    NEAR = 18,                 -- receiver walks this close to the sender
-    WALK_LIMIT = 40,           -- seconds to reach the sender
-    SIGNAL_WAIT = 300,         -- sender waits this long for the start item
-    PICK_REACH = 6,            -- stand this close to a drop to pick it up (the game picks within 14)
-    PICK_TIMEOUT = 6,          -- a drop still there after this long is skipped (bag full?)
-    DONE_AFTER = 45,           -- receiver: no new drop from the sender for this long = done
+    SIDE = "auto",             -- "auto" (decided by the two names), "red" or "blue"
+    FILLER = true,             -- nothing ticked left: place 1 cheap material so the partner can give
+    STEP = 0.25,               -- seconds between two looks at the dome
+    NOBODY_PLACES = 8,         -- both sides inside, nobody placed for this long: all done
+    PARTNER_WAIT = 60,         -- inside, no partner in the other dome for this long: stop
+    WALK_LIMIT = 60,           -- seconds to walk to the dome
+    ROUND_LIMIT = 90,          -- one swap taking longer than this: leave and try again
     AXIS_DEADZONE = 2.5,
 }
 
+local FEE_ITEM = Dome.FEE_ITEM or "FaanF3"
+local FEE_N = Dome.FEE_N or 2
 local RARITY_ORDER = { Common = 1, Magic = 2, Rare = 3, Epic = 4, Legendary = 5, Mythic = 6, GOD = 7 }
 local SETTINGS_FILE = "pe_trade_" .. Player.UserId .. ".json"
 
@@ -22567,10 +22577,13 @@ local state = {
     running = false,
     session = 0,
     stage = "Idle",
-    status = "Pick a role and a partner, then press Start.",
-    picked = {},               -- ["g:<uid>"] / ["m:<id>"] = true (sender's ticked items)
-    sent = 0, failed = 0, got = 0,
+    status = "Tick what this account gives, set the partner, press Start on both accounts.",
+    picked = {},               -- ["g:<uid>"] / ["m:<id>"] = true
+    bad = {},                  -- [key] = reason the dome refused it
+    rounds = 0, gave = 0, fillers = 0,
     search = "",
+    view = nil,                -- the dome state the server sent last
+    viewAt = 0,
 }
 
 --==============================================================--
@@ -22589,7 +22602,7 @@ end
 local function saveSettings()
     pcall(function()
         writefile(SETTINGS_FILE, HttpService:JSONEncode({
-            role = CONFIG.ROLE, partner = CONFIG.PARTNER, picked = state.picked,
+            v = 2, partner = CONFIG.PARTNER, side = CONFIG.SIDE, filler = CONFIG.FILLER, picked = state.picked,
         }))
     end)
 end
@@ -22597,8 +22610,9 @@ end
 do
     local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SETTINGS_FILE)) end)
     if ok and type(data) == "table" then
-        if data.role == "sender" or data.role == "receiver" then CONFIG.ROLE = data.role end
         if type(data.partner) == "string" then CONFIG.PARTNER = data.partner end
+        if data.side == "auto" or data.side == "red" or data.side == "blue" then CONFIG.SIDE = data.side end
+        if type(data.filler) == "boolean" then CONFIG.FILLER = data.filler end
         if type(data.picked) == "table" then state.picked = data.picked end
     end
 end
@@ -22608,9 +22622,22 @@ local function setStatus(stage, text)
     state.status = text
 end
 
+local function errText(answer)
+    local key = type(answer) == "table" and answer.key or answer
+    if type(key) ~= "string" then return tostring(answer) end
+    local args = type(answer) == "table" and type(answer.args) == "table" and answer.args or {}
+    local ok, text = pcall(Store.t, key, table.unpack(args))
+    if ok and type(text) == "string" and text ~= "" and text ~= key then return text end
+    return key
+end
+
+local function keyOf(answer)
+    return type(answer) == "table" and answer.key or (type(answer) == "string" and answer or nil)
+end
+
 --==============================================================--
 -- BAG
--- Same checks as the game's bag before a drop: not worn, not locked, not bound.
+-- Not worn, not locked, not bound, not a pet capsule, not paid-only.
 --==============================================================--
 
 local function data() return type(Store.data) == "table" and Store.data or {} end
@@ -22627,6 +22654,12 @@ end
 local function bound(thing)
     if not CaveBound or type(CaveBound.isBound) ~= "function" then return false end
     local ok, result = pcall(CaveBound.isBound, thing)
+    return ok and result == true
+end
+
+local function capsule(item)
+    if not ItemUtil or type(ItemUtil.isCapsule) ~= "function" then return false end
+    local ok, result = pcall(ItemUtil.isCapsule, item)
     return ok and result == true
 end
 
@@ -22651,12 +22684,14 @@ local function gearName(item)
     return tostring(base or "item")
 end
 
--- Every item that can be dropped now: { key, kind = "gear"/"mat", uid/id, name, rarity, count }
+-- Every item that may be placed now: { key, kind = "gear"/"mat", uid/id, name, rarity, count }
+-- count of a material is what may be given (the Silver FAAN kept for the fee is left out).
 local function bagRows()
     local rows = {}
     local worn = wornSet()
     for uid, item in pairs(data().items or {}) do
-        if type(item) == "table" and not worn[tostring(uid)] and not item.lock and not bound(item) then
+        if type(item) == "table" and type(item.b) == "table" and item.b.g ~= "pet" and not worn[tostring(uid)]
+            and not item.lock and not bound(item) and not capsule(item) then
             table.insert(rows, {
                 key = "g:" .. tostring(uid), kind = "gear", uid = uid,
                 name = gearName(item), rarity = tostring(item.r or ""), count = 1,
@@ -22665,12 +22700,13 @@ local function bagRows()
     end
     for id, count in pairs(data().mats or {}) do
         count = tonumber(count) or 0
+        if id == FEE_ITEM then count = count - FEE_N end
         local def = Items.STACK and Items.STACK[id]
         local paid = MailDefs and type(MailDefs.PAID_ONLY) == "table" and MailDefs.PAID_ONLY[id] == true
-        if count > 0 and not bound(id) and not paid then
+        if count > 0 and def and not bound(id) and not paid then
             table.insert(rows, {
                 key = "m:" .. tostring(id), kind = "mat", id = id,
-                name = stackName(id), rarity = tostring(def and def.rarity or ""), count = count,
+                name = stackName(id), rarity = tostring(def.rarity or ""), count = count,
             })
         end
     end
@@ -22683,14 +22719,28 @@ local function bagRows()
     return rows
 end
 
--- The start signal: one piece of the least useful thing in the bag.
-local function junkRow()
+-- The next ticked thing to give, or nil.
+local function nextRow()
+    for _, row in ipairs(bagRows()) do
+        if state.picked[row.key] and not state.bad[row.key] then return row end
+    end
+    return nil
+end
+
+local function queueLeft()
+    local count = 0
+    for _, row in ipairs(bagRows()) do
+        if state.picked[row.key] and not state.bad[row.key] then count = count + 1 end
+    end
+    return count
+end
+
+-- The filler: 1 piece of the least useful material (never ticked, never the fee seal).
+local function fillerRow()
     local best, bestScore
     for _, row in ipairs(bagRows()) do
-        if not state.picked[row.key] then
-            local rank = RARITY_ORDER[row.rarity] or 1
-            -- materials before gear; low rarity first; the biggest pile first
-            local score = (row.kind == "mat" and 0 or 100) + rank * 10 - math.min(row.count, 9999) / 10000
+        if row.kind == "mat" and row.id ~= FEE_ITEM and not state.picked[row.key] and not state.bad[row.key] then
+            local score = (RARITY_ORDER[row.rarity] or 1) * 10 - math.min(row.count, 9999) / 10000
             if not bestScore or score < bestScore then best, bestScore = row, score end
         end
     end
@@ -22698,7 +22748,7 @@ local function junkRow()
 end
 
 --==============================================================--
--- PLAYERS AND DROPS
+-- PLAYERS
 --==============================================================--
 
 local function myPosition() return tonumber(Me.x), tonumber(Me.y) end
@@ -22707,34 +22757,6 @@ local function viewPosition(view)
     local sample = view.samples and view.samples[#view.samples]
     if sample then return tonumber(sample[2]), tonumber(sample[3]) end
     return tonumber(view.x), tonumber(view.y)
-end
-
-local function namesOf(view)
-    local names = {}
-    if type(view.name) == "string" then table.insert(names, view.name) end
-    local player = view.uid and Players:GetPlayerByUserId(view.uid)
-    if player then
-        table.insert(names, player.Name)
-        table.insert(names, player.DisplayName)
-    end
-    return names
-end
-
--- The partner's player view: exact name first, then a name that starts with the text.
-local function findPartner()
-    local wanted = string.lower((CONFIG.PARTNER or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-    if wanted == "" then return nil end
-    local prefix
-    for id, view in pairs(Entities.views or {}) do
-        if type(view) == "table" and view.kind == "player" and not view.isLocal and id ~= Entities.localId then
-            for _, name in ipairs(namesOf(view)) do
-                local lower = string.lower(name)
-                if lower == wanted then return view end
-                if not prefix and string.sub(lower, 1, #wanted) == wanted then prefix = view end
-            end
-        end
-    end
-    return prefix
 end
 
 local function nearestPlayer()
@@ -22752,52 +22774,92 @@ local function nearestPlayer()
     return best
 end
 
--- The game's own live drop list (as in the raid script), else a mirror of the Loot events.
-local Drops = { mirror = {}, gameTable = nil, connections = {}, tossAt = {} }   -- tossAt[userId] = clock of their last drop
-pcall(function()
-    local LootView = require(Client:WaitForChild("LootView", 5))
-    local readUpvalues = (type(debug) == "table" and debug.getupvalues) or getupvalues
-    if type(readUpvalues) ~= "function" or type(LootView.clear) ~= "function" then return end
-    for _, value in pairs(readUpvalues(LootView.clear)) do
-        if type(value) == "table" and value ~= LootView then
-            Drops.gameTable = value
-            break
+local function partnerName() return string.lower((CONFIG.PARTNER or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+
+-- Is the player in the other dome our partner? (them.n = Roblox name, them.dn = display name)
+local function isPartner(them)
+    local wanted = partnerName()
+    if wanted == "" then return true end
+    for _, name in ipairs({ them.n, them.dn }) do
+        if type(name) == "string" then
+            local lower = string.lower(name)
+            if lower == wanted or string.sub(lower, 1, #wanted) == wanted then return true end
         end
     end
-end)
-pcall(function()
-    table.insert(Drops.connections, Net.event("Loot").OnClientEvent:Connect(function(payload)
-        if type(payload) ~= "table" then return end
-        if payload.t == "add" and type(payload.d) == "table" and payload.d.id ~= nil then
-            Drops.mirror[payload.d.id] = { d = payload.d }
-            if payload.d.toss ~= nil then Drops.tossAt[payload.d.toss] = os.clock() end
-        elseif payload.t == "sync" then
-            for _, d in ipairs(payload.list or {}) do
-                if type(d) == "table" and d.id ~= nil then Drops.mirror[d.id] = { d = d } end
+    return false
+end
+
+-- Which dome: by the two names (the same answer on both accounts), unless chosen.
+local function mySide()
+    if CONFIG.SIDE == "red" or CONFIG.SIDE == "blue" then return CONFIG.SIDE end
+    local wanted = partnerName()
+    if wanted == "" then return "red" end
+    return string.lower(Player.Name) < wanted and "red" or "blue"
+end
+
+local function inDome()
+    local side = Player:GetAttribute("SwapDome")
+    return (side == "red" or side == "blue") and side or nil
+end
+
+local function baseZone()
+    return string.match(tostring(Me.zone or Store.zone or ""), "^[^#]+") or ""
+end
+
+--==============================================================--
+-- DOME STATE
+-- The server sends it on the "SwapDome" event (t = "st"), and answers every request
+-- with it. Fields: phase ("open" / "confirm" / "commit" / "done"), ver, gap, left,
+-- you = { st = "in" / "placed" / "ready" / "saving", it, confirmed, room },
+-- them = { st, it, n, dn, room } or nil, bad = { [uid or id] = reason }.
+--==============================================================--
+
+local connections = {}
+local swaps = 0                -- "swap" events seen (a swap went through)
+
+local function setView(view)
+    if type(view) ~= "table" then return end
+    state.view, state.viewAt = view, os.clock()
+    if type(view.bad) == "table" then
+        for id, reason in pairs(view.bad) do
+            if type(reason) == "string" then
+                for _, key in ipairs({ "g:" .. tostring(id), "m:" .. tostring(id) }) do
+                    if state.picked[key] and not state.bad[key] then
+                        state.bad[key] = reason
+                        log("the dome refuses " .. key .. ": " .. errText(reason))
+                    end
+                end
             end
-        elseif payload.t == "take" or payload.t == "expire" or payload.t == "gone" then
-            for _, id in ipairs(payload.ids or {}) do Drops.mirror[id] = nil end
-        elseif payload.t == "clear" then
-            table.clear(Drops.mirror)
+        end
+    end
+end
+
+pcall(function()
+    table.insert(connections, Net.event("SwapDome").OnClientEvent:Connect(function(message)
+        if type(message) ~= "table" then return end
+        if message.t == "st" and type(message.s) == "table" then
+            setView(message.s)
+        elseif message.t == "swap" then
+            swaps = swaps + 1
+        elseif message.t == "out" then
+            state.view = nil
         end
     end))
 end)
 
--- Drops on the ground that `byUserId` dropped: { id, x, y, hold }
-local function dropsBy(byUserId)
-    local list = {}
-    for id, entry in pairs(Drops.gameTable or Drops.mirror) do
-        local d = type(entry) == "table" and (entry.d or entry)
-        if type(d) == "table" and d.toss == byUserId then
-            local x, y = tonumber(d.x), tonumber(d.y)
-            if x and y then table.insert(list, { id = id, x = x, y = y, hold = d.hold }) end
-        end
-    end
-    return list
+local function request(name, args)
+    local ok, accepted, answer = pcall(Store.request, name, args or {})
+    if not ok then return false, tostring(accepted) end
+    if accepted and type(answer) == "table" then setView(answer) end
+    return accepted, answer
+end
+
+local function refresh()
+    if inDome() then request("swapState", {}) end
 end
 
 --==============================================================--
--- WALKING (virtual WASD, straight line: stand in an open spot)
+-- WALKING (the Director's path finder in the All in One, else a straight line)
 --==============================================================--
 
 local keyCodes = { W = Enum.KeyCode.W, A = Enum.KeyCode.A, S = Enum.KeyCode.S, D = Enum.KeyCode.D }
@@ -22811,6 +22873,7 @@ end
 
 local function releaseKeys()
     for name in pairs(keyCodes) do holdKey(name, false) end
+    if Hooks and Hooks.halt then pcall(Hooks.halt) end
 end
 
 local function moveToward(dx, dy)
@@ -22822,17 +22885,24 @@ local function moveToward(dx, dy)
     holdKey("S", vertical and dy > 0)
 end
 
--- Walks until within `reach` of the point from getTarget(); false after `limit` seconds.
-local function walkTo(getTarget, reach, limit, mySession)
+local function alive(mySession) return state.running and state.session == mySession end
+
+-- Walks until within `reach` of (x, y); false after WALK_LIMIT seconds.
+local function walkTo(x, y, reach, mySession)
     local started = os.clock()
-    while state.running and state.session == mySession do
-        local tx, ty = getTarget()
+    while alive(mySession) do
         local px, py = myPosition()
-        if not tx or not px then releaseKeys() return false end
-        local dx, dy = tx - px, ty - py
+        if not px then releaseKeys() return false end
+        local dx, dy = x - px, y - py
         if dx * dx + dy * dy <= reach * reach then releaseKeys() return true end
-        if os.clock() - started > limit then releaseKeys() return false end
-        moveToward(dx, dy)
+        if os.clock() - started > CONFIG.WALK_LIMIT then releaseKeys() return false end
+        if Hooks and Hooks.walk then
+            local ok, there = pcall(Hooks.walk, x, y, reach)
+            if ok and there then releaseKeys() return true end
+            if not ok then moveToward(dx, dy) end
+        else
+            moveToward(dx, dy)
+        end
         task.wait(0.05)
     end
     releaseKeys()
@@ -22840,30 +22910,8 @@ local function walkTo(getTarget, reach, limit, mySession)
 end
 
 --==============================================================--
--- DROPPING
+-- THE TRADE
 --==============================================================--
-
-local function toss(row, tx, ty)
-    local args
-    if row.kind == "gear" then
-        args = { uid = row.uid, tx = tx, ty = ty }
-    else
-        args = { id = row.id, n = 1, tx = tx, ty = ty }
-    end
-    local ok, result = pcall(function() return Store.act("tossItem", args) end)
-    return ok and result ~= false and result ~= nil
-end
-
-local function alive(mySession) return state.running and state.session == mySession end
-
-local function stop(text)
-    if not state.running then return end
-    state.running = false
-    state.session = state.session + 1
-    releaseKeys()
-    setStatus("Stopped", text or "Stopped.")
-    log("stopped: " .. tostring(text))
-end
 
 local function finish(stage, text)
     state.running = false
@@ -22873,159 +22921,244 @@ local function finish(stage, text)
     log(stage .. ": " .. text)
 end
 
-local function runSender(mySession)
-    local partner
-    while alive(mySession) do
-        partner = findPartner()
-        if partner then break end
-        setStatus("Waiting", string.format("Looking for %q in this map.", CONFIG.PARTNER))
+-- Leaves the dome (an item still placed is taken back first, so nothing is lost).
+local function leaveDome()
+    if not inDome() then return true end
+    local view = state.view
+    if view and view.phase == "open" and view.you and view.you.st == "placed" then
+        request("swapBack", {})
+        task.wait(0.4)
+    end
+    for _ = 1, 3 do
+        local ok, answer = request("swapExit", {})
+        local waitUntil = os.clock() + 3
+        while inDome() and os.clock() < waitUntil do task.wait(0.1) end
+        if not inDome() then
+            state.view = nil
+            return true
+        end
+        log("swapExit: " .. tostring(ok) .. " " .. errText(answer))
         task.wait(1)
     end
-    if not alive(mySession) then return end
-
-    -- Start signal: a drop from the partner that was not there when we started.
-    local before = {}
-    for _, drop in ipairs(dropsBy(partner.uid)) do before[drop.id] = true end
-    local waitedFrom = os.clock()
-    while alive(mySession) do
-        -- the Loot event counts too: the start item may be picked up before we look
-        local signal = (Drops.tossAt[partner.uid] or 0) >= waitedFrom
-        for _, drop in ipairs(dropsBy(partner.uid)) do
-            if not before[drop.id] then signal = true break end
-        end
-        if signal then break end
-        if os.clock() - waitedFrom > CONFIG.SIGNAL_WAIT then
-            return finish("No start item", "The receiver did not drop its start item. Start it as RECEIVER.")
-        end
-        setStatus("Waiting for receiver", string.format("Waiting for the start item from %s (%ds).",
-            CONFIG.PARTNER, math.floor(CONFIG.SIGNAL_WAIT - (os.clock() - waitedFrom))))
-        task.wait(0.5)
-    end
-    if not alive(mySession) then return end
-    log("start item from " .. tostring(CONFIG.PARTNER) .. " seen")
-
-    local queue = {}
-    for _, row in ipairs(bagRows()) do
-        if state.picked[row.key] then table.insert(queue, row) end
-    end
-    if #queue == 0 then return finish("Nothing ticked", "Tick the items to send first.") end
-
-    local total = 0
-    for _, row in ipairs(queue) do total = total + row.count end
-    state.sent, state.failed = 0, 0
-    for _, row in ipairs(queue) do
-        for _ = 1, row.count do
-            if not alive(mySession) then return end
-            -- Not too many lying around at once.
-            local waitFrom = os.clock()
-            while alive(mySession) and #dropsBy(Player.UserId) >= CONFIG.MAX_ON_GROUND do
-                if os.clock() - waitFrom > CONFIG.GROUND_WAIT then
-                    return finish("Receiver stopped", string.format(
-                        "%d of my drops are not picked up. Sent %d of %d.", CONFIG.MAX_ON_GROUND, state.sent, total))
-                end
-                setStatus("Waiting", "Waiting for the receiver to pick up my drops.")
-                task.wait(0.5)
-            end
-            partner = findPartner() or partner
-            local tx, ty = viewPosition(partner)
-            setStatus("Sending", string.format("%d / %d  %s", state.sent + 1, total, row.name))
-            if toss(row, tx, ty) then
-                state.sent = state.sent + 1
-            else
-                state.failed = state.failed + 1
-                log("refused: " .. row.name)
-                break   -- a refused drop is not tried again for the rest of this pile
-            end
-            task.wait(CONFIG.TOSS_GAP)
-        end
-        if row.kind == "gear" then state.picked[row.key] = nil end
-        local left = (data().mats or {})[row.id]
-        if row.kind == "mat" and (tonumber(left) or 0) <= 0 then state.picked[row.key] = nil end
-    end
-    saveSettings()
-    finish("Done", string.format("Sent %d item%s%s.", state.sent, state.sent == 1 and "" or "s",
-        state.failed > 0 and string.format(", %d refused by the game", state.failed) or ""))
+    return not inDome()
 end
 
-local function runReceiver(mySession)
-    local partner
+-- Walks to our dome and goes in. Returns true, or false and a reason to stop.
+local function enterDome(mySession)
+    if inDome() then return true end
+    local side = mySide()
+    local tries = 0
     while alive(mySession) do
-        partner = findPartner()
-        if partner then break end
-        setStatus("Waiting", string.format("Looking for %q in this map.", CONFIG.PARTNER))
-        task.wait(1)
-    end
-    if not alive(mySession) then return end
-
-    setStatus("Walking", "Walking next to " .. CONFIG.PARTNER .. ".")
-    local near = walkTo(function()
-        local view = findPartner() or partner
-        return viewPosition(view)
-    end, CONFIG.NEAR, CONFIG.WALK_LIMIT, mySession)
-    if not alive(mySession) then return end
-    if not near then
-        return finish("Too far", "Could not walk to " .. CONFIG.PARTNER .. ". Stand next to each other and start again.")
-    end
-
-    local junk = junkRow()
-    if not junk then return finish("No start item", "Nothing in the bag can be dropped as the start item.") end
-    local sx, sy = viewPosition(findPartner() or partner)
-    if not toss(junk, sx, sy) then
-        return finish("Refused", "The game refused to drop " .. junk.name .. ". Try again in Town.")
-    end
-    log("start item dropped: " .. junk.name)
-
-    state.got = 0
-    local tried, lastNew = {}, os.clock()
-    local known = {}
-    while alive(mySession) do
-        partner = findPartner() or partner
-        local list = dropsBy(partner.uid)
-        local px, py = myPosition()
-        local target, bestDistance
-        for _, drop in ipairs(list) do
-            if not known[drop.id] then known[drop.id] = true lastNew = os.clock() end
-            if not drop.hold and not tried[drop.id] and px then
-                local distance = (drop.x - px)^2 + (drop.y - py)^2
-                if not bestDistance or distance < bestDistance then target, bestDistance = drop, distance end
-            end
-        end
-        if target then
-            setStatus("Picking up", string.format("Got %d. Picking up drop %s.", state.got, tostring(target.id)))
-            local reached = walkTo(function() return target.x, target.y end, CONFIG.PICK_REACH, 15, mySession)
-            local gone = false
-            local waitFrom = os.clock()
-            while reached and alive(mySession) and os.clock() - waitFrom < CONFIG.PICK_TIMEOUT do
-                gone = true
-                for _, drop in ipairs(dropsBy(partner.uid)) do
-                    if drop.id == target.id then gone = false break end
-                end
-                if gone then break end
-                task.wait(0.15)
-            end
-            if gone then
-                state.got = state.got + 1
-            else
-                tried[target.id] = true
-                log("not picked up: drop " .. tostring(target.id))
-                setStatus("Bag full?", "A drop was not picked up. Is the bag full?")
-            end
+        if baseZone() ~= (Dome.ZONE or "Town") then
+            setStatus("Go to Town", "The Swap Dome is in Town, north of the fountain.")
+            task.wait(1)
         else
-            local quiet = os.clock() - lastNew
-            if quiet > CONFIG.DONE_AFTER then
-                return finish("Done", string.format("Picked up %d item%s. Nothing new for %ds.",
-                    state.got, state.got == 1 and "" or "s", CONFIG.DONE_AFTER))
+            local dome = Dome.DOMES[side]
+            local x, y = dome.x, dome.y + (Dome.EXIT_DY or 25)
+            setStatus("Walking", string.format("To the %s dome.", side == "red" and "Red" or "Blue"))
+            if not walkTo(x, y, 14, mySession) then
+                if not alive(mySession) then return false end
+                return false, "Could not walk to the dome. Stand closer to it and start again."
             end
-            setStatus("Receiving", string.format("Got %d. Waiting for drops from %s (%ds).", state.got,
-                CONFIG.PARTNER, math.floor(CONFIG.DONE_AFTER - quiet)))
-            task.wait(0.3)
+            local ok, answer = request("swapEnter", { side = side })
+            if ok then
+                local waitUntil = os.clock() + 3
+                while not inDome() and os.clock() < waitUntil do task.wait(0.1) end
+                if inDome() then
+                    log("entered the " .. side .. " dome")
+                    refresh()
+                    return true
+                end
+            end
+            local key = keyOf(answer)
+            tries = tries + 1
+            log("swapEnter " .. side .. ": " .. errText(answer))
+            if key == "sd_quota" or key == "sd_need_level" or key == "sd_need_age" or key == "sd_need_fee"
+                or key == "sd_off" or key == "sd_barred" or key == "sd_bag_full" then
+                return false, errText(answer)
+            end
+            if key == "sd_taken" and CONFIG.SIDE == "auto" and partnerName() == "" then
+                side = side == "red" and "blue" or "red"
+            elseif key == "sd_taken" then
+                setStatus("Dome taken", string.format("Someone else is in the %s dome. Waiting.", side))
+                task.wait(3)
+            else
+                setStatus("Waiting", errText(answer))
+                task.wait(key == "sd_grief_wait" and 15 or 2.5)
+            end
+            if tries > 20 then return false, "The dome refused 20 times: " .. errText(answer) end
         end
     end
+    return false
+end
+
+-- Places the next ticked thing, or a filler. Returns "real", "filler", nil (nothing to place)
+-- or false and a reason (the dome refused).
+local function placeNext(partnerPlaced)
+    local row = nextRow()
+    local kind = "real"
+    if not row then
+        if not (CONFIG.FILLER and partnerPlaced) then return nil end
+        row, kind = fillerRow(), "filler"
+        if not row then return false, "Nothing to place as a filler (no spare material)." end
+    end
+    local args = row.kind == "gear" and { uid = row.uid } or { id = row.id, n = kind == "filler" and 1 or row.count }
+    local ok, answer = request("swapDrop", args)
+    if not ok then
+        local key = keyOf(answer)
+        log("swapDrop " .. row.name .. ": " .. errText(answer))
+        if kind == "real" and (key == "sd_cant_swap" or key == "err_no_item" or key == "sd_my_bag_full"
+            or key == "sd_other_bag_full") then
+            state.bad[row.key] = key
+        end
+        return false, errText(answer)
+    end
+    state.placed = { row = row, kind = kind }
+    log(string.format("placed %s%s%s", row.name, args.n and args.n > 1 and (" x" .. args.n) or "",
+        kind == "filler" and " (filler)" or ""))
+    return kind
+end
+
+-- One swap inside the dome. Returns "done" (swapped), "empty" (nobody had anything),
+-- "gone" (the partner did not come) or "error", text.
+local function oneRound(mySession)
+    local started, nobodySince, aloneSince = os.clock(), nil, nil
+    local swapsBefore = swaps
+    local readyAt, confirmAt = 0, 0
+    state.placed = nil
+    while alive(mySession) do
+        if not inDome() then
+            if swaps > swapsBefore then return "done" end
+            return "error", "Moved out of the dome."
+        end
+        if os.clock() - state.viewAt > 2 then refresh() end
+        local view = state.view
+        local you = view and view.you
+        local them = view and view.them
+        local phase = view and view.phase
+        local now = os.clock()
+
+        if swaps > swapsBefore or phase == "done" then return "done" end
+        if now - started > CONFIG.ROUND_LIMIT then return "error", "The swap took too long." end
+
+        if not view or not you then
+            setStatus("Inside", "Waiting for the dome.")
+        elseif not them then
+            aloneSince = aloneSince or now
+            nobodySince = nil
+            local left = CONFIG.PARTNER_WAIT - (now - aloneSince)
+            if left <= 0 then return "gone" end
+            setStatus("Waiting for partner", string.format("Nobody in the other dome yet (%ds).", math.ceil(left)))
+        elseif not isPartner(them) then
+            aloneSince = nil
+            setStatus("Wrong player", string.format("%s (@%s) is in the other dome, not %s. Waiting.",
+                tostring(them.dn or "?"), tostring(them.n or "?"), CONFIG.PARTNER))
+        else
+            aloneSince = nil
+            local partnerPlaced = them.st == "placed" or them.st == "ready"
+            if you.room == false then return "error", errText("sd_my_bag_full") end
+            if them.room == false then return "error", errText("sd_other_bag_full") end
+            if phase == "open" and you.st == "in" then
+                local placed, why = placeNext(partnerPlaced)
+                if placed == false then return "error", why end
+                if placed == nil then
+                    -- Nothing ticked here; the partner has nothing either when it places nothing soon.
+                    nobodySince = nobodySince or now
+                    if partnerPlaced then nobodySince = nil end
+                    local left = CONFIG.NOBODY_PLACES - (now - (nobodySince or now))
+                    if not partnerPlaced and left <= 0 then return "empty" end
+                    setStatus("Nothing to give", partnerPlaced and "The partner placed an item. Filler is off."
+                        or string.format("Waiting for the partner's item (%ds).", math.ceil(left)))
+                end
+            elseif phase == "open" and you.st == "placed" then
+                if partnerPlaced and now - readyAt > 1.5 then
+                    readyAt = now
+                    local ok, answer = request("swapReady", { ver = view.ver })
+                    if not ok then log("swapReady: " .. errText(answer)) end
+                end
+                setStatus("Placed", partnerPlaced and "Both placed. Ready." or "Waiting for the partner's item.")
+            elseif phase == "open" and you.st == "ready" then
+                setStatus("Ready", "Waiting for the partner to press Ready.")
+            elseif phase == "confirm" then
+                local gap = math.max(0, (tonumber(view.gap) or 0) - (now - state.viewAt))
+                if not you.confirmed and gap <= 0 and now - confirmAt > 1.5 then
+                    confirmAt = now
+                    local ok, answer = request("swapConfirm", { ver = view.ver })
+                    if not ok then log("swapConfirm: " .. errText(answer)) end
+                end
+                setStatus("Confirm", you.confirmed and "Confirmed. Waiting for the partner." or "Confirming.")
+            elseif phase == "commit" or you.st == "saving" then
+                setStatus("Swapping", "The game is saving the swap.")
+            end
+        end
+        task.wait(CONFIG.STEP)
+    end
+    return "error", "Stopped."
+end
+
+local function run(mySession)
+    state.rounds, state.gave, state.fillers, state.bad = 0, 0, 0, {}
+    local failures = 0
+    while alive(mySession) do
+        local ok, why = enterDome(mySession)
+        if not alive(mySession) then break end
+        if not ok then
+            leaveDome()
+            return finish("Stopped", why or "Could not enter the dome.")
+        end
+        local result, text = oneRound(mySession)
+        if not alive(mySession) then break end
+        if result == "done" then
+            state.rounds = state.rounds + 1
+            failures = 0
+            local placed = state.placed
+            if placed and placed.kind == "filler" then
+                state.fillers = state.fillers + 1
+            elseif placed then
+                state.gave = state.gave + 1
+                state.picked[placed.row.key] = nil
+                saveSettings()
+            end
+            log(string.format("swap %d done (%s)", state.rounds, placed and placed.row.name or "?"))
+            setStatus("Swapped", string.format("Swap %d done. Going again.", state.rounds))
+            leaveDome()
+            task.wait((Dome.ENTER_CD or 2) + 1)
+        elseif result == "empty" then
+            leaveDome()
+            return finish("Done", string.format("Nothing left on either side. %d swaps, %d items given, %d fillers.",
+                state.rounds, state.gave, state.fillers))
+        elseif result == "gone" then
+            leaveDome()
+            local left = queueLeft()
+            return finish(left == 0 and "Done" or "Partner gone", string.format(
+                "The partner did not come into the other dome. %d swaps, %d items given%s.", state.rounds,
+                state.gave, left > 0 and (", " .. left .. " still ticked") or ""))
+        else
+            failures = failures + 1
+            log("round failed: " .. tostring(text))
+            setStatus("Retrying", tostring(text))
+            leaveDome()
+            if failures >= 3 then
+                return finish("Stopped", "Failed 3 times in a row: " .. tostring(text))
+            end
+            task.wait(3)
+        end
+    end
+end
+
+local function stop(text)
+    if not state.running then return end
+    state.running = false
+    state.session = state.session + 1
+    releaseKeys()
+    setStatus("Stopped", text or "Stopped.")
+    log("stopped: " .. tostring(text))
+    task.spawn(function() pcall(leaveDome) end)
 end
 
 local function start()
     if state.running then return end
-    if (CONFIG.PARTNER or "") == "" then
+    if partnerName() == "" then
         setStatus("No partner", "Type the other account's name in Partner, or press Nearest.")
         return
     end
@@ -23034,12 +23167,15 @@ local function start()
     state.running = true
     state.session = state.session + 1
     local mySession = state.session
-    log(string.format("start as %s, partner %s", CONFIG.ROLE, tostring(CONFIG.PARTNER)))
+    log(string.format("start, partner %s, %s dome, %d ticked", tostring(CONFIG.PARTNER), mySide(), queueLeft()))
     task.spawn(function()
-        local ok, problem = pcall(CONFIG.ROLE == "sender" and runSender or runReceiver, mySession)
+        local ok, problem = pcall(run, mySession)
         if not ok then
             log("error: " .. tostring(problem))
-            if state.session == mySession then finish("Error", tostring(problem)) end
+            if state.session == mySession then
+                finish("Error", tostring(problem))
+                pcall(leaveDome)
+            end
         end
     end)
 end
@@ -23063,7 +23199,7 @@ local THEME = {
     goldText = Color3.fromRGB(34, 25, 10),
     green = Color3.fromRGB(118, 204, 152),
     red = Color3.fromRGB(222, 84, 88),
-    blue = Color3.fromRGB(110, 160, 230),
+    blue = Color3.fromRGB(60, 120, 255),
 }
 local RARITY_COLOR = {
     Common = Color3.fromRGB(200, 200, 200), Magic = Color3.fromRGB(110, 160, 230),
@@ -23074,10 +23210,10 @@ local RARITY_COLOR = {
 
 local W = 320
 local HEADER = 40
-local LIST_H = 214
-local H = HEADER + 62 + 8 + 32 + 8 + 32 + 8 + 30 + 6 + LIST_H + 8 + 42 + 10
+local LIST_H = 230
+local H = HEADER + 62 + 8 + 32 + 8 + 32 + 8 + 30 + 6 + LIST_H + 8 + 20 + 6 + 42 + 10
 
-local UI = { connections = {}, minimized = false, rows = {} }
+local UI = { connections = {}, minimized = false }
 
 local function make(class, parent, props)
     local obj = Instance.new(class)
@@ -23145,7 +23281,7 @@ UI.light = make("Frame", Header, {
     Position = UDim2.fromOffset(14, 16), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = THEME.muted, BorderSizePixel = 0,
 })
 round(UI.light, 4)
-makeText(Header, "Auto Trade", 30, 0, 180, HEADER, 15, THEME.text, true)
+makeText(Header, "Auto Trade (Swap Dome)", 30, 0, 200, HEADER, 15, THEME.text, true)
 UI.minimize = makeButton(Header, "-", W - 72, 7, 28, 26, THEME.card, THEME.muted)
 UI.close = makeButton(Header, "X", W - 38, 7, 28, 26, THEME.card, THEME.muted)
 
@@ -23161,24 +23297,6 @@ do
     UI.status.TextWrapped = true
     UI.status.TextYAlignment = Enum.TextYAlignment.Top
     y = y + 70
-end
-
-do
-    local card = makeCard(Body, 10, y, W - 20, 32)
-    makeText(card, "Role", 12, 0, 50, 32, 12, THEME.text)
-    UI.roleButtons = {}
-    for index, role in ipairs({ "receiver", "sender" }) do
-        local button = makeButton(card, role == "sender" and "SENDER" or "RECEIVER", 60 + (index - 1) * 116, 4, 110, 24,
-            THEME.line, THEME.text)
-        button.TextSize = 12
-        button.MouseButton1Click:Connect(function()
-            if state.running then return end
-            CONFIG.ROLE = role
-            saveSettings()
-        end)
-        UI.roleButtons[role] = button
-    end
-    y = y + 40
 end
 
 do
@@ -23206,18 +23324,34 @@ do
     y = y + 40
 end
 
--- Sender: what to send.
-UI.senderFrame = make("Frame", Body, {
-    Position = UDim2.fromOffset(0, y), Size = UDim2.fromOffset(W, 30 + 6 + LIST_H), BackgroundTransparency = 1,
-})
 do
-    UI.search = makeBox(UI.senderFrame, "Search the bag", 10, 0, W - 20 - 3 * 50, 30)
+    local card = makeCard(Body, 10, y, W - 20, 32)
+    local half = math.floor((W - 20 - 24) / 2)
+    UI.side = makeButton(card, "", 8, 4, half, 24, THEME.line, THEME.text)
+    UI.side.TextSize = 11
+    UI.side.MouseButton1Click:Connect(function()
+        if state.running then return end
+        CONFIG.SIDE = CONFIG.SIDE == "auto" and "red" or (CONFIG.SIDE == "red" and "blue" or "auto")
+        saveSettings()
+    end)
+    UI.filler = makeButton(card, "", 16 + half, 4, half, 24, THEME.line, THEME.text)
+    UI.filler.TextSize = 11
+    UI.filler.MouseButton1Click:Connect(function()
+        CONFIG.FILLER = not CONFIG.FILLER
+        saveSettings()
+    end)
+    y = y + 40
+end
+
+-- What this account gives.
+do
+    UI.search = makeBox(Body, "Search the bag", 10, y, W - 20 - 3 * 50, 30)
     UI.search:GetPropertyChangedSignal("Text"):Connect(function()
         state.search = string.lower(UI.search.Text)
         UI.dirty = true
     end)
     local function small(text, x, onClick)
-        local button = makeButton(UI.senderFrame, text, x, 0, 46, 30, THEME.line, THEME.text)
+        local button = makeButton(Body, text, x, y, 46, 30, THEME.line, THEME.text)
         button.TextSize = 11
         button.MouseButton1Click:Connect(onClick)
         return button
@@ -23235,32 +23369,19 @@ do
         UI.dirty = true
     end)
     small("Load", W - 10 - 50 + 4, function() UI.dirty = true end)
-    UI.list = make("ScrollingFrame", UI.senderFrame, {
-        Position = UDim2.fromOffset(10, 36), Size = UDim2.fromOffset(W - 20, LIST_H),
+    y = y + 36
+    UI.list = make("ScrollingFrame", Body, {
+        Position = UDim2.fromOffset(10, y), Size = UDim2.fromOffset(W - 20, LIST_H),
         BackgroundColor3 = THEME.card, BorderSizePixel = 0, ScrollBarThickness = 5,
         CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
     })
     round(UI.list, 8)
     make("UIListLayout", UI.list, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder })
     make("UIPadding", UI.list, { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 8) })
+    y = y + LIST_H + 8
+    UI.info = makeText(Body, "", 14, y, W - 28, 20, 11, THEME.muted)
+    y = y + 26
 end
-
--- Receiver: what it does.
-UI.receiverFrame = make("Frame", Body, {
-    Position = UDim2.fromOffset(0, y), Size = UDim2.fromOffset(W, 30 + 6 + LIST_H), BackgroundTransparency = 1,
-})
-do
-    local card = makeCard(UI.receiverFrame, 10, 0, W - 20, 30 + 6 + LIST_H)
-    local text = makeText(card, "", 12, 8, W - 44, 30 + 6 + LIST_H - 16, 12, THEME.text)
-    text.TextWrapped = true
-    text.TextYAlignment = Enum.TextYAlignment.Top
-    text.Text = "RECEIVER\n\n1. Walks next to the partner.\n2. Drops one useless item as the start signal"
-        .. " (lowest rarity material, else the cheapest gear).\n3. Picks up everything the partner drops.\n"
-        .. "4. Stops by itself when nothing new comes for " .. CONFIG.DONE_AFTER .. " seconds.\n\n"
-        .. "Keep room in the bag. Both accounts in the same map, close together (Town is best)."
-    UI.junk = makeText(card, "", 12, 30 + 6 + LIST_H - 26, W - 44, 18, 11, THEME.muted)
-end
-y = y + 30 + 6 + LIST_H + 8
 
 UI.start = makeButton(Body, "Start", 10, y, W - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
@@ -23311,18 +23432,21 @@ local function rebuildList()
             order = order + 1
             table.insert(UI.visible, row)
             local on = state.picked[row.key] == true
+            local refused = state.bad[row.key]
             local button = make("TextButton", UI.list, {
                 Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = on and THEME.line or THEME.card, BorderSizePixel = 0,
                 Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-                TextColor3 = RARITY_COLOR[row.rarity] or THEME.text, TextTruncate = Enum.TextTruncate.AtEnd,
-                Text = string.format("  %s  %s%s", on and "[x]" or "[  ]", row.name,
-                    row.count > 1 and ("  x" .. row.count) or ""),
+                TextColor3 = refused and THEME.muted or (RARITY_COLOR[row.rarity] or THEME.text),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Text = string.format("  %s  %s%s%s", on and "[x]" or "[  ]", row.name,
+                    row.count > 1 and ("  x" .. row.count) or "", refused and "  (refused)" or ""),
                 LayoutOrder = order, AutoButtonColor = true,
             })
             round(button, 4)
             button.MouseButton1Click:Connect(function()
                 if state.running then return end
                 state.picked[row.key] = (not state.picked[row.key]) or nil
+                state.bad[row.key] = nil
                 saveSettings()
                 UI.dirty = true
             end)
@@ -23336,40 +23460,42 @@ local function display()
     UI.light.BackgroundColor3 = state.running and THEME.green or THEME.muted
     UI.stage.Text = state.stage
     UI.status.Text = state.status
-    for role, button in pairs(UI.roleButtons) do
-        local on = CONFIG.ROLE == role
-        button.BackgroundColor3 = on and (role == "sender" and THEME.gold or THEME.blue) or THEME.line
-        button.TextColor3 = on and THEME.goldText or THEME.text
-    end
-    local sender = CONFIG.ROLE == "sender"
-    UI.senderFrame.Visible = sender
-    UI.receiverFrame.Visible = not sender
-    if sender and (UI.dirty or not UI.listedAt or (not state.running and os.clock() - UI.listedAt > 5)) then
+    local side = mySide()
+    UI.side.Text = (CONFIG.SIDE == "auto" and "Dome: AUTO (" or "Dome: ") .. string.upper(side)
+        .. (CONFIG.SIDE == "auto" and ")" or "")
+    UI.side.BackgroundColor3 = side == "red" and THEME.red or THEME.blue
+    UI.side.TextColor3 = THEME.text
+    UI.filler.Text = CONFIG.FILLER and "Filler: ON" or "Filler: OFF"
+    UI.filler.BackgroundColor3 = CONFIG.FILLER and THEME.green or THEME.line
+    UI.filler.TextColor3 = CONFIG.FILLER and THEME.goldText or THEME.text
+    if UI.dirty or not UI.listedAt or (not state.running and os.clock() - UI.listedAt > 5)
+        or (state.running and os.clock() - UI.listedAt > 3) then
         rebuildList()
     end
-    if not sender then
-        local junk = junkRow()
-        UI.junk.Text = junk and ("Start item: 1 " .. junk.name) or "Start item: nothing to drop!"
-    end
-    local count = 0
-    for _ in pairs(state.picked) do count = count + 1 end
+    local fee = tonumber((data().mats or {})[FEE_ITEM]) or 0
+    local filler = fillerRow()
+    UI.info.Text = string.format("Silver FAAN %d (fee %d a swap)  |  filler: %s", fee, FEE_N,
+        filler and filler.name or "none")
+    UI.info.TextColor3 = fee < FEE_N and THEME.red or THEME.muted
+    local count = queueLeft()
     if state.running then
-        UI.start.Text = "Stop"
-    elseif sender then
-        UI.start.Text = count > 0 and string.format("Start sending (%d ticked)", count) or "Tick items to send"
+        UI.start.Text = string.format("Stop  (%d swaps, %d given)", state.rounds, state.gave)
     else
-        UI.start.Text = "Start receiving"
+        UI.start.Text = count > 0 and string.format("Start trade (%d to give)", count) or "Start trade (receive only)"
     end
     UI.start.BackgroundColor3 = state.running and THEME.red or THEME.gold
     UI.start.TextColor3 = state.running and THEME.text or THEME.goldText
 end
 
 Gui.Destroying:Connect(function()
-    state.running = false
-    state.session = state.session + 1
+    if state.running then
+        state.running = false
+        state.session = state.session + 1
+        task.spawn(function() pcall(leaveDome) end)
+    end
     releaseKeys()
     for _, connection in ipairs(UI.connections) do connection:Disconnect() end
-    for _, connection in ipairs(Drops.connections) do connection:Disconnect() end
+    for _, connection in ipairs(connections) do connection:Disconnect() end
 end)
 
 task.spawn(function()
@@ -23383,7 +23509,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Trade V1.0 module loaded")
+print("[Pixel Empire] Auto Trade V2.0 module loaded")
 
 return {
     running = function() return state.running end,
@@ -24618,6 +24744,10 @@ local MOVER_NAMES = { raid = "Raid", tower = "Tower", afk = "AFK Farm", sea = "S
 
 local stopAll, startDirector
 
+-- Trade tab (V4.3, Swap Dome): walks to the dome with the Tower's path finder.
+Hooks.walk = function(x, y, reach) return TowerMod.walk(x, y, reach) end
+Hooks.halt = function() TowerMod.halt() end
+
 -- Trade tab: nothing else may walk while items are handed over.
 Hooks.stopMovers = function(text)
     if D.on then stopAll(text) end
@@ -24770,7 +24900,7 @@ local function runningText()
     if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
     if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
     if isRunning(ExtraMods.bond) then table.insert(parts, "Crafting") end
-    if isRunning(ExtraMods.trade) then table.insert(parts, "Trading") end
+    if isRunning(ExtraMods.trade) then table.insert(parts, "Trading (Swap Dome)") end
     if isRunning(ExtraMods.smelt) then table.insert(parts, "Smelting") end
     if D.paused then table.insert(parts, 1, D.paused) end
     return #parts > 0 and table.concat(parts, " + ") or nil
@@ -25881,6 +26011,16 @@ function Respawn.step()
     if not CFG.AUTO_RESPAWN or Respawn.busy or not Me.dead then return end
     local now = os.clock()
     if now - Respawn.askedAt < 2 then return end
+    -- V4.4: dead in a raid map (floor 1 O5 / floor 2 RD2) = never press Respawn there;
+    -- stay down (party can revive, the raid goes on).
+    if RaidMod.raidZones[baseZone()] then
+        if not Respawn.raidSaid then
+            Respawn.raidSaid = true
+            log("died in the raid (" .. baseZone() .. "): no auto respawn, staying down")
+        end
+        return
+    end
+    Respawn.raidSaid = nil
     local anything = D.on
     for _, module in pairs(MOVERS) do
         if isRunning(module) then anything = true break end
@@ -26764,4 +26904,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V4.1" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V4.3" or "Auto Raid + Tower V1.3") .. " loaded")
