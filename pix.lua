@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.1
+-- PIXEL EMPIRE | ALL IN ONE V4.2
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -14,6 +14,10 @@
 --             own settings pe_rahu_<id>.json and logs autorahu_*.txt)
 --             (V3.6 / Rahu V1.2: Rahu dies while we are dead or respawning = after the
 --              respawn it walks back to Rahu's last spot and stands 2 s for the loot)
+--   Smelt   : Auto Smelt V1.0 (V4.2): Smelter in Roman Port -> Gold / Silver FAAN from the
+--             ticked materials (never Stat Lock Stone, Radiance Core, Soulmend, Memory Shard /
+--             Splinter), and Rune Fragment -> Rune I -> upgrade every loose rune up to V.
+--             The window is 420 wide (was 380) so 13 tabs fit.
 --   Trade   : Auto Trade V1.0 (V3.4): move items between accounts by dropping them.
 --             RECEIVER walks to the partner, drops 1 useless item as the start signal and
 --             picks up; SENDER waits for that item, then drops the ticked items at its feet.
@@ -23390,7 +23394,838 @@ return {
 }
 end)()
 
-local ExtraMods = { afk = AfkMod, sea = SeaMod, rahu = RahuMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod, trade = TradeMod }
+local SmeltMod = (function()
+--==============================================================--
+-- PIXEL EMPIRE | AUTO SMELT V1.0  (Smelter + Rune)
+-- SMELT: the Smelter in Roman Port melts materials into a FAAN seal, same request as the
+-- game's own button: Store.act("rpSmelt", { items = { [id] = n }, mods = {...}, coin = "G1"/"F3" }).
+--   * coin G1 = 1 Gold FAAN Seal, F3 = 50 Silver FAAN Seal (Smelter.REWARD)
+--   * each item is worth points (Smelter.POINTS_OF); chance = points / 72 %, at most
+--     3600 points = 50 %; fee 500 gold a point (1.8M for a full smelt); at least 3 pieces;
+--     a failed smelt raises the pity bonus (up to +10 %, scaled by how full it was)
+--   * you tick which materials may be used. Never offered: Stat Lock Stone, Aura Radiance
+--     Core, Soulmend Crystal, Memory Shard, Memory Splinter.
+--   * "Full only" (default ON): only smelts with 3600 points (the pity bonus counts most then)
+--   * Luck Stone (+20 %), Forgeflame Charm (+10 %), Twin Mold (2 seals, chance -10) only if ticked
+--   * you must stand next to the Smelter (Roman Port, x 372 y 676, reach 80); it waits there
+-- RUNE: Rune Fragment -> Random Rune I (craft "RuneI", 5 fragments + 300 gold, up to 100 a
+--   request), then every loose rune is upgraded I -> V, lowest tier first (runeUpgrade,
+--   3 runes a try, up to 100 tries a request; 100/85/60/35 %, a fail breaks 2 of the 3).
+--   Runes socketed in gear are never touched. Stops when nothing is left to do.
+-- "Keep gold" is never spent by either. Settings pe_smelt_<id>.json, log smelt_log.txt.
+--==============================================================--
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local Player = Players.LocalPlayer
+local Client = Player:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+local Store = require(Client:WaitForChild("Store"))
+local Me = require(Client:WaitForChild("Me"))
+local Smelter = require(Shared.Config.Smelter)
+local Economy = require(Shared.Config.Economy)
+local Items = require(Shared.Config.Items)
+
+local CONFIG = {
+    KEEP_GOLD = 0,
+    KEEP_STEP = 1000000,
+    KEEP_MAX = 500000000,
+    COIN = "G1",             -- "G1" Gold FAAN, "F3" Silver FAAN
+    FULL_ONLY = true,
+    LUCK = false, CHARM = false, TWIN = false,
+    PICK = {},               -- [item id] = true: may be smelted
+    SMELT_GAP = 1.5,
+    RUNE_CRAFT = true, RUNE_UPGRADE = true,
+    RUNE_GAP = 0.6,
+    SPOT = { zone = "RPT", x = 372, y = 676, reach = 70 },
+}
+
+-- never offered, whatever the Smelter takes
+local NEVER = { LockStone = true, AuraRadianceCore = true, AuraMendStone = true, MemoryShard = true, MemorySliver = true }
+
+--==============================================================--
+-- LOG AND SETTINGS
+--==============================================================--
+
+local Log = { lines = {}, changed = false, savedAt = 0, startedAt = os.clock() }
+
+function Log.describe(value, depth)
+    depth = depth or 0
+    if type(value) == "string" then return string.format("%q", value) end
+    if type(value) ~= "table" then return tostring(value) end
+    if depth >= 4 then return "{...}" end
+    local parts = {}
+    for key, item in pairs(value) do
+        if key ~= "th" then table.insert(parts, tostring(key) .. "=" .. Log.describe(item, depth + 1)) end
+    end
+    table.sort(parts)
+    return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+function Log.add(text)
+    if #Log.lines >= 3000 then table.remove(Log.lines, 1) end
+    table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    Log.changed = true
+end
+
+function Log.save(now)
+    if not Log.changed or (not now and os.clock() - Log.savedAt < 10) then return end
+    Log.changed, Log.savedAt = false, os.clock()
+    pcall(writefile, "smelt_log.txt", table.concat(Log.lines, "\n"))
+end
+
+local Settings = { file = "pe_smelt_" .. Player.UserId .. ".json" }
+
+function Settings.load()
+    pcall(function()
+        if not isfile(Settings.file) then return end
+        local saved = HttpService:JSONDecode(readfile(Settings.file))
+        if saved.coin == "G1" or saved.coin == "F3" then CONFIG.COIN = saved.coin end
+        for _, key in ipairs({ "FULL_ONLY", "LUCK", "CHARM", "TWIN", "RUNE_CRAFT", "RUNE_UPGRADE" }) do
+            if type(saved[key]) == "boolean" then CONFIG[key] = saved[key] end
+        end
+        if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
+        if type(saved.pick) == "table" then
+            for id, on in pairs(saved.pick) do
+                if on == true and not NEVER[id] then CONFIG.PICK[id] = true end
+            end
+        end
+    end)
+end
+
+function Settings.save()
+    pcall(function()
+        local pick = {}
+        for id, on in pairs(CONFIG.PICK) do if on then pick[id] = true end end
+        writefile(Settings.file, HttpService:JSONEncode({ v = 1, coin = CONFIG.COIN, keepGold = CONFIG.KEEP_GOLD,
+            FULL_ONLY = CONFIG.FULL_ONLY, LUCK = CONFIG.LUCK, CHARM = CONFIG.CHARM, TWIN = CONFIG.TWIN,
+            RUNE_CRAFT = CONFIG.RUNE_CRAFT, RUNE_UPGRADE = CONFIG.RUNE_UPGRADE, pick = pick }))
+    end)
+end
+
+Settings.load()
+
+--==============================================================--
+-- GAME DATA
+--==============================================================--
+
+local function mats() return (Store.data and Store.data.mats) or {} end
+local function have(id) return tonumber(mats()[id]) or 0 end
+local function gold() return tonumber(Store.data and Store.data.gold) or 0 end
+local function spare() return math.max(0, gold() - CONFIG.KEEP_GOLD) end
+local function nameOf(id)
+    local def = Items.STACK and Items.STACK[id]
+    local name = def and def.name
+    return type(name) == "table" and (name.en or id) or tostring(name or id)
+end
+
+local function short(number)
+    if number >= 1000000000 then return string.format("%.1fB", number / 1000000000) end
+    if number >= 1000000 then return string.format("%.1fM", number / 1000000) end
+    if number >= 1000 then return string.format("%dk", number // 1000) end
+    return tostring(math.floor(number))
+end
+
+local function act(name, args)
+    local ok, accepted, answer = pcall(Store.act, name, args)
+    if not ok then return false, tostring(accepted) end
+    if not accepted then return false, tostring(answer) end
+    return true, answer
+end
+
+-- every material the Smelter takes (minus NEVER), highest points first
+local SMELTABLE = {}
+for id, points in pairs(Smelter.POINTS_OF or {}) do
+    if not NEVER[id] and type(points) == "number" and points > 0 and Items.STACK and Items.STACK[id] then
+        table.insert(SMELTABLE, { id = id, points = points, name = nameOf(id) })
+    end
+end
+table.sort(SMELTABLE, function(a, b)
+    if a.points ~= b.points then return a.points > b.points end
+    return a.name < b.name
+end)
+
+local MAX_POINTS = Smelter.MAX_POINTS or 3600
+local MIN_PIECES = Smelter.MIN_PIECES or 3
+
+local function coinText(coin)
+    local reward = Smelter.REWARD and Smelter.REWARD[coin]
+    if not reward then return coin end
+    return string.format("%s x%d", (nameOf(reward.id):gsub(" Seal$", "")), reward.n)
+end
+
+local function atSmelter()
+    local spot = CONFIG.SPOT
+    local zone = Me.zone
+    if zone ~= spot.zone then return false, "Go to the Smelter in Roman Port (now in " .. tostring(zone) .. ")." end
+    local dx, dy = (tonumber(Me.x) or 0) - spot.x, (tonumber(Me.y) or 0) - spot.y
+    local far = math.sqrt(dx * dx + dy * dy)
+    if far > spot.reach then return false, string.format("Walk to the Smelter: %d away (needs %d).", far, spot.reach) end
+    return true
+end
+
+--==============================================================--
+-- SMELT
+--==============================================================--
+
+local Smelt = { running = false, text = "Off. Tick materials, stand at the Smelter, press Smelt.",
+    tries = 0, wins = 0, coins = 0, gold = 0, refused = 0 }
+
+-- items for one smelt: fill to MAX_POINTS, highest points first, top up with the smallest
+function Smelt.plan()
+    local items, points, pieces = {}, 0, 0
+    local left = {}
+    for _, row in ipairs(SMELTABLE) do
+        if CONFIG.PICK[row.id] then left[row.id] = have(row.id) end
+    end
+    for _, row in ipairs(SMELTABLE) do
+        local n = left[row.id]
+        if n and n > 0 and points < MAX_POINTS then
+            local take = math.min(n, math.floor((MAX_POINTS - points) / row.points))
+            if take > 0 then
+                items[row.id] = take
+                left[row.id] = n - take
+                points, pieces = points + take * row.points, pieces + take
+            end
+        end
+    end
+    if points < MAX_POINTS then
+        for i = #SMELTABLE, 1, -1 do
+            local row = SMELTABLE[i]
+            if (left[row.id] or 0) > 0 then
+                items[row.id] = (items[row.id] or 0) + 1
+                points, pieces = points + row.points, pieces + 1
+                break
+            end
+        end
+    end
+    return items, math.min(points, MAX_POINTS), pieces
+end
+
+function Smelt.mods()
+    local mods = { luck = false, twin = false, charm = false }
+    for _, mod in ipairs(Smelter.MODS or {}) do
+        local want = (mod.key == "luck" and CONFIG.LUCK) or (mod.key == "charm" and CONFIG.CHARM)
+            or (mod.key == "twin" and CONFIG.TWIN)
+        if want and have(mod.item) >= 1 then mods[mod.key] = true end
+    end
+    return mods
+end
+
+function Smelt.preview()
+    local items, points, pieces = Smelt.plan()
+    local pity = type(Store.data and Store.data[Smelter.DATA_KEY]) == "table" and tonumber(Store.data[Smelter.DATA_KEY].pity) or 0
+    local ok, info = pcall(Smelter.calc, items, Smelt.mods(), pity)
+    return items, points, pieces, ok and info or nil
+end
+
+-- one smelt; returns text and finished (true = switch off)
+function Smelt.once()
+    local here, why = atSmelter()
+    if not here then return why end
+    local items, points, pieces, info = Smelt.preview()
+    if pieces < MIN_PIECES or points <= 0 then return "Done: not enough ticked materials left.", true end
+    if CONFIG.FULL_ONLY and points < MAX_POINTS then
+        return string.format("Done: only %d / %d points left (Full only is on).", points, MAX_POINTS), true
+    end
+    local fee = info and info.fee or points * (Smelter.FEE_PER_POINT or 500)
+    if fee > spare() then return string.format("Done: fee %s is more than gold above Keep gold.", short(fee)), true end
+    local mods = Smelt.mods()
+    if mods.twin and info and not info.twinOk then mods.twin = false end
+    local okAct, answer = act("rpSmelt", { items = items, mods = mods, coin = CONFIG.COIN })
+    if not okAct then
+        Smelt.refused = Smelt.refused + 1
+        Log.add("smelt refused: " .. answer .. " items " .. Log.describe(items))
+        if Smelt.refused >= 3 then return "Stopped: refused 3 times (" .. answer .. ")", true end
+        return "Refused: " .. answer
+    end
+    Smelt.refused = 0
+    local win = type(answer) == "table" and answer.win == true
+    local n = win and (tonumber(answer.n) or 1) or 0
+    Smelt.tries = Smelt.tries + 1
+    Smelt.gold = Smelt.gold + (type(answer) == "table" and tonumber(answer.fee) or fee)
+    if win then Smelt.wins, Smelt.coins = Smelt.wins + 1, Smelt.coins + n end
+    local chance = type(answer) == "table" and tonumber(answer.chance) or (info and info.chance) or 0
+    Log.add(string.format("smelt %s: %d pts %d pieces %.1f%% -> %s (pity %s) items %s", CONFIG.COIN, points, pieces,
+        chance, win and ("WIN x" .. n) or "fail", tostring(type(answer) == "table" and answer.pity), Log.describe(items)))
+    return string.format("Last: %s at %.1f%%.", win and ("got " .. coinText(CONFIG.COIN) .. (n > 1 and " x2" or "")) or "failed", chance)
+end
+
+function Smelt.start()
+    if Smelt.running then return end
+    Smelt.running, Smelt.refused = true, 0
+    Log.add(string.format("smelt on: coin %s, gold %d, keep %d", CONFIG.COIN, gold(), CONFIG.KEEP_GOLD))
+    task.spawn(function()
+        while Smelt.running do
+            local ok, text, finished = pcall(Smelt.once)
+            Smelt.text = ok and text or ("Error: " .. tostring(text))
+            if finished or not ok then
+                Smelt.running = false
+                Log.add("smelt stopped: " .. tostring(text))
+            end
+            task.wait(CONFIG.SMELT_GAP)
+        end
+    end)
+end
+
+function Smelt.stop(text)
+    Smelt.running = false
+    Smelt.text = text or "Off."
+end
+
+--==============================================================--
+-- RUNE
+--==============================================================--
+
+local RECIPE
+for _, r in ipairs(Economy.RECIPES or {}) do
+    if r.id == "RuneI" then RECIPE = r end
+end
+local FRAG = RECIPE and RECIPE.inputs and RECIPE.inputs[1] and RECIPE.inputs[1][1] or "RuneFragment"
+local FRAG_PER = RECIPE and RECIPE.inputs and RECIPE.inputs[1] and RECIPE.inputs[1][2] or 5
+local CRAFT_GOLD = RECIPE and tonumber(RECIPE.gold) or 300
+local RATES = Economy.RUNE_UPGRADE or { 1, 0.85, 0.6, 0.35 }
+local MAX_TIER = #RATES + 1
+local CRAFT_MAX, UP_MAX, PER_TRY = 100, 100, 3
+
+local RUNE_TYPES = {}
+do
+    local seen = {}
+    for _, def in pairs(Items.STACK or {}) do
+        if type(def) == "table" and def.kind == "rune" and def.runeType and not seen[def.runeType] then
+            seen[def.runeType] = true
+            table.insert(RUNE_TYPES, def.runeType)
+        end
+    end
+    table.sort(RUNE_TYPES)
+end
+local function runeId(rt, tier) return ("Rune_%s_%d"):format(rt, tier) end
+
+local Rune = { running = false, text = "Off. Press Rune to craft and upgrade.", crafted = 0, tries = 0, ok = 0,
+    fail = 0, gained = {} }
+
+function Rune.loose()
+    local n = 0
+    for _, rt in ipairs(RUNE_TYPES) do
+        for tier = 1, MAX_TIER - 1 do n = n + have(runeId(rt, tier)) end
+    end
+    return n
+end
+
+function Rune.craft()
+    if not CONFIG.RUNE_CRAFT then return false end
+    local n = math.min(CRAFT_MAX, math.floor(have(FRAG) / FRAG_PER),
+        CRAFT_GOLD > 0 and math.floor(spare() / CRAFT_GOLD) or CRAFT_MAX)
+    if n < 1 then return false end
+    local ok, answer = act("craft", { id = "RuneI", n = n })
+    if not ok then
+        Log.add("rune craft x" .. n .. " refused: " .. answer)
+        return false, answer
+    end
+    Rune.crafted = Rune.crafted + n
+    Log.add(string.format("rune: crafted %d Rune I (fragments %d, gold %d)", n, have(FRAG), gold()))
+    Rune.text = string.format("Crafted %d Rune I...", Rune.crafted)
+    return true
+end
+
+function Rune.upgrade()
+    if not CONFIG.RUNE_UPGRADE then return false end
+    for tier = 1, MAX_TIER - 1 do
+        for _, rt in ipairs(RUNE_TYPES) do
+            local id = runeId(rt, tier)
+            local count = have(id)
+            if count >= PER_TRY then
+                local n = math.min(UP_MAX, math.floor(count / PER_TRY))
+                local ok, answer = act("runeUpgrade", { id = id, n = n })
+                if not ok then
+                    Log.add("rune upgrade " .. id .. " x" .. n .. " refused: " .. answer)
+                    return false, answer
+                end
+                local good, bad = 0, 0
+                if type(answer) == "table" then
+                    if answer.many then
+                        good, bad = tonumber(answer.ok) or 0, tonumber(answer.fail) or 0
+                    else
+                        good = answer.result == "success" and 1 or 0
+                        bad = 1 - good
+                    end
+                end
+                Rune.tries, Rune.ok, Rune.fail = Rune.tries + n, Rune.ok + good, Rune.fail + bad
+                local up = runeId(rt, tier + 1)
+                Rune.gained[tier + 1] = (Rune.gained[tier + 1] or 0) + good
+                Log.add(string.format("rune: %s x%d: %d up, %d failed -> %s now %d", nameOf(id), n, good, bad,
+                    nameOf(up), have(up)))
+                Rune.text = string.format("%s: %d up / %d failed", nameOf(id), good, bad)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function Rune.summary()
+    local parts = {}
+    for tier = 2, MAX_TIER do
+        if (Rune.gained[tier] or 0) > 0 then table.insert(parts, ("T%d +%d"):format(tier, Rune.gained[tier])) end
+    end
+    return string.format("Crafted %d, %d tries (%d up, %d fail)%s", Rune.crafted, Rune.tries, Rune.ok, Rune.fail,
+        #parts > 0 and (". " .. table.concat(parts, ", ")) or "")
+end
+
+function Rune.start()
+    if Rune.running then return end
+    Rune.running, Rune.crafted, Rune.tries, Rune.ok, Rune.fail, Rune.gained = true, 0, 0, 0, 0, {}
+    Log.add(string.format("rune on: %d fragments, %d loose runes, gold %d", have(FRAG), Rune.loose(), gold()))
+    task.spawn(function()
+        local refused, craftErr = 0, nil
+        while Rune.running do
+            local did, err = false, nil
+            if not craftErr then
+                did, err = Rune.craft()
+                if not did and err then craftErr, err = err, nil end
+            end
+            if not did then did, err = Rune.upgrade() end
+            if did then
+                refused = 0
+            elseif err then
+                refused = refused + 1
+                if refused >= 3 then
+                    Rune.running = false
+                    Rune.text = "Stopped: refused 3 times (" .. tostring(err) .. ")"
+                    Log.add(Rune.text)
+                end
+            else
+                Rune.running = false
+                Rune.text = "Done. " .. Rune.summary() .. (craftErr and (" | craft refused: " .. craftErr) or "")
+                Log.add(Rune.text)
+            end
+            task.wait(CONFIG.RUNE_GAP)
+        end
+    end)
+end
+
+function Rune.stop(text)
+    if not Rune.running then return end
+    Rune.running = false
+    Rune.text = text or ("Stopped. " .. Rune.summary())
+end
+
+--==============================================================--
+-- WINDOW
+--==============================================================--
+
+local UI = { connections = {}, minimized = false, rows = {} }
+
+local WINDOW_WIDTH = 400
+local HEADER_HEIGHT = 40
+local LIST_H = 200
+local WINDOW_HEIGHT = HEADER_HEIGHT + 52 + 8 + 98 + 8 + (28 + LIST_H + 6) + 8 + 40 + 8 + 98 + 10
+
+local THEME = {
+    window = Color3.fromRGB(20, 17, 26),
+    card = Color3.fromRGB(31, 27, 40),
+    line = Color3.fromRGB(62, 53, 78),
+    text = Color3.fromRGB(238, 233, 244),
+    muted = Color3.fromRGB(160, 151, 175),
+    gold = Color3.fromRGB(232, 184, 92),
+    goldText = Color3.fromRGB(34, 25, 10),
+    green = Color3.fromRGB(118, 204, 152),
+    red = Color3.fromRGB(222, 84, 88),
+    silver = Color3.fromRGB(200, 205, 215),
+}
+
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do obj[key] = value end
+    obj.Parent = parent
+    return obj
+end
+
+local function round(obj, radius)
+    make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
+end
+
+local function makeText(parent, text, x, y, width, height, size, color, bold)
+    return make("TextLabel", parent, {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+        Text = text,
+        TextSize = size,
+        TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+
+local function makeCard(parent, x, y, width, height)
+    local card = make("Frame", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = THEME.card,
+        BorderSizePixel = 0,
+    })
+    round(card, 8)
+    return card
+end
+
+local function makeButton(parent, text, x, y, width, height, background, textColor)
+    local obj = make("TextButton", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = background,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        Text = text,
+        TextSize = 12,
+        TextColor3 = textColor,
+        AutoButtonColor = true,
+    })
+    round(obj, 8)
+    return obj
+end
+
+local function paintToggle(button, on, onText, offText)
+    button.Text = on and onText or offText
+    button.BackgroundColor3 = on and THEME.green or THEME.line
+    button.TextColor3 = on and THEME.goldText or THEME.text
+end
+
+local old = CoreGui:FindFirstChild("PE_Smelt")
+if old then old:Destroy() end
+local Gui = make("ScreenGui", CoreGui, { Name = "PE_Smelt", ResetOnSpawn = false, DisplayOrder = 998 })
+
+local Main = make("Frame", Gui, {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 16, 0.5, 0),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT),
+    BackgroundColor3 = THEME.window,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true,
+})
+round(Main, 12)
+make("UIStroke", Main, { Color = THEME.line, Thickness = 1 })
+
+do
+    local camera = workspace.CurrentCamera
+    local height = camera and camera.ViewportSize.Y or 0
+    if height > 0 then
+        make("UIScale", Main, { Scale = math.clamp((height - 32) / WINDOW_HEIGHT, 0.5, 1) })
+    end
+end
+
+local Header = make("Frame", Main, {
+    Size = UDim2.fromOffset(WINDOW_WIDTH, HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+    Active = true,
+})
+UI.light = make("Frame", Header, {
+    Position = UDim2.fromOffset(14, 16),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = THEME.muted,
+    BorderSizePixel = 0,
+})
+round(UI.light, 4)
+makeText(Header, "Auto Smelt", 30, 0, 200, HEADER_HEIGHT, 15, THEME.text, true)
+UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
+UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
+
+local Body = make("Frame", Main, {
+    Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT - HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+})
+
+local CW = WINDOW_WIDTH - 20   -- card width
+local y = 0
+
+-- status of the smelter
+do
+    local card = makeCard(Body, 10, y, CW, 52)
+    UI.smeltStage = makeText(card, "", 12, 4, CW - 24, 22, 12, THEME.text, true)
+    UI.smeltStatus = makeText(card, "", 12, 26, CW - 24, 22, 11, THEME.muted)
+    y = y + 52 + 8
+end
+
+-- coin, mods, keep gold
+do
+    local card = makeCard(Body, 10, y, CW, 98)
+    local half = math.floor((CW - 30) / 2)
+    UI.coinG = makeButton(card, "", 10, 8, half, 26, THEME.line, THEME.text)
+    UI.coinS = makeButton(card, "", 20 + half, 8, half, 26, THEME.line, THEME.text)
+    UI.coinG.MouseButton1Click:Connect(function() CONFIG.COIN = "G1"; Settings.save() end)
+    UI.coinS.MouseButton1Click:Connect(function() CONFIG.COIN = "F3"; Settings.save() end)
+
+    local quarter = math.floor((CW - 50) / 4)
+    local function toggle(key, x)
+        local b = makeButton(card, "", x, 40, quarter, 24, THEME.line, THEME.text)
+        b.TextSize = 10
+        b.MouseButton1Click:Connect(function() CONFIG[key] = not CONFIG[key]; Settings.save() end)
+        return b
+    end
+    UI.full = toggle("FULL_ONLY", 10)
+    UI.luck = toggle("LUCK", 20 + quarter)
+    UI.charm = toggle("CHARM", 30 + quarter * 2)
+    UI.twin = toggle("TWIN", 40 + quarter * 3)
+
+    makeText(card, "Keep gold", 12, 70, 70, 22, 11, THEME.muted)
+    local minus = makeButton(card, "-", 84, 70, 26, 22, THEME.line, THEME.text)
+    UI.keep = makeText(card, "", 116, 70, 80, 22, 12, THEME.text, true)
+    UI.keep.TextXAlignment = Enum.TextXAlignment.Center
+    local plus = makeButton(card, "+", 200, 70, 26, 22, THEME.line, THEME.text)
+    minus.MouseButton1Click:Connect(function()
+        CONFIG.KEEP_GOLD = math.max(0, CONFIG.KEEP_GOLD - CONFIG.KEEP_STEP); Settings.save()
+    end)
+    plus.MouseButton1Click:Connect(function()
+        CONFIG.KEEP_GOLD = math.min(CONFIG.KEEP_MAX, CONFIG.KEEP_GOLD + CONFIG.KEEP_STEP); Settings.save()
+    end)
+    UI.gold = makeText(card, "", 236, 70, CW - 248, 22, 11, THEME.muted)
+    UI.gold.TextXAlignment = Enum.TextXAlignment.Right
+    y = y + 98 + 8
+end
+
+-- material list
+do
+    local card = makeCard(Body, 10, y, CW, 28 + LIST_H + 6)
+    makeText(card, "Smelt these (tick)            pts   have", 12, 4, CW - 130, 22, 11, THEME.muted, true)
+    local all = makeButton(card, "Owned", CW - 116, 4, 52, 20, THEME.line, THEME.text)
+    local none = makeButton(card, "None", CW - 60, 4, 50, 20, THEME.line, THEME.text)
+    all.TextSize, none.TextSize = 10, 10
+    all.MouseButton1Click:Connect(function()
+        for _, row in ipairs(SMELTABLE) do if have(row.id) > 0 then CONFIG.PICK[row.id] = true end end
+        Settings.save()
+    end)
+    none.MouseButton1Click:Connect(function()
+        CONFIG.PICK = {}
+        Settings.save()
+    end)
+    local list = make("ScrollingFrame", card, {
+        Position = UDim2.fromOffset(6, 28),
+        Size = UDim2.fromOffset(CW - 12, LIST_H),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 5,
+        ScrollBarImageColor3 = THEME.line,
+        CanvasSize = UDim2.fromOffset(0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+    })
+    make("UIListLayout", list, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+    UI.list = list
+    UI.empty = makeText(list, "You own none of the materials the Smelter takes.", 6, 0, CW - 30, 22, 11, THEME.muted)
+    for index, row in ipairs(SMELTABLE) do
+        local frame = make("TextButton", list, {
+            Size = UDim2.fromOffset(CW - 22, 22),
+            BackgroundColor3 = THEME.window,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = true,
+            LayoutOrder = index,
+            Visible = false,
+        })
+        round(frame, 5)
+        local box = make("Frame", frame, { Position = UDim2.fromOffset(6, 5), Size = UDim2.fromOffset(12, 12),
+            BackgroundColor3 = THEME.line, BorderSizePixel = 0 })
+        round(box, 3)
+        local name = makeText(frame, row.name, 26, 0, CW - 140, 22, 11, THEME.text)
+        local pts = makeText(frame, tostring(row.points), CW - 112, 0, 34, 22, 11, THEME.muted)
+        pts.TextXAlignment = Enum.TextXAlignment.Right
+        local count = makeText(frame, "", CW - 74, 0, 46, 22, 11, THEME.text)
+        count.TextXAlignment = Enum.TextXAlignment.Right
+        frame.MouseButton1Click:Connect(function()
+            CONFIG.PICK[row.id] = not CONFIG.PICK[row.id] or nil
+            Settings.save()
+        end)
+        UI.rows[row.id] = { frame = frame, box = box, name = name, count = count }
+    end
+    y = y + 28 + LIST_H + 6 + 8
+end
+
+-- smelt switch
+UI.smelt = makeButton(Body, "", 10, y, CW, 40, THEME.gold, THEME.goldText)
+UI.smelt.TextSize = 13
+UI.smelt.MouseButton1Click:Connect(function()
+    if Smelt.running then Smelt.stop("Stopped by you.") else Smelt.start() end
+end)
+y = y + 40 + 8
+
+-- rune card
+do
+    local card = makeCard(Body, 10, y, CW, 98)
+    UI.runeInfo = makeText(card, "", 12, 4, CW - 24, 20, 11, THEME.muted)
+    local third = math.floor((CW - 40) / 3)
+    UI.runeCraft = makeButton(card, "", 10, 28, third, 26, THEME.line, THEME.text)
+    UI.runeUp = makeButton(card, "", 20 + third, 28, third, 26, THEME.line, THEME.text)
+    UI.rune = makeButton(card, "", 30 + third * 2, 28, CW - 40 - third * 2, 26, THEME.gold, THEME.goldText)
+    UI.runeCraft.TextSize, UI.runeUp.TextSize = 11, 11
+    UI.runeCraft.MouseButton1Click:Connect(function() CONFIG.RUNE_CRAFT = not CONFIG.RUNE_CRAFT; Settings.save() end)
+    UI.runeUp.MouseButton1Click:Connect(function() CONFIG.RUNE_UPGRADE = not CONFIG.RUNE_UPGRADE; Settings.save() end)
+    UI.rune.MouseButton1Click:Connect(function()
+        if Rune.running then Rune.stop() else Rune.start() end
+    end)
+    UI.runeStatus = makeText(card, "", 12, 58, CW - 24, 18, 11, THEME.text)
+    makeText(card, string.format("Craft: %d fragments + %d gold = Rune I.  Upgrade: 3 per try, %s",
+        FRAG_PER, CRAFT_GOLD, table.concat((function()
+            local t = {} for i, r in ipairs(RATES) do t[i] = math.floor(r * 100 + 0.5) .. "%" end return t
+        end)(), " / ")), 12, 76, CW - 24, 18, 10, THEME.muted)
+    y = y + 98 + 10
+end
+
+UI.minimize.MouseButton1Click:Connect(function()
+    UI.minimized = not UI.minimized
+    local scale = Main:FindFirstChildOfClass("UIScale")
+    local shift = (WINDOW_HEIGHT - HEADER_HEIGHT) / 2 * (scale and scale.Scale or 1)
+    if UI.minimized then shift = -shift end
+    local position = Main.Position
+    Body.Visible = not UI.minimized
+    Main.Size = UDim2.fromOffset(WINDOW_WIDTH, UI.minimized and HEADER_HEIGHT or WINDOW_HEIGHT)
+    Main.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + shift)
+    UI.minimize.Text = UI.minimized and "+" or "-"
+end)
+
+UI.close.MouseButton1Click:Connect(function()
+    Gui:Destroy()
+end)
+
+do
+    local dragInput, dragStart, startPosition
+    Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragStart = input.Position
+            startPosition = Main.Position
+        end
+    end)
+    table.insert(UI.connections, UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
+            and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+            return
+        end
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+    end))
+    table.insert(UI.connections, UIS.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragInput = nil
+        end
+    end))
+end
+
+local function updateDisplay()
+    local busy = Smelt.running or Rune.running
+    UI.light.BackgroundColor3 = busy and THEME.green or THEME.muted
+
+    -- smelter
+    local _, points, pieces, info = Smelt.preview()
+    local here, why = atSmelter()
+    UI.smeltStage.Text = string.format("Next smelt: %d / %d pts, %d pieces, %s%%, fee %s", points, MAX_POINTS, pieces,
+        info and string.format("%.1f", info.chance) or "?", short(info and info.fee or 0))
+    UI.smeltStage.TextColor3 = (points >= MAX_POINTS or (not CONFIG.FULL_ONLY and pieces >= MIN_PIECES)) and THEME.green or THEME.text
+    local totals = Smelt.tries > 0 and string.format("  (%d smelts, %d won, %d seals, %s gold)", Smelt.tries,
+        Smelt.wins, Smelt.coins, short(Smelt.gold)) or ""
+    UI.smeltStatus.Text = (here and "" or (why .. " ")) .. Smelt.text .. totals
+    UI.smeltStatus.TextColor3 = here and THEME.muted or THEME.red
+
+    local g, s = Smelter.REWARD.G1, Smelter.REWARD.F3
+    UI.coinG.Text = string.format("Gold FAAN x%d  (have %d)", g.n, have(g.id))
+    UI.coinS.Text = string.format("Silver FAAN x%d  (have %d)", s.n, have(s.id))
+    UI.coinG.BackgroundColor3 = CONFIG.COIN == "G1" and THEME.gold or THEME.line
+    UI.coinG.TextColor3 = CONFIG.COIN == "G1" and THEME.goldText or THEME.text
+    UI.coinS.BackgroundColor3 = CONFIG.COIN == "F3" and THEME.silver or THEME.line
+    UI.coinS.TextColor3 = CONFIG.COIN == "F3" and THEME.goldText or THEME.text
+
+    paintToggle(UI.full, CONFIG.FULL_ONLY, "Full only", "Any size")
+    local function modText(key, label)
+        for _, mod in ipairs(Smelter.MODS or {}) do
+            if mod.key == key then return string.format("%s (%d)", label, have(mod.item)) end
+        end
+        return label
+    end
+    paintToggle(UI.luck, CONFIG.LUCK, modText("luck", "Luck"), modText("luck", "Luck"))
+    paintToggle(UI.charm, CONFIG.CHARM, modText("charm", "Charm"), modText("charm", "Charm"))
+    paintToggle(UI.twin, CONFIG.TWIN, modText("twin", "Twin"), modText("twin", "Twin"))
+    UI.keep.Text = short(CONFIG.KEEP_GOLD)
+    UI.gold.Text = "Gold " .. short(gold())
+
+    local shown = 0
+    for _, row in ipairs(SMELTABLE) do
+        local r = UI.rows[row.id]
+        local n = have(row.id)
+        local on = CONFIG.PICK[row.id] == true
+        r.frame.Visible = n > 0 or on
+        if r.frame.Visible then shown = shown + 1 end
+        r.count.Text = tostring(n)
+        r.box.BackgroundColor3 = on and THEME.green or THEME.line
+        r.name.TextColor3 = on and THEME.text or THEME.muted
+    end
+    UI.empty.Visible = shown == 0
+
+    UI.smelt.Text = Smelt.running and "Smelt: ON  (press to stop)" or "Smelt: OFF  (press to start)"
+    UI.smelt.BackgroundColor3 = Smelt.running and THEME.red or THEME.gold
+    UI.smelt.TextColor3 = Smelt.running and THEME.text or THEME.goldText
+
+    -- rune
+    UI.runeInfo.Text = string.format("Rune Fragment %d (= %d Rune I)  |  loose runes below V: %d", have(FRAG),
+        math.floor(have(FRAG) / FRAG_PER), Rune.loose())
+    paintToggle(UI.runeCraft, CONFIG.RUNE_CRAFT, "Craft: ON", "Craft: OFF")
+    paintToggle(UI.runeUp, CONFIG.RUNE_UPGRADE, "Upgrade: ON", "Upgrade: OFF")
+    UI.rune.Text = Rune.running and "Rune: ON" or "Rune: OFF"
+    UI.rune.BackgroundColor3 = Rune.running and THEME.red or THEME.gold
+    UI.rune.TextColor3 = Rune.running and THEME.text or THEME.goldText
+    UI.runeStatus.Text = Rune.text
+end
+
+--==============================================================--
+-- START
+--==============================================================--
+
+Gui.Destroying:Connect(function()
+    Smelt.running, Rune.running = false, false
+    for _, connection in ipairs(UI.connections) do connection:Disconnect() end
+    Log.save(true)
+end)
+
+Log.add(string.format("loaded: %d smeltable kinds, %d rune types, gold %d", #SMELTABLE, #RUNE_TYPES, gold()))
+
+task.spawn(function()
+    while Gui.Parent do
+        local ok, problem = pcall(updateDisplay)
+        if not ok and not UI.warned then
+            UI.warned = true
+            warn("[PE SMELT] " .. tostring(problem))
+            Log.add("display error: " .. tostring(problem))
+        end
+        Log.save()
+        task.wait(0.3)
+    end
+end)
+
+print("[Pixel Empire] Auto Smelt V1.0 module loaded")
+
+return {
+    running = function() return Smelt.running or Rune.running end,
+    stop = function()
+        Smelt.stop("Stopped from Home.")
+        Rune.stop()
+    end,
+    gui = Gui,
+    main = Main,
+    hide = { UI.minimize, UI.close },
+}
+end)()
+
+local ExtraMods = { afk = AfkMod, sea = SeaMod, rahu = RahuMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod, trade = TradeMod, smelt = SmeltMod }
 
 --==============================================================--
 -- DIRECTOR
@@ -23936,6 +24771,7 @@ local function runningText()
     if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
     if isRunning(ExtraMods.bond) then table.insert(parts, "Crafting") end
     if isRunning(ExtraMods.trade) then table.insert(parts, "Trading") end
+    if isRunning(ExtraMods.smelt) then table.insert(parts, "Smelting") end
     if D.paused then table.insert(parts, 1, D.paused) end
     return #parts > 0 and table.concat(parts, " + ") or nil
 end
@@ -25153,7 +25989,7 @@ local THEME = {
     blue = Color3.fromRGB(110, 160, 230),
 }
 
-local W = ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330)
+local W = ExtraMods.smelt and 420 or (ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330))
 local FULL = next(ExtraMods) ~= nil
 local HEADER = 40
 local TABS = 34             -- tab bar under the header
@@ -25413,9 +26249,9 @@ local layout
 local TAB_NAMES = { "home", "director", "raid", "tower" }
 local TAB_TITLES = { home = "Home", director = FULL and "Auto" or "Director", raid = "Raid", tower = "Tower",
     afk = "AFK", sea = "Sea", rahu = "Rahu", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Craft",
-    trade = "Trade" }
+    trade = "Trade", smelt = "Smelt" }
 local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
-for _, name in ipairs({ "afk", "sea", "rahu", "mine", "reforge", "passive", "bond", "trade" }) do
+for _, name in ipairs({ "afk", "sea", "rahu", "mine", "reforge", "passive", "bond", "smelt", "trade" }) do
     if ExtraMods[name] then
         table.insert(TAB_NAMES, name)
         TAB_MODULES[name] = ExtraMods[name]
@@ -25654,7 +26490,7 @@ do
             log("stopped from Home")
         end
         for _, module in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.passive,
-            ExtraMods.reforge, ExtraMods.bond, ExtraMods.rahu }) do
+            ExtraMods.reforge, ExtraMods.bond, ExtraMods.rahu, ExtraMods.smelt }) do
             if type(module) == "table" and module.stop then pcall(module.stop, "Stopped from Home.") end
         end
         pcall(UIx.homeUpdate)
