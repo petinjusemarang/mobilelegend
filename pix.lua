@@ -3274,6 +3274,33 @@ function Gate.goTown()
         return
     end
     local now = os.clock()
+    -- Roman Port: the fountain is the way home (rpBack); its Waystone sits on the basin rim.
+    if string.match(getZone(), "^[^#]+") == "RPT" then
+        -- The basin is x 578-702, y 636-692: from the north go round its side, never through it.
+        local px, py = getPosition()
+        local spot = { x = 640, y = 712 }
+        if px and py and py < 700 then
+            local side = px < 640 and 562 or 718
+            spot = (px > 570 and px < 710) and { x = side, y = py } or { x = side, y = 712 }
+        end
+        local _, dx, dy = distanceTo(spot)
+        local distance = distanceTo({ x = 640, y = 712 })
+        stage = "Going to Town"
+        setStatus(string.format("Roman Port: walking to the fountain, back to Town (%.0f away).", distance), THEME.gold)
+        if distance <= 14 then
+            releaseKeys()
+            if now - (Gate.townAskAt or -math.huge) >= 3 then
+                Gate.townAskAt = now
+                Gate.portTry = (Gate.portTry or 0) + 1
+                local name = Gate.portTry % 2 == 1 and "rpBack" or "waystoneTown"
+                local ok, accepted, reason = pcall(name == "rpBack" and Store.act or Store.request, name)
+                print(string.format("[PE RAID] %s: %s %s", name, tostring(ok and accepted), tostring(ok and reason or accepted)))
+            end
+        elseif distance ~= math.huge then
+            moveToward(dx, dy)
+        end
+        return
+    end
     for index, warp in ipairs(map.warps or {}) do
         if type(warp) == "table" and warp.to == "Town" and tonumber(warp.x) then
             local x, y, bounds = warp.x, warp.y, map.bounds
@@ -6080,6 +6107,18 @@ local function step()
         Enter.step()
         return
     end
+    -- Roman Port: the fountain back to Town (rpBack), the Waystone on its rim in turn.
+    if zone == "RPT" then
+        setStatus("Going to Town", "Roman Port: the fountain back to Town.")
+        if Nav.go(640, 712, 12) and os.clock() - (Loop.stoneAt or 0) > 3 then
+            Loop.stoneAt = os.clock()
+            Loop.portTry = (Loop.portTry or 0) + 1
+            local name = Loop.portTry % 2 == 1 and "rpBack" or "waystoneTown"
+            local ok, done, answer = pcall(name == "rpBack" and Store.act or Store.request, name)
+            Log.add(name .. ": " .. tostring(ok and done) .. " " .. Log.describe(ok and answer or done))
+        end
+        return
+    end
     -- Anywhere else: the waystone takes us to Town.
     local stone = World.map.waystone
     if type(stone) ~= "table" then
@@ -8067,11 +8106,11 @@ function Travel.portWarp()
 end
 
 -- A request that moves us to another map, at most once per 2.5 seconds.
-function Travel.request(name)
+function Travel.request(name, kind)
     if os.clock() - Travel.requestAt < 2.5 then return end
     Travel.requestAt = os.clock()
     local from = place()
-    local ok, accepted, answer = pcall(Store.request, name)
+    local ok, accepted, answer = pcall(Store[kind or "request"], name)
     Log.add(string.format("%s at %s: %s %s", name, from, tostring(ok and accepted),
         Log.describe(ok and answer or accepted)))
     if not (ok and accepted) then
@@ -8127,8 +8166,22 @@ function Travel.walk(to)
     end
 end
 
+-- Roman Port (RPT counts as a town): its Waystone sits on the rim of the fountain basin and
+-- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
+-- could be refused there for ever, so the character stood at the statue. Now it stands south
+-- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+local PORT_HOME = { x = 640, y = 712 }
+
 -- The waystone takes us to Town.
 function Travel.waystone()
+    if getZone() == "RPT" then
+        setStatus(stage, "Roman Port: the fountain back to Town.")
+        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 2.5 then
+            Travel.portTry = (Travel.portTry or 0) + 1
+            if Travel.portTry % 2 == 1 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+        end
+        return
+    end
     local stone = World.map.waystone
     if type(stone) ~= "table" then
         releaseKeys()
@@ -10412,7 +10465,22 @@ function Travel.lane(x, y)
     return true
 end
 
+-- Roman Port (RPT counts as a town): its Waystone sits on the rim of the fountain basin and
+-- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
+-- could be refused there for ever, so the character stood at the statue. Now it stands south
+-- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+local PORT_HOME = { x = 640, y = 712 }
+
 function Travel.waystone()
+    if getZone() == "RPT" then
+        setStatus("Travelling", "Roman Port: the fountain back to Town.")
+        if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
+        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 3 then
+            Travel.portTry = (Travel.portTry or 0) + 1
+            if Travel.portTry % 2 == 1 then request("act", "rpBack") else request("request", "waystoneTown") end
+        end
+        return
+    end
     local stone = World.map.waystone
     if type(stone) ~= "table" then
         releaseKeys()
@@ -14834,7 +14902,22 @@ function Travel.lane(x, y)
     return true
 end
 
+-- Roman Port (RPT counts as a town): its Waystone sits on the rim of the fountain basin and
+-- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
+-- could be refused there for ever, so the character stood at the statue. Now it stands south
+-- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+local PORT_HOME = { x = 640, y = 712 }
+
 function Travel.waystone()
+    if getZone() == "RPT" then
+        setStatus("Travelling", "Roman Port: the fountain back to Town.")
+        if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
+        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 3 then
+            Travel.portTry = (Travel.portTry or 0) + 1
+            if Travel.portTry % 2 == 1 then request("act", "rpBack") else request("request", "waystoneTown") end
+        end
+        return
+    end
     local stone = World.map.waystone
     if type(stone) ~= "table" then
         releaseKeys()
@@ -18885,11 +18968,11 @@ end
 
 local Travel = { requestAt = 0, refused = 0 }
 
-function Travel.request(name)
+function Travel.request(name, kind)
     if os.clock() - Travel.requestAt < 2.5 then return end
     Travel.requestAt = os.clock()
     local from = place()
-    local ok, accepted, answer = pcall(Store.request, name)
+    local ok, accepted, answer = pcall(Store[kind or "request"], name)
     Log.add(string.format("%s at %s: %s %s", name, from, tostring(ok and accepted),
         Log.describe(ok and answer or accepted)))
     if not (ok and accepted) then
@@ -19003,7 +19086,22 @@ function Travel.lane(x, y)
     return true
 end
 
+-- Roman Port (RPT counts as a town): its Waystone sits on the rim of the fountain basin and
+-- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
+-- could be refused there for ever, so the character stood at the statue. Now it stands south
+-- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+local PORT_HOME = { x = 640, y = 712 }
+
 function Travel.waystone()
+    if getZone() == "RPT" then
+        setStatus("Going to the cave", "Roman Port: the fountain back to Town.")
+        if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
+        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 2.5 then
+            Travel.portTry = (Travel.portTry or 0) + 1
+            if Travel.portTry % 2 == 1 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+        end
+        return
+    end
     local stone = World.map.waystone
     if type(stone) ~= "table" then
         releaseKeys()
