@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.8
+-- PIXEL EMPIRE | ALL IN ONE V4.9
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -35,6 +35,9 @@
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
 -- Roman Port way home (V4.8): in Ruined Roman Port every page walks to the statue fountain
 -- (640,672) and, once in reach, asks rpBack (back to Town) at once; waystoneTown every 4th try.
+-- V4.9: still there after 2 min at the statue: through the gate to Gilded Glass (O4) and home by
+-- its Waystone (statue again after 3 min more). Trips show where and why on the site
+-- ("Shop trip: smelter (5200 pearls)", "Salvage trip: Blacksmith (12 items)").
 -- Raid from anywhere (V4.7): Raid V15.1 no longer refuses to start outside Town; on any
 -- other map it goes back to Town (here with the Sea page's path finder, Travel.errand:
 -- a gate to Town or the Waystone), then walks to gate 1.
@@ -3287,12 +3290,30 @@ function Gate.goTown()
         elseif px and py and py < 700 and px > 570 and px < 710 then
             spot = { x = px < 640 and 562 or 718, y = py }
         end
+        -- V4.9: 120 s at the statue without a way home: to the gate to Gilded Glass (O4), whose
+        -- Waystone takes us to Town; after 180 s more the statue once more.
+        if now - (Gate.portSeenAt or -math.huge) > 10 then Gate.portSince = nil end
+        Gate.portSeenAt = now
+        if Gate.portSince and now - Gate.portSince > 300 then Gate.portSince = now end
+        if Gate.portSince and now - Gate.portSince > 120 then
+            for _, warp in ipairs(map.warps or {}) do
+                if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+                    spot = { x = warp.x, y = warp.y }
+                    stage = "Going to Town"
+                    setStatus("Roman Port: the statue gives no way home. Via Gilded Glass.", THEME.gold)
+                    local _, wx, wy = distanceTo(spot)
+                    moveToward(wx, wy)
+                    return
+                end
+            end
+        end
         local _, dx, dy = distanceTo(spot)
         local distance = distanceTo({ x = 640, y = 672 })
         stage = "Going to Town"
         setStatus(string.format("Roman Port: to the statue, back to Town (%.0f away).", distance), THEME.gold)
         if distance <= 70 then
             releaseKeys()
+            Gate.portSince = Gate.portSince or now
             if now - (Gate.townAskAt or -math.huge) >= 3 then
                 Gate.townAskAt = now
                 Gate.portTry = (Gate.portTry or 0) + 1
@@ -6113,6 +6134,25 @@ local function step()
     end
     -- Roman Port: the fountain back to Town (rpBack), the Waystone on its rim in turn.
     if zone == "RPT" then
+        -- V4.9: 120 s at the statue without a way home: through the gate to Gilded Glass (O4),
+        -- whose Waystone takes us to Town; after 180 s more the statue once more.
+        local now = os.clock()
+        if now - (Loop.portSeenAt or -math.huge) > 10 then Loop.portSince = nil end
+        Loop.portSeenAt = now
+        if Loop.portSince and now - Loop.portSince > 300 then Loop.portSince = now end
+        if Loop.portSince and now - Loop.portSince > 120 then
+            for _, warp in ipairs(World.map.warps or {}) do
+                if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+                    if not Loop.portSaid then
+                        Loop.portSaid = true
+                        Log.add("Roman Port: no way home at the statue, walking to Gilded Glass")
+                    end
+                    setStatus("Going to Town", "Roman Port: the statue gives no way home. Via Gilded Glass.")
+                    Nav.go(warp.x, warp.y, 3)
+                    return
+                end
+            end
+        end
         setStatus("Going to Town", "Roman Port: the statue fountain back to Town.")
         -- V4.8: within reach of the statue (the game allows 84 from 640,672): stop and ask at once.
         if distanceTo(640, 672) > 70 then
@@ -6120,6 +6160,7 @@ local function step()
             return
         end
         releaseKeys()
+        Loop.portSince = Loop.portSince or os.clock()
         if os.clock() - (Loop.stoneAt or 0) > 3 then
             Loop.stoneAt = os.clock()
             Loop.portTry = (Loop.portTry or 0) + 1
@@ -8185,16 +8226,67 @@ end
 -- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
 local PORT_STATUE = { x = 640, y = 672, reach = 70 }
+-- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
+-- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
+-- PORT_ESCAPE s more without getting out it tries the statue again.
+local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+
+-- One step towards the gate to O4. False when this map has no such gate.
+function Travel.portEscape()
+    local map = World.map
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            if warp.confirm then
+                if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - (Travel.escapeAt or 0) >= 3 then
+                    Travel.escapeAt = os.clock()
+                    pcall(Store.act, "gateGo", { i = index })
+                end
+            else
+                Nav.go(x, y, 3)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- True while the statue is given up and we walk to O4 instead.
+function Travel.portGaveUp()
+    local now = os.clock()
+    if now - (Travel.portSeenAt or -math.huge) > 10 then Travel.portSince = nil end -- left and came back
+    Travel.portSeenAt = now
+    local since = Travel.portSince
+    if not since or now - since <= PORT_GIVEUP then return false end
+    if now - since > PORT_GIVEUP + PORT_ESCAPE then
+        Travel.portSince = now -- the gate did not work either: the statue once more
+        return false
+    end
+    if not Travel.portSaid then
+        Travel.portSaid = true
+        Log.add(string.format("Roman Port: no way home at the statue for %d s, walking to Gilded Glass", PORT_GIVEUP))
+    end
+    return Travel.portEscape()
+end
 
 -- The waystone takes us to Town.
 function Travel.waystone()
     if getZone() == "RPT" then
+        if Travel.portGaveUp() then
+            setStatus(stage, "Roman Port: the statue gives no way home. Via Gilded Glass and its Waystone.")
+            return
+        end
         setStatus(stage, "Roman Port: the fountain back to Town.")
         if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
             Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
             return
         end
         releaseKeys()
+        Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
             if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
@@ -10493,9 +10585,60 @@ end
 -- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
 local PORT_STATUE = { x = 640, y = 672, reach = 70 }
+-- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
+-- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
+-- PORT_ESCAPE s more without getting out it tries the statue again.
+local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+
+-- One step towards the gate to O4. False when this map has no such gate.
+function Travel.portEscape()
+    local map = World.map
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            if Travel.lane(x, y) then return true end
+            if warp.confirm then
+                if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - (Travel.escapeAt or 0) >= 3 then
+                    Travel.escapeAt = os.clock()
+                    pcall(Store.act, "gateGo", { i = index })
+                end
+            else
+                Nav.go(x, y, 3)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- True while the statue is given up and we walk to O4 instead.
+function Travel.portGaveUp()
+    local now = os.clock()
+    if now - (Travel.portSeenAt or -math.huge) > 10 then Travel.portSince = nil end -- left and came back
+    Travel.portSeenAt = now
+    local since = Travel.portSince
+    if not since or now - since <= PORT_GIVEUP then return false end
+    if now - since > PORT_GIVEUP + PORT_ESCAPE then
+        Travel.portSince = now -- the gate did not work either: the statue once more
+        return false
+    end
+    if not Travel.portSaid then
+        Travel.portSaid = true
+        Log.add(string.format("Roman Port: no way home at the statue for %d s, walking to Gilded Glass", PORT_GIVEUP))
+    end
+    return Travel.portEscape()
+end
 
 function Travel.waystone()
     if getZone() == "RPT" then
+        if Travel.portGaveUp() then
+            setStatus("Travelling", "Roman Port: the statue gives no way home. Via Gilded Glass and its Waystone.")
+            return
+        end
         setStatus("Travelling", "Roman Port: the fountain back to Town.")
         if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
         if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
@@ -10503,6 +10646,7 @@ function Travel.waystone()
             return
         end
         releaseKeys()
+        Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 3 then
             Travel.portTry = (Travel.portTry or 0) + 1
             if Travel.portTry % 4 ~= 0 then request("act", "rpBack") else request("request", "waystoneTown") end
@@ -14941,9 +15085,60 @@ end
 -- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
 local PORT_STATUE = { x = 640, y = 672, reach = 70 }
+-- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
+-- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
+-- PORT_ESCAPE s more without getting out it tries the statue again.
+local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+
+-- One step towards the gate to O4. False when this map has no such gate.
+function Travel.portEscape()
+    local map = World.map
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            if Travel.lane(x, y) then return true end
+            if warp.confirm then
+                if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - (Travel.escapeAt or 0) >= 3 then
+                    Travel.escapeAt = os.clock()
+                    pcall(Store.act, "gateGo", { i = index })
+                end
+            else
+                Nav.go(x, y, 3)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- True while the statue is given up and we walk to O4 instead.
+function Travel.portGaveUp()
+    local now = os.clock()
+    if now - (Travel.portSeenAt or -math.huge) > 10 then Travel.portSince = nil end -- left and came back
+    Travel.portSeenAt = now
+    local since = Travel.portSince
+    if not since or now - since <= PORT_GIVEUP then return false end
+    if now - since > PORT_GIVEUP + PORT_ESCAPE then
+        Travel.portSince = now -- the gate did not work either: the statue once more
+        return false
+    end
+    if not Travel.portSaid then
+        Travel.portSaid = true
+        Log.add(string.format("Roman Port: no way home at the statue for %d s, walking to Gilded Glass", PORT_GIVEUP))
+    end
+    return Travel.portEscape()
+end
 
 function Travel.waystone()
     if getZone() == "RPT" then
+        if Travel.portGaveUp() then
+            setStatus("Travelling", "Roman Port: the statue gives no way home. Via Gilded Glass and its Waystone.")
+            return
+        end
         setStatus("Travelling", "Roman Port: the fountain back to Town.")
         if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
         if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
@@ -14951,6 +15146,7 @@ function Travel.waystone()
             return
         end
         releaseKeys()
+        Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 3 then
             Travel.portTry = (Travel.portTry or 0) + 1
             if Travel.portTry % 4 ~= 0 then request("act", "rpBack") else request("request", "waystoneTown") end
@@ -19136,9 +19332,60 @@ end
 -- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
 local PORT_STATUE = { x = 640, y = 672, reach = 70 }
+-- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
+-- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
+-- PORT_ESCAPE s more without getting out it tries the statue again.
+local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+
+-- One step towards the gate to O4. False when this map has no such gate.
+function Travel.portEscape()
+    local map = World.map
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            if Travel.lane(x, y) then return true end
+            if warp.confirm then
+                if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - (Travel.escapeAt or 0) >= 3 then
+                    Travel.escapeAt = os.clock()
+                    pcall(Store.act, "gateGo", { i = index })
+                end
+            else
+                Nav.go(x, y, 3)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- True while the statue is given up and we walk to O4 instead.
+function Travel.portGaveUp()
+    local now = os.clock()
+    if now - (Travel.portSeenAt or -math.huge) > 10 then Travel.portSince = nil end -- left and came back
+    Travel.portSeenAt = now
+    local since = Travel.portSince
+    if not since or now - since <= PORT_GIVEUP then return false end
+    if now - since > PORT_GIVEUP + PORT_ESCAPE then
+        Travel.portSince = now -- the gate did not work either: the statue once more
+        return false
+    end
+    if not Travel.portSaid then
+        Travel.portSaid = true
+        Log.add(string.format("Roman Port: no way home at the statue for %d s, walking to Gilded Glass", PORT_GIVEUP))
+    end
+    return Travel.portEscape()
+end
 
 function Travel.waystone()
     if getZone() == "RPT" then
+        if Travel.portGaveUp() then
+            setStatus("Going to the cave", "Roman Port: the statue gives no way home. Via Gilded Glass and its Waystone.")
+            return
+        end
         setStatus("Going to the cave", "Roman Port: the fountain back to Town.")
         if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
         if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
@@ -19146,6 +19393,7 @@ function Travel.waystone()
             return
         end
         releaseKeys()
+        Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
             if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
@@ -27064,7 +27312,8 @@ end
 
 -- Walks to the Blacksmith, salvages, and starts again what ran before.
 function Web.salvageTrip()
-    local was = pauseMovers("Salvaging", "Salvaging at the Blacksmith.")
+    local was = pauseMovers(string.format("Salvage trip: Blacksmith (%d items)", #Web.salvage),
+        "Salvaging at the Blacksmith.")
     log(string.format("website: walking to the Blacksmith to salvage %d items", #Web.salvage))
     local arrived, why = false, "the raid gate opened"
     local deadline = os.clock() + SMITH.walkFor
@@ -27593,6 +27842,7 @@ function Shop.trip(stops)
     local failed = false
     for _, stop in ipairs(stops) do
         pcall(shop.setTrip, "Walking to the " .. stop.key .. ".")
+        D.paused = string.format("Shop trip: %s (%s)", stop.key, tostring(stop.why)) -- V4.9: shown on the site
         local arrived, why = false, "too long on the way"
         local deadline = os.clock() + Shop.WALK_FOR
         while os.clock() < deadline do
@@ -27615,6 +27865,7 @@ function Shop.trip(stops)
         end
         task.wait(0.4)
         pcall(shop.setTrip, "Working at the " .. stop.key .. ".")
+        D.paused = string.format("Shop trip: working at the %s (%s)", stop.key, tostring(stop.why))
         local ok, text = pcall(shop.work, stop.key)
         log("shop trip: " .. stop.key .. ": " .. tostring(text))
     end
@@ -28574,4 +28825,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V4.8" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V4.9" or "Auto Raid + Tower V1.3") .. " loaded")
