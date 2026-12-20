@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.7
+-- PIXEL EMPIRE | ALL IN ONE V4.8
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -33,6 +33,8 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
+-- Roman Port way home (V4.8): in Ruined Roman Port every page walks to the statue fountain
+-- (640,672) and, once in reach, asks rpBack (back to Town) at once; waystoneTown every 4th try.
 -- Raid from anywhere (V4.7): Raid V15.1 no longer refuses to start outside Town; on any
 -- other map it goes back to Town (here with the Sea page's path finder, Travel.errand:
 -- a gate to Town or the Waystone), then walks to gate 1.
@@ -3276,23 +3278,25 @@ function Gate.goTown()
     local now = os.clock()
     -- Roman Port: the fountain is the way home (rpBack); its Waystone sits on the basin rim.
     if string.match(getZone(), "^[^#]+") == "RPT" then
-        -- The basin is x 578-702, y 636-692: from the north go round its side, never through it.
+        -- V4.8: within reach of the statue (the game allows 84 from 640,672) stop and ask rpBack
+        -- at once, from any side. Farther away: walk to the south side, round the basin.
         local px, py = getPosition()
         local spot = { x = 640, y = 712 }
-        if px and py and py < 700 then
-            local side = px < 640 and 562 or 718
-            spot = (px > 570 and px < 710) and { x = side, y = py } or { x = side, y = 712 }
+        if px and py and py < 636 and math.abs(px - 640) < 120 then
+            spot = { x = 640, y = 615 } -- north of the basin is in reach too
+        elseif px and py and py < 700 and px > 570 and px < 710 then
+            spot = { x = px < 640 and 562 or 718, y = py }
         end
         local _, dx, dy = distanceTo(spot)
-        local distance = distanceTo({ x = 640, y = 712 })
+        local distance = distanceTo({ x = 640, y = 672 })
         stage = "Going to Town"
-        setStatus(string.format("Roman Port: walking to the fountain, back to Town (%.0f away).", distance), THEME.gold)
-        if distance <= 14 then
+        setStatus(string.format("Roman Port: to the statue, back to Town (%.0f away).", distance), THEME.gold)
+        if distance <= 70 then
             releaseKeys()
             if now - (Gate.townAskAt or -math.huge) >= 3 then
                 Gate.townAskAt = now
                 Gate.portTry = (Gate.portTry or 0) + 1
-                local name = Gate.portTry % 2 == 1 and "rpBack" or "waystoneTown"
+                local name = Gate.portTry % 4 ~= 0 and "rpBack" or "waystoneTown"
                 local ok, accepted, reason = pcall(name == "rpBack" and Store.act or Store.request, name)
                 print(string.format("[PE RAID] %s: %s %s", name, tostring(ok and accepted), tostring(ok and reason or accepted)))
             end
@@ -6109,11 +6113,17 @@ local function step()
     end
     -- Roman Port: the fountain back to Town (rpBack), the Waystone on its rim in turn.
     if zone == "RPT" then
-        setStatus("Going to Town", "Roman Port: the fountain back to Town.")
-        if Nav.go(640, 712, 12) and os.clock() - (Loop.stoneAt or 0) > 3 then
+        setStatus("Going to Town", "Roman Port: the statue fountain back to Town.")
+        -- V4.8: within reach of the statue (the game allows 84 from 640,672): stop and ask at once.
+        if distanceTo(640, 672) > 70 then
+            Nav.go(640, 712, 20)
+            return
+        end
+        releaseKeys()
+        if os.clock() - (Loop.stoneAt or 0) > 3 then
             Loop.stoneAt = os.clock()
             Loop.portTry = (Loop.portTry or 0) + 1
-            local name = Loop.portTry % 2 == 1 and "rpBack" or "waystoneTown"
+            local name = Loop.portTry % 4 ~= 0 and "rpBack" or "waystoneTown"
             local ok, done, answer = pcall(name == "rpBack" and Store.act or Store.request, name)
             Log.add(name .. ": " .. tostring(ok and done) .. " " .. Log.describe(ok and answer or done))
         end
@@ -8170,15 +8180,24 @@ end
 -- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
 -- could be refused there for ever, so the character stood at the statue. Now it stands south
 -- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+-- V4.8: it no longer has to reach that exact spot (it sits against the Waystone and the
+-- character could circle there): once within reach of the statue (the game allows 84 from
+-- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
+local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 
 -- The waystone takes us to Town.
 function Travel.waystone()
     if getZone() == "RPT" then
         setStatus(stage, "Roman Port: the fountain back to Town.")
-        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 2.5 then
+        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+            return
+        end
+        releaseKeys()
+        if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 2 == 1 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
         end
         return
     end
@@ -10469,15 +10488,24 @@ end
 -- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
 -- could be refused there for ever, so the character stood at the statue. Now it stands south
 -- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+-- V4.8: it no longer has to reach that exact spot (it sits against the Waystone and the
+-- character could circle there): once within reach of the statue (the game allows 84 from
+-- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
+local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 
 function Travel.waystone()
     if getZone() == "RPT" then
         setStatus("Travelling", "Roman Port: the fountain back to Town.")
         if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
-        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 3 then
+        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+            return
+        end
+        releaseKeys()
+        if os.clock() - Travel.requestAt >= 3 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 2 == 1 then request("act", "rpBack") else request("request", "waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then request("act", "rpBack") else request("request", "waystoneTown") end
         end
         return
     end
@@ -14906,15 +14934,24 @@ end
 -- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
 -- could be refused there for ever, so the character stood at the statue. Now it stands south
 -- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+-- V4.8: it no longer has to reach that exact spot (it sits against the Waystone and the
+-- character could circle there): once within reach of the statue (the game allows 84 from
+-- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
+local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 
 function Travel.waystone()
     if getZone() == "RPT" then
         setStatus("Travelling", "Roman Port: the fountain back to Town.")
         if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
-        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 3 then
+        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+            return
+        end
+        releaseKeys()
+        if os.clock() - Travel.requestAt >= 3 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 2 == 1 then request("act", "rpBack") else request("request", "waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then request("act", "rpBack") else request("request", "waystoneTown") end
         end
         return
     end
@@ -19090,15 +19127,24 @@ end
 -- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
 -- could be refused there for ever, so the character stood at the statue. Now it stands south
 -- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+-- V4.8: it no longer has to reach that exact spot (it sits against the Waystone and the
+-- character could circle there): once within reach of the statue (the game allows 84 from
+-- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
 local PORT_HOME = { x = 640, y = 712 }
+local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 
 function Travel.waystone()
     if getZone() == "RPT" then
         setStatus("Going to the cave", "Roman Port: the fountain back to Town.")
         if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
-        if Nav.go(PORT_HOME.x, PORT_HOME.y, 12) and os.clock() - Travel.requestAt >= 2.5 then
+        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+            return
+        end
+        releaseKeys()
+        if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 2 == 1 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
         end
         return
     end
@@ -28514,4 +28560,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V4.3" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V4.8" or "Auto Raid + Tower V1.3") .. " loaded")
