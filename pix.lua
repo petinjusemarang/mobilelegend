@@ -35,7 +35,7 @@
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
 -- Roman Port way home (V4.8): in Ruined Roman Port every page walks to the statue fountain
 -- (640,672) and, once in reach, asks rpBack (back to Town) at once; waystoneTown every 4th try.
--- V4.9: still there after 2 min at the statue: through the gate to Gilded Glass (O4) and home by
+-- V4.9: still there after 10 s at the statue: through the gate to Gilded Glass (O4) and home by
 -- its Waystone (statue again after 3 min more). Trips show where and why on the site
 -- ("Shop trip: smelter (5200 pearls)", "Salvage trip: Blacksmith (12 items)").
 -- Raid from anywhere (V4.7): Raid V15.1 no longer refuses to start outside Town; on any
@@ -3290,12 +3290,12 @@ function Gate.goTown()
         elseif px and py and py < 700 and px > 570 and px < 710 then
             spot = { x = px < 640 and 562 or 718, y = py }
         end
-        -- V4.9: 120 s at the statue without a way home: to the gate to Gilded Glass (O4), whose
+        -- V4.9: 10 s at the statue without a way home: to the gate to Gilded Glass (O4), whose
         -- Waystone takes us to Town; after 180 s more the statue once more.
         if now - (Gate.portSeenAt or -math.huge) > 10 then Gate.portSince = nil end
         Gate.portSeenAt = now
-        if Gate.portSince and now - Gate.portSince > 300 then Gate.portSince = now end
-        if Gate.portSince and now - Gate.portSince > 120 then
+        if Gate.portSince and now - Gate.portSince > 190 then Gate.portSince = now end
+        if Gate.portSince and now - Gate.portSince > 10 then
             for _, warp in ipairs(map.warps or {}) do
                 if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
                     spot = { x = warp.x, y = warp.y }
@@ -6134,13 +6134,13 @@ local function step()
     end
     -- Roman Port: the fountain back to Town (rpBack), the Waystone on its rim in turn.
     if zone == "RPT" then
-        -- V4.9: 120 s at the statue without a way home: through the gate to Gilded Glass (O4),
+        -- V4.9: 10 s at the statue without a way home: through the gate to Gilded Glass (O4),
         -- whose Waystone takes us to Town; after 180 s more the statue once more.
         local now = os.clock()
         if now - (Loop.portSeenAt or -math.huge) > 10 then Loop.portSince = nil end
         Loop.portSeenAt = now
-        if Loop.portSince and now - Loop.portSince > 300 then Loop.portSince = now end
-        if Loop.portSince and now - Loop.portSince > 120 then
+        if Loop.portSince and now - Loop.portSince > 190 then Loop.portSince = now end
+        if Loop.portSince and now - Loop.portSince > 10 then
             for _, warp in ipairs(World.map.warps or {}) do
                 if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
                     if not Loop.portSaid then
@@ -8229,7 +8229,7 @@ local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 -- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
 -- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
 -- PORT_ESCAPE s more without getting out it tries the statue again.
-local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+local PORT_GIVEUP, PORT_ESCAPE = 10, 180
 
 -- One step towards the gate to O4. False when this map has no such gate.
 function Travel.portEscape()
@@ -10588,7 +10588,7 @@ local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 -- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
 -- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
 -- PORT_ESCAPE s more without getting out it tries the statue again.
-local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+local PORT_GIVEUP, PORT_ESCAPE = 10, 180
 
 -- One step towards the gate to O4. False when this map has no such gate.
 function Travel.portEscape()
@@ -15088,7 +15088,7 @@ local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 -- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
 -- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
 -- PORT_ESCAPE s more without getting out it tries the statue again.
-local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+local PORT_GIVEUP, PORT_ESCAPE = 10, 180
 
 -- One step towards the gate to O4. False when this map has no such gate.
 function Travel.portEscape()
@@ -19335,7 +19335,7 @@ local PORT_STATUE = { x = 640, y = 672, reach = 70 }
 -- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
 -- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
 -- PORT_ESCAPE s more without getting out it tries the statue again.
-local PORT_GIVEUP, PORT_ESCAPE = 120, 180
+local PORT_GIVEUP, PORT_ESCAPE = 10, 180
 
 -- One step towards the gate to O4. False when this map has no such gate.
 function Travel.portEscape()
