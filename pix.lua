@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.4
+-- PIXEL EMPIRE | ALL IN ONE V4.6
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -23,6 +23,18 @@
 --             (names decide red / blue), enter, place, Ready, Confirm, leave, again for the
 --             next item. One item / stack per side per swap; a side with nothing left places
 --             a filler (1 cheap material). Fee 2 Silver FAAN a swap, 15 swaps a pair a day.
+--   Shop    : Auto Shop V1.0 (V4.5): 5000+ Nymphaeum Moon Pearls -> smelted at the Smelter
+--             (3 won Gold FAAN, then 1 won Silver FAAN, again) until less than one smelt is
+--             left; the Wayfarer's ticked rows are bought when the seals are enough (a visit
+--             only then); Starlight / Feather / Thousand Sky eggs are hatched and the game
+--             releases Common-Epic by itself (keep filter). The Director walks to Roman Port
+--             (Sea page path finder) while AFK, Sea, Mining or nothing runs and starts it
+--             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
+--             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
+--             smelts go to the website (body.events). Window 440 wide for 14 tabs.
+-- Website control (V4.6): the site's Control page changes the farm mode (Stop, Raid + Tower,
+-- Raid only, Tower, AFK, Sea, Mining, Rahu) and every Shop tab setting; commands "mode" and
+-- "shop" come with the report answer; the report carries body.mode and body.shop.
 -- Special gear everywhere (V4.1): new GOD gear and the Dormant Night Crown go to the site's
 -- special loot from any activity (Auto Rahu, sea, AFK...), not only from raids.
 -- Veza remove (V4.0): every report carries run = an id new on each execute; a character
@@ -10400,6 +10412,58 @@ function Travel.to(target)
     return false
 end
 
+-- All in One (Shop tab, V4.5): one step towards a spot on any map, used by the Director
+-- while this page is stopped. Roman Port: the Town fountain (rpGo, never wsReturn), the
+-- cave's gate, gates from the land maps; else the Waystone to Town first. On the map it
+-- walks the Roman Port bridge with Travel.lane like the trips to Nerio.
+-- Returns true once within reach; nil + why when it cannot go on.
+function Travel.errand(target, x, y, reach)
+    local zone = getZone()
+    if zone == target then
+        if Travel.lane(x, y) then return false end
+        setStatus("Errand", string.format("Walking, %.0f away.", distanceTo(x, y)))
+        return Nav.go(x, y, reach or 30)
+    end
+    if zone == "Town" and target == "RPT" then
+        local way, why = Travel.portWarp()
+        if not way then
+            releaseKeys()
+            return nil, "fountain to the Roman Port: " .. tostring(why)
+        end
+        setStatus("Errand", "Fountain: to the Roman Port.")
+        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then request("request", "rpGo") end
+        return false
+    end
+    local via = target
+    if zone == "UW1" then via = "CV1" end
+    -- A gate straight to the target (or to the cave from the reef): walk onto it.
+    for index, warp in ipairs(World.map.warps or {}) do
+        if type(warp) == "table" and warp.to == via and tonumber(warp.x) then
+            local wx, wy, bounds = warp.x, warp.y, World.map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                wx = math.clamp(wx, bounds[1] + 5, bounds[3] - 5)
+                wy = math.clamp(wy, bounds[2] + 5, bounds[4] - 5)
+            end
+            setStatus("Errand", string.format("Walking to the gate to %s, %.0f away.", MAP_NAMES[via] or via,
+                distanceTo(wx, wy)))
+            if warp.confirm then
+                if Nav.go(wx, wy, 20) or distanceTo(wx, wy) <= CONFIG.GATE_REACH then
+                    request("act", "gateGo", { i = index })
+                end
+            else
+                Nav.go(wx, wy, 3)
+            end
+            return false
+        end
+    end
+    if type(World.map.waystone) ~= "table" then
+        releaseKeys()
+        return nil, "no gate and no Waystone on " .. zone
+    end
+    Travel.waystone()
+    return false
+end
+
 --==============================================================--
 -- LEARNED SPOTS (shared by every account on this PC)
 --==============================================================--
@@ -13722,6 +13786,10 @@ return {
     end,
     wyrm = function() return Hunt.kills.wyrm end,
     ores = function() return Dig.ores end,
+    -- Shop tab (V4.5): the Director walks with this page's path finder while it is stopped.
+    goTo = function(zone, x, y, reach) return Travel.errand(zone, x, y, reach) end,
+    halt = function() forceReleaseKeys() Nav.reset() Travel.laneState = nil end,
+    calm = function() return Hunt.target == nil and Hunt.lootUntil == nil end,
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -14761,6 +14829,58 @@ function Travel.to(target)
             request("request", direct and "wsReturn" or "rpGo")
         end
         return false
+    end
+    Travel.waystone()
+    return false
+end
+
+-- All in One (Shop tab, V4.5): one step towards a spot on any map, used by the Director
+-- while this page is stopped. Roman Port: the Town fountain (rpGo, never wsReturn), the
+-- cave's gate, gates from the land maps; else the Waystone to Town first. On the map it
+-- walks the Roman Port bridge with Travel.lane like the trips to Nerio.
+-- Returns true once within reach; nil + why when it cannot go on.
+function Travel.errand(target, x, y, reach)
+    local zone = getZone()
+    if zone == target then
+        if Travel.lane(x, y) then return false end
+        setStatus("Errand", string.format("Walking, %.0f away.", distanceTo(x, y)))
+        return Nav.go(x, y, reach or 30)
+    end
+    if zone == "Town" and target == "RPT" then
+        local way, why = Travel.portWarp()
+        if not way then
+            releaseKeys()
+            return nil, "fountain to the Roman Port: " .. tostring(why)
+        end
+        setStatus("Errand", "Fountain: to the Roman Port.")
+        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then request("request", "rpGo") end
+        return false
+    end
+    local via = target
+    if zone == "UW1" then via = "CV1" end
+    -- A gate straight to the target (or to the cave from the reef): walk onto it.
+    for index, warp in ipairs(World.map.warps or {}) do
+        if type(warp) == "table" and warp.to == via and tonumber(warp.x) then
+            local wx, wy, bounds = warp.x, warp.y, World.map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                wx = math.clamp(wx, bounds[1] + 5, bounds[3] - 5)
+                wy = math.clamp(wy, bounds[2] + 5, bounds[4] - 5)
+            end
+            setStatus("Errand", string.format("Walking to the gate to %s, %.0f away.", MAP_NAMES[via] or via,
+                distanceTo(wx, wy)))
+            if warp.confirm then
+                if Nav.go(wx, wy, 20) or distanceTo(wx, wy) <= CONFIG.GATE_REACH then
+                    request("act", "gateGo", { i = index })
+                end
+            else
+                Nav.go(wx, wy, 3)
+            end
+            return false
+        end
+    end
+    if type(World.map.waystone) ~= "table" then
+        releaseKeys()
+        return nil, "no gate and no Waystone on " .. zone
     end
     Travel.waystone()
     return false
@@ -24351,7 +24471,1077 @@ return {
 }
 end)()
 
-local ExtraMods = { afk = AfkMod, sea = SeaMod, rahu = RahuMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod, trade = TradeMod, smelt = SmeltMod }
+local ShopMod = (function()
+--==============================================================--
+-- PIXEL EMPIRE | AUTO SHOP V1.0  (Pearl -> FAAN, Wayfarer, Eggs)
+-- PEARL: Nymphaeum Moon Pearl (17 smelt points) is smelted at the Smelter in Roman Port
+--   (x 372 y 676) as soon as you hold PEARL_TRIGGER (5000) of them, then again and again
+--   until less than one full smelt is left. One smelt = 211 pearls = 3587 points = 49.8 %,
+--   fee 500 gold a point (~1.8M). Coin order: 3 won Gold FAAN smelts, then 1 won Silver FAAN
+--   smelt (50 Silver FAAN), and over again (PEARL_GOLD / PEARL_SILVER). Same request as
+--   the game's button: Store.act("rpSmelt", { items, mods, coin = "G1" / "F3" }).
+-- WAYFARER: Marcus the Wayfarer (Roman Port x 290 y 600) sells 6 random rows for FAAN
+--   seals, new rows every 2 hours. Tick the rows you want. A visit only when a ticked row
+--   could be paid now: the first time in a 2-hour window (the stock is only known there,
+--   Store.request("rpShopView") needs us next to him), and again in the same window when
+--   a ticked row is in stock and the seals became enough. Buys with rpShopBuy {slot, id, w}.
+-- EGGS: Starlight, Feather and Thousand Sky eggs in the bag are hatched (eggOpenMany 10 at a
+--   time, eggOpen for the rest). The game's own keep filter (setEggKeep {egg, t, on=false})
+--   is set so Common, Uncommon, Rare and Epic are released by the game at once; Legendary
+--   and God are always kept. GOD pets, Chronicle Griffin and Patchwork Painted Bunting are
+--   "jackpots" (the website shows them).
+-- In the All in One script the Director walks there (Sea page path finder) while AFK Farm,
+-- Sea bosses, Mining or nothing runs, and starts again what ran. Never during Auto (raid /
+-- Tower), Raid, Tower, Rahu or Trade. Alone this script only works where you stand.
+-- "Keep gold" is never spent. Settings pe_shop_<id>.json, log shop_log.txt.
+-- Website (All in One): every setting of this page can be changed on the site (Control page):
+-- the switches, the pearl trigger and coin order, the ticked Wayfarer rows, which egg
+-- tiers are released (Common..Epic; Legendary and God are always kept) and which eggs.
+--==============================================================--
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local Player = Players.LocalPlayer
+local Client = Player:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+local Store = require(Client:WaitForChild("Store"))
+local Me = require(Client:WaitForChild("Me"))
+local Smelter = require(Shared.Config.Smelter)
+local Wayfarer = require(Shared.Config.Wayfarer)
+local Eggs = require(Shared.Config.Eggs)
+local Items = require(Shared.Config.Items)
+
+local CONFIG = {
+    PEARL = true,
+    PEARL_ID = "NymphaeumPearl",
+    PEARL_TRIGGER = 5000,      -- this many pearls: smelt until less than one smelt is left
+    PEARL_GOLD = 3,            -- won Gold FAAN smelts ...
+    PEARL_SILVER = 1,          -- ... then won Silver FAAN smelts, and over again
+    SMELT_GAP = 1.5,
+    SHOP = true,
+    MARK = {},                 -- [Wayfarer row id] = true: buy it when it is sold
+    EGGS = true,
+    EGG_POOLS = { EG02 = true, EG06 = true, DG01 = true },
+    RELEASE = { "Common", "Uncommon", "Rare", "Epic" },
+    JACKPOT = { PetChronicleGriffin = true, PetPatchworkPaintedBunting = true }, -- + every GOD pet
+    HATCH_GAP = 0.6,
+    KEEP_GOLD = 0,
+    KEEP_STEP = 1000000,
+    KEEP_MAX = 500000000,
+    SMELTER = { zone = "RPT", x = 372, y = 676, reach = 70 },
+    WAYFARER = { zone = "RPT", x = 290, y = 600, reach = 70 },
+}
+
+--==============================================================--
+-- LOG AND SETTINGS
+--==============================================================--
+
+local Log = { lines = {}, changed = false, savedAt = 0, startedAt = os.clock() }
+
+function Log.describe(value, depth)
+    depth = depth or 0
+    if type(value) == "string" then return string.format("%q", value) end
+    if type(value) ~= "table" then return tostring(value) end
+    if depth >= 4 then return "{...}" end
+    local parts = {}
+    for key, item in pairs(value) do
+        if key ~= "th" then table.insert(parts, tostring(key) .. "=" .. Log.describe(item, depth + 1)) end
+    end
+    table.sort(parts)
+    return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+function Log.add(text)
+    if #Log.lines >= 3000 then table.remove(Log.lines, 1) end
+    table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    Log.changed = true
+end
+
+function Log.save(now)
+    if not Log.changed or (not now and os.clock() - Log.savedAt < 10) then return end
+    Log.changed, Log.savedAt = false, os.clock()
+    pcall(writefile, "shop_log.txt", table.concat(Log.lines, "\n"))
+end
+
+-- All in One only: { allowed = function() -> ok, why end, event = function(record) end,
+-- trip = function() -> text or nil end }. Filled in by the build.
+local Link = {
+    allowed = function() if Hooks.shopAllowed then return Hooks.shopAllowed() end return false, "loading" end,
+    event = function(record) if Hooks.event then Hooks.event(record) end end,
+}
+
+local function allowed()
+    if not Link then return true end
+    local ok, yes, why = pcall(Link.allowed)
+    if not ok then return false, tostring(yes) end
+    return yes == true, why
+end
+
+local function event(record)
+    if Link and Link.event then pcall(Link.event, record) end
+end
+
+local Pearl = { active = false, gWins = 0, sWins = 0, tries = 0, wins = 0, g1 = 0, f3 = 0, refused = 0,
+    text = "Waiting for pearls." }
+local Shop = { view = nil, viewUntil = 0, bought = 0, refused = 0, text = "Tick what to buy." }
+
+local Settings = { file = "pe_shop_" .. Player.UserId .. ".json" }
+
+function Settings.load()
+    pcall(function()
+        if not isfile(Settings.file) then return end
+        local saved = HttpService:JSONDecode(readfile(Settings.file))
+        for _, key in ipairs({ "PEARL", "SHOP", "EGGS" }) do
+            if type(saved[key]) == "boolean" then CONFIG[key] = saved[key] end
+        end
+        for _, key in ipairs({ "PEARL_TRIGGER", "PEARL_GOLD", "PEARL_SILVER" }) do
+            if tonumber(saved[key]) then CONFIG[key] = math.max(key == "PEARL_TRIGGER" and 211 or 0, math.floor(saved[key])) end
+        end
+        if type(saved.release) == "table" then
+            local list = {}
+            for _, tier in ipairs(saved.release) do
+                if tier == "Common" or tier == "Uncommon" or tier == "Rare" or tier == "Epic" then table.insert(list, tier) end
+            end
+            CONFIG.RELEASE = list
+        end
+        if type(saved.pools) == "table" then
+            for id in pairs(CONFIG.EGG_POOLS) do CONFIG.EGG_POOLS[id] = saved.pools[id] ~= false end
+        end
+        if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
+        if type(saved.mark) == "table" then
+            for id, on in pairs(saved.mark) do if on == true then CONFIG.MARK[id] = true end end
+        end
+        Pearl.active = saved.pearlActive == true
+        Pearl.gWins = tonumber(saved.gWins) or 0
+        Pearl.sWins = tonumber(saved.sWins) or 0
+        -- The stock seen at the Wayfarer, while its window lasts.
+        if type(saved.view) == "table" and tonumber(saved.viewUntil) and saved.viewUntil > os.time() then
+            Shop.view, Shop.viewUntil = saved.view, saved.viewUntil
+        end
+    end)
+end
+
+function Settings.save()
+    pcall(function()
+        local mark = {}
+        for id, on in pairs(CONFIG.MARK) do if on then mark[id] = true end end
+        writefile(Settings.file, HttpService:JSONEncode({ v = 1, PEARL = CONFIG.PEARL, SHOP = CONFIG.SHOP,
+            EGGS = CONFIG.EGGS, keepGold = CONFIG.KEEP_GOLD, mark = mark, pearlActive = Pearl.active,
+            PEARL_TRIGGER = CONFIG.PEARL_TRIGGER, PEARL_GOLD = CONFIG.PEARL_GOLD, PEARL_SILVER = CONFIG.PEARL_SILVER,
+            release = CONFIG.RELEASE, pools = CONFIG.EGG_POOLS,
+            gWins = Pearl.gWins, sWins = Pearl.sWins,
+            view = Shop.viewUntil > os.time() and Shop.view or nil, viewUntil = Shop.viewUntil }))
+    end)
+end
+
+Settings.load()
+
+--==============================================================--
+-- GAME DATA
+--==============================================================--
+
+local function mats() return (Store.data and Store.data.mats) or {} end
+local function have(id) return tonumber(mats()[id]) or 0 end
+local function gold() return tonumber(Store.data and Store.data.gold) or 0 end
+local function diamonds() return tonumber(Store.data and Store.data.diamonds) or 0 end
+local function spare() return math.max(0, gold() - CONFIG.KEEP_GOLD) end
+local function level() return tonumber(Store.data and Store.data.level) or 0 end
+local function english(value)
+    if type(value) == "table" then return value.en or "?" end
+    return tostring(value or "?")
+end
+local function nameOf(id)
+    if id == Wayfarer.DIAMONDS then return "Diamonds" end
+    local def = Items.STACK and Items.STACK[id]
+    return def and english(def.name) or tostring(id)
+end
+
+local function short(number)
+    if number >= 1000000000 then return string.format("%.1fB", number / 1000000000) end
+    if number >= 1000000 then return string.format("%.1fM", number / 1000000) end
+    if number >= 1000 then return string.format("%dk", number // 1000) end
+    return tostring(math.floor(number))
+end
+
+local function call(kind, name, args)
+    local ok, accepted, answer = pcall(Store[kind], name, args)
+    if not ok then return false, tostring(accepted) end
+    if not accepted then return false, tostring(answer) end
+    return true, answer
+end
+
+local function near(spot)
+    local zone = string.match(tostring(Me.zone or Store.zone or ""), "^[^#]+")
+    if zone ~= spot.zone then return false end
+    local dx, dy = (tonumber(Me.x) or 0) - spot.x, (tonumber(Me.y) or 0) - spot.y
+    return dx * dx + dy * dy <= spot.reach * spot.reach
+end
+
+local function clock(seconds)
+    seconds = math.max(0, math.floor(seconds))
+    return string.format("%d:%02d", seconds // 3600, (seconds % 3600) // 60)
+end
+
+--==============================================================--
+-- PEARL -> FAAN (Smelter)
+--==============================================================--
+
+local MAX_POINTS = Smelter.MAX_POINTS or 3600
+local MIN_PIECES = Smelter.MIN_PIECES or 3
+local FEE = Smelter.FEE_PER_POINT or 500
+
+function Pearl.batch()
+    local points = Smelter.pointsOf(CONFIG.PEARL_ID) or 17
+    return math.max(MIN_PIECES, math.floor(MAX_POINTS / points)), points
+end
+
+function Pearl.coin()
+    if CONFIG.PEARL_SILVER <= 0 then return "G1" end
+    return Pearl.gWins < CONFIG.PEARL_GOLD and "G1" or "F3"
+end
+
+function Pearl.fee()
+    local n, points = Pearl.batch()
+    return math.min(n * points, MAX_POINTS) * FEE
+end
+
+-- Does a trip to the Smelter make sense now?
+function Pearl.wants()
+    if not CONFIG.PEARL then return false end
+    local n = Pearl.batch()
+    local count = have(CONFIG.PEARL_ID)
+    if not Pearl.active and count >= CONFIG.PEARL_TRIGGER then
+        Pearl.active = true
+        Log.add(string.format("pearl: %d pearls, smelting starts", count))
+        Settings.save()
+    elseif Pearl.active and count < n then
+        Pearl.active = false
+        Pearl.text = string.format("Done: %d pearls left (less than one smelt).", count)
+        Settings.save()
+    end
+    if not Pearl.active then return false end
+    if Pearl.fee() > spare() then
+        Pearl.text = string.format("Waiting for gold: one smelt costs %s.", short(Pearl.fee()))
+        return false
+    end
+    return true, string.format("%d pearls", count)
+end
+
+-- One smelt at the Smelter. Returns text, finished.
+function Pearl.once()
+    local n, points = Pearl.batch()
+    if have(CONFIG.PEARL_ID) < n then
+        Pearl.active = false
+        Settings.save()
+        return string.format("Done: %d pearls left.", have(CONFIG.PEARL_ID)), true
+    end
+    local items = { [CONFIG.PEARL_ID] = n }
+    local data = type(Store.data) == "table" and Store.data[Smelter.DATA_KEY]
+    local pity = type(data) == "table" and tonumber(data.pity) or 0
+    local mods = { luck = false, twin = false, charm = false }
+    local okCalc, info = pcall(Smelter.calc, items, mods, pity)
+    local fee = okCalc and type(info) == "table" and tonumber(info.fee) or math.min(n * points, MAX_POINTS) * FEE
+    if fee > spare() then return string.format("Stopped: fee %s is more than gold above Keep gold.", short(fee)), true end
+    local coin = Pearl.coin()
+    local ok, answer = call("act", "rpSmelt", { items = items, mods = mods, coin = coin })
+    if not ok then
+        Pearl.refused = Pearl.refused + 1
+        Log.add("pearl smelt refused: " .. answer)
+        if Pearl.refused >= 3 then return "Stopped: refused 3 times (" .. answer .. ")", true end
+        return "Refused: " .. answer
+    end
+    Pearl.refused = 0
+    local win = type(answer) == "table" and answer.win == true
+    local got = win and (tonumber(answer.n) or 1) or 0
+    local chance = type(answer) == "table" and tonumber(answer.chance) or (okCalc and info.chance) or 0
+    Pearl.tries = Pearl.tries + 1
+    if win then
+        Pearl.wins = Pearl.wins + 1
+        if coin == "G1" then
+            Pearl.g1 = Pearl.g1 + got
+            Pearl.gWins = Pearl.gWins + 1
+        else
+            Pearl.f3 = Pearl.f3 + got * ((Smelter.REWARD.F3 or {}).n or 50)
+            Pearl.sWins = Pearl.sWins + 1
+            if Pearl.sWins >= CONFIG.PEARL_SILVER then Pearl.gWins, Pearl.sWins = 0, 0 end
+        end
+        Settings.save()
+    end
+    local reward = Smelter.REWARD[coin] or { id = coin, n = 1 }
+    Log.add(string.format("pearl smelt %s: %d pearls %.1f%% -> %s (pity %s, %d pearls left)", coin, n, chance,
+        win and ("WIN x" .. got) or "fail", tostring(type(answer) == "table" and answer.pity), have(CONFIG.PEARL_ID)))
+    event({ kind = "smelt", id = reward.id, n = win and got * reward.n or 0, win = win, cur = coin,
+        price = fee, amount = n })
+    return string.format("%s %s at %.1f%%.", win and "Won" or "Failed", coin == "G1" and "Gold FAAN" or "Silver FAAN",
+        chance)
+end
+
+-- At the Smelter: smelt until done (or gold runs out). Returns text.
+function Pearl.work()
+    if not CONFIG.PEARL or not Pearl.active then return "nothing to smelt" end
+    local text = "nothing done"
+    for _ = 1, 80 do
+        if not near(CONFIG.SMELTER) then text = "not at the Smelter" break end
+        local ok, result, finished = pcall(Pearl.once)
+        text = ok and result or ("error: " .. tostring(result))
+        Pearl.text = text
+        if not ok or finished then break end
+        task.wait(CONFIG.SMELT_GAP)
+    end
+    return text
+end
+
+--==============================================================--
+-- WAYFARER (FAAN seals)
+--==============================================================--
+
+local ROWS = {}
+for _, row in ipairs(Wayfarer.ROWS or {}) do
+    table.insert(ROWS, { id = row.id, price = row.price, cur = row.cur, qty = row.qty, limit = row.limit,
+        name = nameOf(row.id) })
+end
+table.sort(ROWS, function(a, b)
+    if a.cur ~= b.cur then return a.cur == "G1" end
+    if a.price ~= b.price then return a.price > b.price end
+    return a.name < b.name
+end)
+
+local function seals(cur) return have(Wayfarer.CUR[cur] or cur) end
+local function canPay(cur, price) return seals(cur) >= (tonumber(price) or math.huge) end
+
+function Shop.known()
+    return type(Shop.view) == "table" and os.time() < Shop.viewUntil
+end
+
+function Shop.slots()
+    local list = {}
+    if Shop.known() and type(Shop.view.slots) == "table" then
+        for _, slot in pairs(Shop.view.slots) do
+            if type(slot) == "table" and slot.id then table.insert(list, slot) end
+        end
+        table.sort(list, function(a, b) return (tonumber(a.i) or 0) < (tonumber(b.i) or 0) end)
+    end
+    return list
+end
+
+local function slotOpen(slot)
+    if (tonumber(slot.left) or 1) <= 0 then return false end
+    if slot.limit and (tonumber(slot.used) or 0) >= tonumber(slot.limit) then return false end
+    return true
+end
+
+-- Does a trip to the Wayfarer make sense now?
+function Shop.wants()
+    if not CONFIG.SHOP or next(CONFIG.MARK) == nil then return false end
+    if Wayfarer.MIN_LV and level() < Wayfarer.MIN_LV then return false end
+    if not Shop.known() then
+        for _, row in ipairs(ROWS) do
+            if CONFIG.MARK[row.id] and canPay(row.cur, row.price) then return true, "new stock, " .. row.name end
+        end
+        return false
+    end
+    if Shop.view.open == false or Shop.view.lvOk == false then return false end
+    for _, slot in ipairs(Shop.slots()) do
+        if CONFIG.MARK[slot.id] and slotOpen(slot) and canPay(slot.cur, slot.price) then
+            return true, "buy " .. nameOf(slot.id)
+        end
+    end
+    return false
+end
+
+function Shop.store(view)
+    if type(view) ~= "table" then return end
+    Shop.view = view
+    Shop.viewUntil = os.time() + math.max(30, tonumber(view.left) or Wayfarer.resetIn())
+    Settings.save()
+end
+
+-- At the Wayfarer: look at the stock and buy every ticked row we can pay. Returns text.
+function Shop.work()
+    if not near(CONFIG.WAYFARER) then return "not at the Wayfarer" end
+    local ok, view = call("request", "rpShopView")
+    if not ok then
+        Log.add("wayfarer view refused: " .. view)
+        return "view refused: " .. view
+    end
+    Shop.store(view)
+    local names = {}
+    for _, slot in ipairs(Shop.slots()) do
+        table.insert(names, string.format("%s x%s %s%s", nameOf(slot.id), tostring(slot.qty), tostring(slot.price),
+            tostring(slot.cur)))
+    end
+    Log.add("wayfarer stock: " .. table.concat(names, ", ") .. " (open " .. tostring(view.open) .. ")")
+    if view.open == false then return "the Wayfarer is closed" end
+    if view.lvOk == false then return "level too low for the Wayfarer" end
+    local bought = 0
+    for _ = 1, 8 do
+        local pick
+        for _, slot in ipairs(Shop.slots()) do
+            if CONFIG.MARK[slot.id] and slotOpen(slot) and canPay(slot.cur, slot.price) then pick = slot break end
+        end
+        if not pick then break end
+        local done, answer = call("act", "rpShopBuy", { slot = pick.i, id = pick.id, w = Shop.view.w })
+        if done and type(answer) == "table" then
+            bought = bought + 1
+            Shop.bought = Shop.bought + 1
+            if type(answer.view) == "table" then Shop.store(answer.view) else pick.left = 0 end
+            local id = answer.id or pick.id
+            local qty = tonumber(answer.qty) or tonumber(pick.qty) or 1
+            local price = tonumber(answer.price) or tonumber(pick.price) or 0
+            local cur = answer.cur or pick.cur
+            Log.add(string.format("wayfarer: bought %s x%d for %d %s", nameOf(id), qty, price, tostring(cur)))
+            event({ kind = "faan", id = id, name = nameOf(id), n = qty, price = price, cur = cur })
+            task.wait(0.5)
+        else
+            Log.add("wayfarer buy " .. tostring(pick.id) .. " refused: " .. tostring(answer))
+            if answer == "wf_restocked" or answer == "wf_sold" or answer == "wf_limit" then
+                local again, fresh = call("request", "rpShopView")
+                if again then Shop.store(fresh) else pick.left = 0 end
+            else
+                pick.left = 0
+            end
+        end
+    end
+    return bought > 0 and string.format("Bought %d row(s).", bought) or "Nothing to buy this time."
+end
+
+--==============================================================--
+-- EGGS
+--==============================================================--
+
+local POOLS = {}
+for _, id in ipairs(Eggs.POOL_ORDER or {}) do
+    local pool = Eggs.POOLS[id]
+    if pool then table.insert(POOLS, { id = id, item = pool.item, name = nameOf(pool.item) }) end
+end
+
+local Hatch = { opened = 0, released = 0, kept = 0, jackpots = 0, last = nil, text = "Waiting for eggs.",
+    pauseUntil = 0, filterAt = -math.huge, refused = 0 }
+
+local function tierOf(def)
+    local pet = Eggs.PETS and Eggs.PETS[def]
+    return pet and pet.tier or nil, pet
+end
+
+local function isJackpot(def)
+    local tier = tierOf(def)
+    return CONFIG.JACKPOT[def] == true or tier == "God" or tier == "EvoGod"
+end
+
+-- The game releases these tiers by itself on hatching (the egg window's keep filter).
+-- Ticked tiers (CONFIG.RELEASE) are released, the others of Common..Epic kept again.
+local RELEASABLE = { "Common", "Uncommon", "Rare", "Epic" }
+local function releases(tier)
+    for _, t in ipairs(CONFIG.RELEASE) do if t == tier then return true end end
+    return false
+end
+function Hatch.filter()
+    if os.clock() - Hatch.filterAt < 30 then return end
+    Hatch.filterAt = os.clock()
+    local settings = type(Store.data) == "table" and Store.data.settings or {}
+    for _, pool in ipairs(POOLS) do
+        if CONFIG.EGG_POOLS[pool.id] then
+            for _, tier in ipairs(RELEASABLE) do
+                local keep = not releases(tier)
+                local ok, keeps = pcall(Eggs.keepsTier, settings, pool.id, tier)
+                if ok and keeps ~= keep then
+                    local done, answer = call("act", "setEggKeep", { egg = pool.id, t = tier, on = keep })
+                    Log.add(string.format("egg filter %s %s: %s %s", pool.id, tier, keep and "keep" or "release",
+                        done and "set" or ("refused " .. tostring(answer))))
+                    task.wait(0.3)
+                end
+            end
+        end
+    end
+end
+
+function Hatch.record(result, pool)
+    if type(result) ~= "table" or not result.def then return end
+    Hatch.opened = Hatch.opened + 1
+    local tier, pet = tierOf(result.def)
+    if result.kind == "released" then Hatch.released = Hatch.released + 1 else Hatch.kept = Hatch.kept + 1 end
+    local name = pet and english(pet.name) or tostring(result.def)
+    if isJackpot(result.def) then
+        Hatch.jackpots = Hatch.jackpots + 1
+        Hatch.last = name .. " (" .. tostring(tier) .. ")"
+        local info = tier and Eggs.TIER[tier]
+        Log.add(string.format("JACKPOT: %s %s from %s", tostring(tier), name, pool.id))
+        event({ kind = "jackpot", id = result.def, name = name, tier = tier,
+            tierName = info and english(info.name) or tier,
+            color = info and typeof(info.color) == "Color3" and info.color:ToHex() or nil,
+            egg = pool.item, eggName = pool.name })
+    end
+end
+
+-- One hatch request. Returns true when it did something.
+function Hatch.step()
+    if not CONFIG.EGGS or os.clock() < Hatch.pauseUntil then return false end
+    for _, pool in ipairs(POOLS) do
+        local count = have(pool.item)
+        if CONFIG.EGG_POOLS[pool.id] and count > 0 then
+            Hatch.filter()
+            local many = count >= 10
+            local ok, answer
+            if many then
+                ok, answer = call("request", "eggOpenMany", { n = 10, egg = pool.id })
+            else
+                ok, answer = call("request", "eggOpen", { egg = pool.id })
+            end
+            if not ok then
+                Hatch.refused = Hatch.refused + 1
+                Log.add("hatch " .. pool.id .. " refused: " .. answer)
+                if answer == "egg_no_room" then
+                    Hatch.pauseUntil = os.clock() + 600
+                    Hatch.text = "Pet party and stable are full: waiting 10 min."
+                elseif Hatch.refused >= 3 then
+                    Hatch.pauseUntil = os.clock() + 300
+                    Hatch.refused = 0
+                    Hatch.text = "Refused 3 times (" .. answer .. "): waiting 5 min."
+                end
+                return false
+            end
+            Hatch.refused = 0
+            if many and type(answer) == "table" and type(answer.list) == "table" then
+                for _, result in ipairs(answer.list) do Hatch.record(result, pool) end
+            else
+                Hatch.record(answer, pool)
+            end
+            Hatch.text = string.format("Hatched %s (%d left).", pool.name, have(pool.item))
+            return true
+        end
+    end
+    Hatch.text = "No eggs left."
+    return false
+end
+
+--==============================================================--
+-- WEBSITE: what the site shows and changes
+--==============================================================--
+
+local Web = {}
+
+-- Everything the site's Control page needs, sent with every report.
+function Web.config()
+    local mark, rows, pools = {}, {}, {}
+    for id, on in pairs(CONFIG.MARK) do if on then table.insert(mark, id) end end
+    table.sort(mark)
+    for _, row in ipairs(ROWS) do
+        table.insert(rows, { id = row.id, name = row.name, price = row.price, cur = row.cur, qty = row.qty,
+            limit = row.limit and 1 or nil })
+    end
+    for _, pool in ipairs(POOLS) do
+        table.insert(pools, { id = pool.id, name = pool.name, on = CONFIG.EGG_POOLS[pool.id] == true, have = have(pool.item) })
+    end
+    local stock = {}
+    for _, slot in ipairs(Shop.slots()) do table.insert(stock, { id = slot.id, open = slotOpen(slot) }) end
+    return {
+        pearl = CONFIG.PEARL, shop = CONFIG.SHOP, eggs = CONFIG.EGGS,
+        trigger = CONFIG.PEARL_TRIGGER, gold = CONFIG.PEARL_GOLD, silver = CONFIG.PEARL_SILVER,
+        keepGold = CONFIG.KEEP_GOLD, pearls = have(CONFIG.PEARL_ID), active = Pearl.active,
+        mark = mark, rows = rows, release = table.clone(CONFIG.RELEASE), pools = pools,
+        stock = stock, stockUntil = Shop.known() and Shop.viewUntil or nil,
+        f3 = have("FaanF3"), g1 = have("FaanG1"),
+    }
+end
+
+-- Settings from the site; only the fields that are there change. Returns ok, text.
+function Web.apply(wanted)
+    if type(wanted) ~= "table" then return false, "no settings" end
+    local changed = {}
+    for key, field in pairs({ pearl = "PEARL", shop = "SHOP", eggs = "EGGS" }) do
+        if type(wanted[key]) == "boolean" and CONFIG[field] ~= wanted[key] then
+            CONFIG[field] = wanted[key]
+            table.insert(changed, key .. " " .. (wanted[key] and "on" or "off"))
+        end
+    end
+    local numbers = { trigger = { "PEARL_TRIGGER", 211, 1000000 }, gold = { "PEARL_GOLD", 0, 20 },
+        silver = { "PEARL_SILVER", 0, 20 }, keepGold = { "KEEP_GOLD", 0, CONFIG.KEEP_MAX } }
+    for key, info in pairs(numbers) do
+        local n = tonumber(wanted[key])
+        if n then
+            n = math.clamp(math.floor(n), info[2], info[3])
+            if CONFIG[info[1]] ~= n then
+                CONFIG[info[1]] = n
+                table.insert(changed, key .. " " .. n)
+            end
+        end
+    end
+    if CONFIG.PEARL_GOLD == 0 and CONFIG.PEARL_SILVER == 0 then CONFIG.PEARL_GOLD = 1 end
+    if type(wanted.mark) == "table" then
+        local known, mark = {}, {}
+        for _, row in ipairs(ROWS) do known[row.id] = true end
+        for _, id in ipairs(wanted.mark) do if known[id] then mark[id] = true end end
+        CONFIG.MARK = mark
+        table.insert(changed, "wayfarer rows")
+    end
+    if type(wanted.release) == "table" then
+        local list = {}
+        for _, tier in ipairs(RELEASABLE) do
+            if table.find(wanted.release, tier) then table.insert(list, tier) end
+        end
+        CONFIG.RELEASE = list
+        Hatch.filterAt = -math.huge -- set the game's filter again before the next egg
+        table.insert(changed, "release " .. (#list > 0 and table.concat(list, "/") or "none"))
+    end
+    if type(wanted.pools) == "table" then
+        for id in pairs(CONFIG.EGG_POOLS) do
+            if type(wanted.pools[id]) == "boolean" then CONFIG.EGG_POOLS[id] = wanted.pools[id] end
+        end
+        Hatch.filterAt = -math.huge
+        table.insert(changed, "eggs")
+    end
+    Settings.save()
+    Log.add("website settings: " .. (#changed > 0 and table.concat(changed, ", ") or "nothing changed"))
+    return true, #changed > 0 and table.concat(changed, ", ") or "nothing changed"
+end
+
+--==============================================================--
+-- TRIPS (the Director walks, this page works when it is there)
+--==============================================================--
+
+local Trip = { text = "", stops = {} }
+
+-- Stops needed now, in walking order: { key, zone, x, y, reach, why }.
+function Trip.wanted()
+    local list = {}
+    local shop, shopWhy = Shop.wants()
+    if shop then
+        local s = CONFIG.WAYFARER
+        table.insert(list, { key = "wayfarer", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = shopWhy })
+    end
+    local pearl, pearlWhy = Pearl.wants()
+    if pearl then
+        local s = CONFIG.SMELTER
+        table.insert(list, { key = "smelter", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = pearlWhy })
+    end
+    return list
+end
+
+function Trip.work(key)
+    if key == "wayfarer" then
+        Shop.text = Shop.work()
+        return Shop.text
+    elseif key == "smelter" then
+        Pearl.text = Pearl.work()
+        return Pearl.text
+    end
+    return "unknown stop " .. tostring(key)
+end
+
+--==============================================================--
+-- WINDOW
+--==============================================================--
+
+local UI = { connections = {}, minimized = false, rows = {} }
+
+local WINDOW_WIDTH = 400
+local HEADER_HEIGHT = 40
+local LIST_H = 190
+local WINDOW_HEIGHT = HEADER_HEIGHT + 52 + 8 + 100 + 8 + 80 + 8 + (58 + LIST_H + 6) + 8 + 34 + 10
+
+local THEME = {
+    window = Color3.fromRGB(20, 17, 26),
+    card = Color3.fromRGB(31, 27, 40),
+    line = Color3.fromRGB(62, 53, 78),
+    text = Color3.fromRGB(238, 233, 244),
+    muted = Color3.fromRGB(160, 151, 175),
+    gold = Color3.fromRGB(232, 184, 92),
+    goldText = Color3.fromRGB(34, 25, 10),
+    green = Color3.fromRGB(118, 204, 152),
+    red = Color3.fromRGB(222, 84, 88),
+    silver = Color3.fromRGB(200, 205, 215),
+}
+
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do obj[key] = value end
+    obj.Parent = parent
+    return obj
+end
+
+local function round(obj, radius)
+    make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
+end
+
+local function makeText(parent, text, x, y, width, height, size, color, bold)
+    return make("TextLabel", parent, {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+        Text = text,
+        TextSize = size,
+        TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+
+local function makeCard(parent, x, y, width, height)
+    local card = make("Frame", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = THEME.card,
+        BorderSizePixel = 0,
+    })
+    round(card, 8)
+    return card
+end
+
+local function makeButton(parent, text, x, y, width, height, background, textColor)
+    local obj = make("TextButton", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = background,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        Text = text,
+        TextSize = 12,
+        TextColor3 = textColor,
+        AutoButtonColor = true,
+    })
+    round(obj, 8)
+    return obj
+end
+
+local function paintToggle(button, on, onText, offText)
+    button.Text = on and onText or offText
+    button.BackgroundColor3 = on and THEME.green or THEME.line
+    button.TextColor3 = on and THEME.goldText or THEME.text
+end
+
+local old = CoreGui:FindFirstChild("PE_Shop")
+if old then old:Destroy() end
+local Gui = make("ScreenGui", CoreGui, { Name = "PE_Shop", ResetOnSpawn = false, DisplayOrder = 998 })
+
+local Main = make("Frame", Gui, {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 16, 0.5, 0),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT),
+    BackgroundColor3 = THEME.window,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true,
+})
+round(Main, 12)
+make("UIStroke", Main, { Color = THEME.line, Thickness = 1 })
+
+do
+    local camera = workspace.CurrentCamera
+    local height = camera and camera.ViewportSize.Y or 0
+    if height > 0 then
+        make("UIScale", Main, { Scale = math.clamp((height - 32) / WINDOW_HEIGHT, 0.5, 1) })
+    end
+end
+
+local Header = make("Frame", Main, {
+    Size = UDim2.fromOffset(WINDOW_WIDTH, HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+    Active = true,
+})
+UI.light = make("Frame", Header, {
+    Position = UDim2.fromOffset(14, 16),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = THEME.muted,
+    BorderSizePixel = 0,
+})
+round(UI.light, 4)
+makeText(Header, "Auto Shop", 30, 0, 200, HEADER_HEIGHT, 15, THEME.text, true)
+UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
+UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
+
+local Body = make("Frame", Main, {
+    Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT - HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+})
+
+local CW = WINDOW_WIDTH - 20
+local y = 0
+
+-- what happens now
+do
+    local card = makeCard(Body, 10, y, CW, 52)
+    UI.stage = makeText(card, "", 12, 4, CW - 24, 22, 12, THEME.text, true)
+    UI.status = makeText(card, "", 12, 26, CW - 24, 22, 11, THEME.muted)
+    y = y + 52 + 8
+end
+
+-- pearl
+do
+    local card = makeCard(Body, 10, y, CW, 100)
+    UI.pearl = makeButton(card, "", 10, 8, 110, 26, THEME.line, THEME.text)
+    UI.pearl.MouseButton1Click:Connect(function() CONFIG.PEARL = not CONFIG.PEARL; Settings.save() end)
+    UI.pearlInfo = makeText(card, "", 130, 8, CW - 142, 26, 11, THEME.text, true)
+    UI.pearlCycle = makeText(card, "", 12, 38, CW - 24, 18, 11, THEME.muted)
+    UI.pearlStatus = makeText(card, "", 12, 56, CW - 24, 18, 11, THEME.text)
+    makeText(card, "Keep gold", 12, 76, 70, 20, 11, THEME.muted)
+    local minus = makeButton(card, "-", 84, 76, 26, 20, THEME.line, THEME.text)
+    UI.keep = makeText(card, "", 116, 76, 80, 20, 12, THEME.text, true)
+    UI.keep.TextXAlignment = Enum.TextXAlignment.Center
+    local plus = makeButton(card, "+", 200, 76, 26, 20, THEME.line, THEME.text)
+    minus.MouseButton1Click:Connect(function()
+        CONFIG.KEEP_GOLD = math.max(0, CONFIG.KEEP_GOLD - CONFIG.KEEP_STEP); Settings.save()
+    end)
+    plus.MouseButton1Click:Connect(function()
+        CONFIG.KEEP_GOLD = math.min(CONFIG.KEEP_MAX, CONFIG.KEEP_GOLD + CONFIG.KEEP_STEP); Settings.save()
+    end)
+    UI.gold = makeText(card, "", 236, 76, CW - 248, 20, 11, THEME.muted)
+    UI.gold.TextXAlignment = Enum.TextXAlignment.Right
+    y = y + 100 + 8
+end
+
+-- eggs
+do
+    local card = makeCard(Body, 10, y, CW, 80)
+    UI.eggs = makeButton(card, "", 10, 8, 110, 26, THEME.line, THEME.text)
+    UI.eggs.MouseButton1Click:Connect(function() CONFIG.EGGS = not CONFIG.EGGS; Settings.save() end)
+    UI.eggInfo = makeText(card, "", 130, 8, CW - 142, 26, 11, THEME.text, true)
+    UI.eggStatus = makeText(card, "", 12, 38, CW - 24, 18, 11, THEME.text)
+    UI.eggTotals = makeText(card, "", 12, 56, CW - 24, 18, 11, THEME.muted)
+    y = y + 80 + 8
+end
+
+-- wayfarer
+do
+    local card = makeCard(Body, 10, y, CW, 58 + LIST_H + 6)
+    UI.shop = makeButton(card, "", 10, 8, 110, 26, THEME.line, THEME.text)
+    UI.shop.MouseButton1Click:Connect(function() CONFIG.SHOP = not CONFIG.SHOP; Settings.save() end)
+    UI.shopInfo = makeText(card, "", 130, 8, CW - 142, 26, 11, THEME.text, true)
+    UI.shopStatus = makeText(card, "", 12, 36, CW - 130, 20, 11, THEME.muted)
+    local none = makeButton(card, "None", CW - 60, 36, 50, 20, THEME.line, THEME.text)
+    none.TextSize = 10
+    none.MouseButton1Click:Connect(function()
+        CONFIG.MARK = {}
+        Settings.save()
+    end)
+    local list = make("ScrollingFrame", card, {
+        Position = UDim2.fromOffset(6, 58),
+        Size = UDim2.fromOffset(CW - 12, LIST_H),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 5,
+        ScrollBarImageColor3 = THEME.line,
+        CanvasSize = UDim2.fromOffset(0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+    })
+    make("UIListLayout", list, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+    for index, row in ipairs(ROWS) do
+        local frame = make("TextButton", list, {
+            Size = UDim2.fromOffset(CW - 22, 22),
+            BackgroundColor3 = THEME.window,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = true,
+            LayoutOrder = index,
+        })
+        round(frame, 5)
+        local box = make("Frame", frame, { Position = UDim2.fromOffset(6, 5), Size = UDim2.fromOffset(12, 12),
+            BackgroundColor3 = THEME.line, BorderSizePixel = 0 })
+        round(box, 3)
+        local name = makeText(frame, string.format("%s x%d%s", row.name, row.qty, row.limit and " (1/day)" or ""),
+            26, 0, CW - 150, 22, 11, THEME.text)
+        local price = makeText(frame, string.format("%d %s", row.price, row.cur == "G1" and "Gold" or "Silver"),
+            CW - 124, 0, 70, 22, 11, row.cur == "G1" and THEME.gold or THEME.silver)
+        price.TextXAlignment = Enum.TextXAlignment.Right
+        local tag = makeText(frame, "", CW - 50, 0, 26, 22, 10, THEME.green, true)
+        tag.TextXAlignment = Enum.TextXAlignment.Right
+        frame.MouseButton1Click:Connect(function()
+            CONFIG.MARK[row.id] = not CONFIG.MARK[row.id] or nil
+            Settings.save()
+        end)
+        UI.rows[row.id] = { box = box, name = name, tag = tag }
+    end
+    y = y + 58 + LIST_H + 6 + 8
+end
+
+makeText(Body, "Trips only while AFK / Sea / Mining / nothing runs. Never in Auto, Raid, Tower, Rahu.",
+    12, y, CW - 4, 16, 10, THEME.muted)
+UI.allowed = makeText(Body, "", 12, y + 16, CW - 4, 16, 10, THEME.muted)
+
+UI.minimize.MouseButton1Click:Connect(function()
+    UI.minimized = not UI.minimized
+    local scale = Main:FindFirstChildOfClass("UIScale")
+    local shift = (WINDOW_HEIGHT - HEADER_HEIGHT) / 2 * (scale and scale.Scale or 1)
+    if UI.minimized then shift = -shift end
+    local position = Main.Position
+    Body.Visible = not UI.minimized
+    Main.Size = UDim2.fromOffset(WINDOW_WIDTH, UI.minimized and HEADER_HEIGHT or WINDOW_HEIGHT)
+    Main.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + shift)
+    UI.minimize.Text = UI.minimized and "+" or "-"
+end)
+
+UI.close.MouseButton1Click:Connect(function()
+    Gui:Destroy()
+end)
+
+do
+    local dragInput, dragStart, startPosition
+    Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragStart = input.Position
+            startPosition = Main.Position
+        end
+    end)
+    table.insert(UI.connections, UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
+            and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+            return
+        end
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+    end))
+    table.insert(UI.connections, UIS.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragInput = nil
+        end
+    end))
+end
+
+local State = { busy = false }
+
+local function updateDisplay()
+    local ok, why = allowed()
+    UI.light.BackgroundColor3 = State.busy and THEME.green or ((CONFIG.PEARL or CONFIG.SHOP or CONFIG.EGGS) and ok
+        and THEME.gold or THEME.muted)
+    local stops = Trip.wanted()
+    local names = {}
+    for _, stop in ipairs(stops) do table.insert(names, stop.key .. " (" .. tostring(stop.why) .. ")") end
+    UI.stage.Text = Trip.text ~= "" and Trip.text or (#names > 0 and ("Trip wanted: " .. table.concat(names, ", "))
+        or "Nothing to do in Roman Port now.")
+    UI.status.Text = string.format("Silver FAAN %d  |  Gold FAAN %d  |  Diamonds %s", have("FaanF3"), have("FaanG1"),
+        short(diamonds()))
+    UI.allowed.Text = ok and "Allowed now." or ("Waiting: " .. tostring(why or "not allowed now"))
+    UI.allowed.TextColor3 = ok and THEME.green or THEME.red
+
+    -- pearl
+    paintToggle(UI.pearl, CONFIG.PEARL, "Pearl: ON", "Pearl: OFF")
+    local n = Pearl.batch()
+    UI.pearlInfo.Text = string.format("Moon Pearl %d / %d%s", have(CONFIG.PEARL_ID), CONFIG.PEARL_TRIGGER,
+        Pearl.active and "  (smelting)" or "")
+    UI.pearlCycle.Text = string.format("%d a smelt, fee %s. Next: %s (Gold won %d/%d, then Silver %d/%d)", n,
+        short(Pearl.fee()), Pearl.coin() == "G1" and "Gold FAAN" or "Silver FAAN x50", math.min(Pearl.gWins, CONFIG.PEARL_GOLD),
+        CONFIG.PEARL_GOLD, Pearl.sWins, CONFIG.PEARL_SILVER)
+    UI.pearlStatus.Text = Pearl.text .. (Pearl.tries > 0 and string.format("  (%d smelts, %d won: +%d Gold, +%d Silver)",
+        Pearl.tries, Pearl.wins, Pearl.g1, Pearl.f3) or "")
+    UI.keep.Text = short(CONFIG.KEEP_GOLD)
+    UI.gold.Text = "Gold " .. short(gold())
+
+    -- eggs
+    paintToggle(UI.eggs, CONFIG.EGGS, "Eggs: ON", "Eggs: OFF")
+    local parts = {}
+    for _, pool in ipairs(POOLS) do
+        table.insert(parts, string.format("%s %d", (pool.name:gsub(" Egg$", "")), have(pool.item)))
+    end
+    UI.eggInfo.Text = table.concat(parts, " · ")
+    UI.eggStatus.Text = Hatch.text
+    UI.eggTotals.Text = string.format("Hatched %d: released %d, kept %d, jackpots %d%s", Hatch.opened, Hatch.released,
+        Hatch.kept, Hatch.jackpots, Hatch.last and (" (last: " .. Hatch.last .. ")") or "")
+
+    -- wayfarer
+    paintToggle(UI.shop, CONFIG.SHOP, "Wayfarer: ON", "Wayfarer: OFF")
+    local marked = 0
+    for _ in pairs(CONFIG.MARK) do marked = marked + 1 end
+    local inStock = {}
+    for _, slot in ipairs(Shop.slots()) do inStock[slot.id] = slotOpen(slot) and "in" or "sold" end
+    UI.shopInfo.Text = string.format("%d ticked  |  new rows in %s", marked, clock(Wayfarer.resetIn()))
+    UI.shopStatus.Text = Shop.known() and ("Stock seen. " .. Shop.text) or ("Stock not seen in this window. " .. Shop.text)
+    for _, row in ipairs(ROWS) do
+        local r = UI.rows[row.id]
+        local on = CONFIG.MARK[row.id] == true
+        r.box.BackgroundColor3 = on and THEME.green or THEME.line
+        r.name.TextColor3 = on and THEME.text or THEME.muted
+        local state = inStock[row.id]
+        r.tag.Text = state == "in" and "IN" or (state == "sold" and "sold" or "")
+        r.tag.TextColor3 = state == "in" and THEME.green or THEME.muted
+    end
+end
+
+--==============================================================--
+-- START
+--==============================================================--
+
+Gui.Destroying:Connect(function()
+    State.closed = true
+    for _, connection in ipairs(UI.connections) do connection:Disconnect() end
+    Log.save(true)
+end)
+
+Log.add(string.format("loaded: %d Wayfarer rows, %d egg pools, %d pearls, gold %d", #ROWS, #POOLS,
+    have(CONFIG.PEARL_ID), gold()))
+
+-- Eggs hatch where we stand; alone (no Director) the Smelter and the Wayfarer work
+-- only when we already stand next to them.
+task.spawn(function()
+    while Gui.Parent and not State.closed do
+        local ok = allowed()
+        if ok and not State.busy then
+            State.busy = true
+            local fine, did = pcall(Hatch.step)
+            if not fine then
+                Hatch.text = "Error: " .. tostring(did)
+                Log.add("hatch error: " .. tostring(did))
+            end
+            if not Link then
+                for _, stop in ipairs(Trip.wanted()) do
+                    if near(stop.key == "wayfarer" and CONFIG.WAYFARER or CONFIG.SMELTER) then
+                        Trip.text = "Working: " .. stop.key
+                        pcall(Trip.work, stop.key)
+                        Trip.text = ""
+                    end
+                end
+            end
+            State.busy = false
+            task.wait(fine and did and CONFIG.HATCH_GAP or 2)
+        else
+            task.wait(2)
+        end
+    end
+end)
+
+task.spawn(function()
+    while Gui.Parent do
+        local ok, problem = pcall(updateDisplay)
+        if not ok and not UI.warned then
+            UI.warned = true
+            warn("[PE SHOP] " .. tostring(problem))
+            Log.add("display error: " .. tostring(problem))
+        end
+        Log.save()
+        task.wait(0.5)
+    end
+end)
+
+print("[Pixel Empire] Auto Shop V1.0 module loaded")
+
+return {
+    -- Stops wanted now (Director walks): { key, zone, x, y, reach, why }.
+    wanted = function() return Trip.wanted() end,
+    work = function(key) return Trip.work(key) end,
+    setTrip = function(text) Trip.text = text or "" end,
+    -- Website Control page (V4.6): settings shown and changed on the site.
+    config = function() return Web.config() end,
+    apply = function(wanted) return Web.apply(wanted) end,
+    running = function() return Trip.text ~= "" end,
+    stop = function() end,
+    gui = Gui,
+    main = Main,
+    hide = { UI.minimize, UI.close },
+}
+end)()
+
+local ExtraMods = { afk = AfkMod, sea = SeaMod, rahu = RahuMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod, trade = TradeMod, smelt = SmeltMod, shop = ShopMod }
 
 --==============================================================--
 -- DIRECTOR
@@ -25253,6 +26443,20 @@ Hooks.loot = function(entry, embed)
     Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3)
 end
 
+-- Shop tab (V4.5): jackpot pets from eggs, Wayfarer buys and pearl smelts. Waits here
+-- until a report carried it (answer events = true), like the special loot.
+Web.events, Web.eventCount = {}, 0
+Hooks.event = function(record)
+    if not Web.link() or type(record) ~= "table" then return end
+    Web.eventCount = Web.eventCount + 1
+    record.at = os.time()
+    record.zone = baseZone()
+    record.key = string.format("%s:%s:%d:%d", tostring(record.kind), tostring(record.id), record.at, Web.eventCount)
+    table.insert(Web.events, record)
+    while #Web.events > 200 do table.remove(Web.events, 1) end
+    Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3)
+end
+
 -- Special gear everywhere (V4.1): the raid module only sees loot inside raids, so gear
 -- from Auto Rahu, the sea bosses, AFK and so on never reached the site. Every new item
 -- in the bag is looked at here: GOD gear and the WATCH_GEAR ids (Dormant Night Crown)
@@ -25336,6 +26540,73 @@ function Web.lock(command)
     return result(false, "no answer from the game")
 end
 
+-- WEBSITE CONTROL (V4.6): "mode" (uid = the mode) and "shop" (uid = JSON settings).
+-- What runs now, as the site's mode key.
+function Web.modeNow()
+    if D.on then return CFG.TOWER and "auto" or "raid" end
+    if isRunning(TowerMod) then return "tower" end
+    if isRunning(RaidMod) then return "raid" end
+    if isRunning(ExtraMods.rahu) then return "rahu" end
+    if isRunning(ExtraMods.afk) or D.seaTrip then return "afk" end
+    if isRunning(ExtraMods.sea) then return "sea" end
+    if isRunning(ExtraMods.mine) then return "mine" end
+    return "stop"
+end
+
+local MODE_NAMES = { stop = "Stop", auto = "Raid + Tower", raid = "Raid only", tower = "Tower", afk = "AFK Farm",
+    sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu" }
+
+function Web.setMode(command)
+    local function result(ok, why) return { id = command.id, ok = ok, why = why } end
+    local mode = command.uid
+    if not MODE_NAMES[mode] then return result(false, "unknown mode " .. tostring(mode)) end
+    local module = ({ afk = ExtraMods.afk, sea = ExtraMods.sea, mine = ExtraMods.mine, rahu = ExtraMods.rahu })[mode]
+    if (mode == "afk" or mode == "sea" or mode == "mine" or mode == "rahu") and not module then
+        return result(false, MODE_NAMES[mode] .. " is not in this script")
+    end
+    -- A trip of the Director (salvage, Shop) finishes first.
+    local deadline = os.clock() + 300
+    while D.paused and os.clock() < deadline do task.wait(1) end
+    if D.paused then return result(false, "busy with a trip (" .. tostring(D.paused) .. ")") end
+    if Web.modeNow() == mode then return result(true, "already " .. MODE_NAMES[mode]) end
+    -- Like Stop everything on Home, then start the new one like its Home button.
+    Hooks.userStop(nil)
+    D.seaTrip = nil
+    D.shopAbort = true
+    if D.on then stopAll("Changed from the website.") end
+    for _, other in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.rahu }) do
+        if type(other) == "table" and other.stop then pcall(other.stop, "Changed from the website.") end
+    end
+    task.wait(0.5)
+    if mode == "auto" or mode == "raid" then
+        CFG.TOWER = mode == "auto"
+        saveSettings()
+        startDirector()
+    elseif mode == "tower" then
+        Hooks.towerMode = (CFG.MODE == "party" and inParty()) and "party" or "solo"
+        Hooks.rejoinOnly = false
+        pcall(TowerMod.start)
+    elseif module then
+        pcall(module.start)
+    end
+    local wait = os.clock() + 5
+    while os.clock() < wait and Web.modeNow() ~= mode do task.wait(0.2) end
+    if Web.modeNow() ~= mode then return result(false, "did not start (now " .. Web.modeNow() .. ")") end
+    log("website: mode -> " .. MODE_NAMES[mode])
+    return result(true, nil)
+end
+
+function Web.setShop(command)
+    local function result(ok, why) return { id = command.id, ok = ok, why = why } end
+    local shop = ExtraMods.shop
+    if not shop or not shop.apply then return result(false, "no Shop tab in this script") end
+    local read, wanted = pcall(HttpService.JSONDecode, HttpService, command.uid)
+    if not read or type(wanted) ~= "table" then return result(false, "bad settings") end
+    local ok, done, text = pcall(shop.apply, wanted)
+    if not ok then return result(false, "error: " .. tostring(done)) end
+    return result(done == true, tostring(text))
+end
+
 -- One command at a time, in its own thread. Salvage commands are gathered for
 -- one trip to the Blacksmith (see SALVAGE).
 function Web.runCommands()
@@ -25360,11 +26631,13 @@ function Web.runCommands()
     end
     Web.cmdBusy = true
     task.spawn(function()
-        local ok, answer = pcall(Web.lock, command)
+        local run = command.kind == "mode" and Web.setMode or (command.kind == "shop" and Web.setShop or Web.lock)
+        local ok, answer = pcall(run, command)
         if not ok then answer = { id = command.id, ok = false, why = "error: " .. tostring(answer) } end
         Web.doneIds[command.id] = answer
         table.insert(Web.results, answer)
-        log(string.format("website: %s %s %s%s", command.kind, command.uid, answer.ok and "done" or "failed",
+        log(string.format("website: %s %s %s%s", command.kind, command.kind == "shop" and "settings" or command.uid,
+            answer.ok and "done" or "failed",
             answer.why and (" (" .. answer.why .. ")") or ""))
         -- Tell the site soon, once the queue is done (not after every item of a bulk lock).
         if #Web.commands == 0 then Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 2) end
@@ -25498,8 +26771,9 @@ function Web.salvageRun(final)
     return false
 end
 
--- Walks to the Blacksmith, salvages, and starts again what ran before.
-function Web.salvageTrip()
+-- A trip of the Director's own (salvage, Shop): what walks is stopped, and started
+-- again afterwards unless you pressed a Stop meanwhile (D.tripStopped).
+local function pauseMovers(label, text)
     local was = {
         director = D.on,
         raid = not D.on and isRunning(RaidMod),
@@ -25510,33 +26784,17 @@ function Web.salvageTrip()
         mine = isRunning(ExtraMods.mine),
         rahu = isRunning(ExtraMods.rahu),
     }
-    D.paused, D.tripStopped = "Salvaging", false
-    pcall(RaidMod.stop, "Salvaging at the Blacksmith.")
-    pcall(TowerMod.stop, "Salvaging at the Blacksmith.")
+    D.paused, D.tripStopped = label, false
+    pcall(RaidMod.stop, text)
+    pcall(TowerMod.stop, text)
     if ExtraMods.afk then pcall(ExtraMods.afk.stop) end
     if ExtraMods.sea then pcall(ExtraMods.sea.stop) end
     if ExtraMods.mine then pcall(ExtraMods.mine.stop) end
     if ExtraMods.rahu then pcall(ExtraMods.rahu.stop) end
-    log(string.format("website: walking to the Blacksmith to salvage %d items", #Web.salvage))
-    local arrived, why = false, "the raid gate opened"
-    local deadline = os.clock() + SMITH.walkFor
-    while os.clock() < deadline do
-        if baseZone() ~= SMITH.zone then why = "left Town" break end
-        if Me.dead then why = "died" break end
-        if gateOpen() then break end
-        local ok, there = pcall(TowerMod.walk, SMITH.x, SMITH.y, SMITH.reach)
-        if not ok then why = tostring(there) break end
-        if there then arrived = true break end
-        task.wait(0.05)
-    end
-    pcall(TowerMod.halt)
-    if arrived then
-        task.wait(0.5)
-        Web.salvageRun(true)
-    else
-        if os.clock() >= deadline then why = "the way was too long" end
-        log("website: salvage trip stopped (" .. why .. "), trying again later")
-    end
+    return was
+end
+
+local function resumeMovers(was)
     D.paused = nil
     D.startAt = 0
     if not was.director and not D.tripStopped then
@@ -25557,6 +26815,32 @@ function Web.salvageTrip()
         end
         Hooks.fromDirector = false
     end
+end
+
+-- Walks to the Blacksmith, salvages, and starts again what ran before.
+function Web.salvageTrip()
+    local was = pauseMovers("Salvaging", "Salvaging at the Blacksmith.")
+    log(string.format("website: walking to the Blacksmith to salvage %d items", #Web.salvage))
+    local arrived, why = false, "the raid gate opened"
+    local deadline = os.clock() + SMITH.walkFor
+    while os.clock() < deadline do
+        if baseZone() ~= SMITH.zone then why = "left Town" break end
+        if Me.dead then why = "died" break end
+        if gateOpen() then break end
+        local ok, there = pcall(TowerMod.walk, SMITH.x, SMITH.y, SMITH.reach)
+        if not ok then why = tostring(there) break end
+        if there then arrived = true break end
+        task.wait(0.05)
+    end
+    pcall(TowerMod.halt)
+    if arrived then
+        task.wait(0.5)
+        Web.salvageRun(true)
+    else
+        if os.clock() >= deadline then why = "the way was too long" end
+        log("website: salvage trip stopped (" .. why .. "), trying again later")
+    end
+    resumeMovers(was)
 end
 
 -- Called from tick.
@@ -25618,6 +26902,7 @@ function Web.step()
         class = data.class, level = data.level,
         zone = zone, floor = zone == "Tower" and myFloor() or nil,
         activity = runningText() or "Idle",
+        mode = Web.modeNow(),
         bag = { used = D.bag.used, size = D.bag.size, tabs = D.bag.tabs, tab = D.bag.tab },
         gold = tonumber(data.gold), diamonds = tonumber(data.diamonds),
         mats = mats, stats = stats,
@@ -25631,6 +26916,10 @@ function Web.step()
     local tree = Web.treeRunes(data)
     body.treeRunes = tree
     body.pets = Web.petList(data)
+    if ExtraMods.shop and ExtraMods.shop.config then
+        local ok, config = pcall(ExtraMods.shop.config)
+        if ok and type(config) == "table" then body.shop = config end
+    end
     for rune in pairs(tree) do named[rune] = named[rune] or 0 end
     for _, item in pairs(type(data.items) == "table" and data.items or {}) do
         if type(item) == "table" then
@@ -25648,6 +26937,10 @@ function Web.step()
         for index = 1, math.min(#Web.loot, 40) do body.loot[index] = Web.loot[index] end
     end
     if #Web.results > 0 then body.results = table.clone(Web.results) end
+    if #Web.events > 0 then
+        body.events = {}
+        for index = 1, math.min(#Web.events, 60) do body.events[index] = Web.events[index] end
+    end
 
     local send = request or http_request or (type(http) == "table" and http.request)
     if type(send) ~= "function" then
@@ -25684,6 +26977,13 @@ function Web.step()
                 for _, record in ipairs(body.loot) do sent[record] = true end
                 for index = #Web.loot, 1, -1 do
                     if sent[Web.loot[index]] then table.remove(Web.loot, index) end
+                end
+            end
+            if body.events and read and type(reply) == "table" and reply.events == true then
+                local sent = {}
+                for _, record in ipairs(body.events) do sent[record] = true end
+                for index = #Web.events, 1, -1 do
+                    if sent[Web.events[index]] then table.remove(Web.events, index) end
                 end
             end
             if body.results then
@@ -25987,6 +27287,107 @@ local function statLinkStep()
 end
 
 --==============================================================--
+-- SHOP TRIPS (All in One, Shop tab)
+-- The Shop page says which stops it wants (Wayfarer, Smelter in Roman Port). Allowed while
+-- AFK Farm, Sea bosses, Mining or nothing walks; never with Auto (raid / Tower), Raid,
+-- Tower, Rahu or Trade, nor in a raid map or the Tower. It waits for a calm moment (no
+-- boss fight, no sea trip), stops what walks, walks there with the Sea page's path finder,
+-- lets the Shop page work, and starts again what ran. Eggs hatch on the Shop page itself
+-- whenever this says allowed.
+--==============================================================--
+
+local Shop = { busy = false, checkAt = 0, failAt = -math.huge, WALK_FOR = 240, RETRY = 300 }
+
+Hooks.shopAllowed = function()
+    if D.on then return false, "Auto (raid / Tower) is on" end
+    if isRunning(RaidMod) then return false, "Raid runs" end
+    if isRunning(TowerMod) then return false, "Tower runs" end
+    if isRunning(ExtraMods.rahu) then return false, "Auto Rahu runs" end
+    if isRunning(ExtraMods.trade) then return false, "Trade runs" end
+    local zone = baseZone()
+    if RaidMod.raidZones[zone] then return false, "in a raid" end
+    if zone == "Tower" then return false, "in the Tower" end
+    return true
+end
+
+-- A moment where stopping what walks loses nothing.
+function Shop.calm()
+    if D.paused or Web.salvageBusy or Me.dead then return false end
+    if D.seaTrip then return false end
+    local afk, sea = ExtraMods.afk, ExtraMods.sea
+    if isRunning(afk) then
+        local ok, busy = pcall(afk.busy)
+        if ok and busy then return false end
+    end
+    if isRunning(sea) then
+        local ok, calm = pcall(sea.calm)
+        if ok and not calm then return false end
+    end
+    return true
+end
+
+function Shop.trip(stops)
+    local shop, sea = ExtraMods.shop, ExtraMods.sea
+    local names = {}
+    for _, stop in ipairs(stops) do table.insert(names, stop.key .. " (" .. tostring(stop.why) .. ")") end
+    log("shop trip: " .. table.concat(names, ", "))
+    local was = pauseMovers("Shop trip", "Shop trip to Roman Port.")
+    D.shopAbort = false
+    local failed = false
+    for _, stop in ipairs(stops) do
+        pcall(shop.setTrip, "Walking to the " .. stop.key .. ".")
+        local arrived, why = false, "too long on the way"
+        local deadline = os.clock() + Shop.WALK_FOR
+        while os.clock() < deadline do
+            if D.shopAbort or D.tripStopped then why = "stopped by you" break end
+            if Me.dead then why = "died" break end
+            local allowed, because = Hooks.shopAllowed()
+            if not allowed then why = because break end
+            local ok, there, problem = pcall(sea.goTo, stop.zone, stop.x, stop.y, stop.reach)
+            if not ok then why = tostring(there) break end
+            if there == nil then why = tostring(problem) break end
+            if there then arrived = true break end
+            task.wait(0.05)
+        end
+        pcall(sea.halt)
+        if not arrived then
+            failed = true
+            log("shop trip: " .. stop.key .. " not reached (" .. why .. ")")
+            break
+        end
+        task.wait(0.4)
+        pcall(shop.setTrip, "Working at the " .. stop.key .. ".")
+        local ok, text = pcall(shop.work, stop.key)
+        log("shop trip: " .. stop.key .. ": " .. tostring(text))
+    end
+    pcall(shop.setTrip, "")
+    if failed then Shop.failAt = os.clock() end
+    resumeMovers(was)
+end
+
+-- Called from tick.
+function Shop.step()
+    local shop, sea = ExtraMods.shop, ExtraMods.sea
+    if not shop or not sea or Shop.busy or D.dry then return end
+    local now = os.clock()
+    if now < Shop.checkAt or now - Shop.failAt < Shop.RETRY then return end
+    Shop.checkAt = now + 10
+    if not Hooks.shopAllowed() or not Shop.calm() then return end
+    local ok, stops = pcall(shop.wanted)
+    if not ok or type(stops) ~= "table" or #stops == 0 then return end
+    Shop.busy = true
+    task.spawn(function()
+        local fine, problem = pcall(Shop.trip, stops)
+        if not fine then
+            D.paused = nil
+            log("shop trip error: " .. tostring(problem))
+            Shop.failAt = os.clock()
+        end
+        Shop.busy = false
+    end)
+end
+
+--==============================================================--
 -- AUTO RESPAWN
 -- Dead = Me.dead (the game's own flag, from the vitals), and the "AllyRevive"
 -- event t="down" opens the death card. While a script runs it presses the card's
@@ -26074,6 +27475,11 @@ local function tick(dt)
         D.iconWarned = true
         log("website icon error: " .. tostring(problem2))
     end
+    local shopped, problem7 = pcall(Shop.step)
+    if not shopped and not D.shopWarned then
+        D.shopWarned = true
+        log("shop trip error: " .. tostring(problem7))
+    end
     resumeStep()
     if not D.paused then
         local linked, problem5 = pcall(seaLinkStep)
@@ -26129,7 +27535,7 @@ local THEME = {
     blue = Color3.fromRGB(110, 160, 230),
 }
 
-local W = ExtraMods.smelt and 420 or (ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330))
+local W = ExtraMods.shop and 440 or ExtraMods.smelt and 420 or (ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330))
 local FULL = next(ExtraMods) ~= nil
 local HEADER = 40
 local TABS = 34             -- tab bar under the header
@@ -26389,9 +27795,9 @@ local layout
 local TAB_NAMES = { "home", "director", "raid", "tower" }
 local TAB_TITLES = { home = "Home", director = FULL and "Auto" or "Director", raid = "Raid", tower = "Tower",
     afk = "AFK", sea = "Sea", rahu = "Rahu", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Craft",
-    trade = "Trade", smelt = "Smelt" }
+    trade = "Trade", smelt = "Smelt", shop = "Shop" }
 local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
-for _, name in ipairs({ "afk", "sea", "rahu", "mine", "reforge", "passive", "bond", "smelt", "trade" }) do
+for _, name in ipairs({ "afk", "sea", "rahu", "mine", "reforge", "passive", "bond", "smelt", "shop", "trade" }) do
     if ExtraMods[name] then
         table.insert(TAB_NAMES, name)
         TAB_MODULES[name] = ExtraMods[name]
@@ -26625,6 +28031,7 @@ do
     stopEverything.MouseButton1Click:Connect(function()
         Hooks.userStop(nil)
         D.seaTrip = nil
+        D.shopAbort = true
         if D.on then
             stopAll("Stopped from Home.")
             log("stopped from Home")
