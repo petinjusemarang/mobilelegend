@@ -1,10 +1,11 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.6
+-- PIXEL EMPIRE | ALL IN ONE V4.7
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
---   Raid    : Auto Raid V15.0        Tower   : Auto Tower V1.3
+--   Raid    : Auto Raid V15.1        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
+--             (V15.1: Raid / Auto started on any map first goes back to Town and gate 1)
 --   AFK     : AFK Farm V2.6          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
 --   Mine    : Auto Mine V1.5         Forge   : Auto Reforge V1.0
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
@@ -32,6 +33,9 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
+-- Raid from anywhere (V4.7): Raid V15.1 no longer refuses to start outside Town; on any
+-- other map it goes back to Town (here with the Sea page's path finder, Travel.errand:
+-- a gate to Town or the Waystone), then walks to gate 1.
 -- Website control (V4.6): the site's Control page changes the farm mode (Stop, Raid + Tower,
 -- Raid only, Tower, AFK, Sea, Mining, Rahu) and every Shop tab setting; commands "mode" and
 -- "shop" come with the report answer; the report carries body.mode and body.shop.
@@ -62,7 +66,9 @@ local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnl
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V15.0
+-- PIXEL EMPIRE | AUTO RAID V15.1
+-- V15.1: Start works on any map: it first goes back to Town (a gate to Town or the
+--        map's Waystone), then on to gate 1. Also after a death far from Town.
 -- V15.0: Memory Shards. Switch "Join splinters": in Town it joins every 10 Memory
 -- Splinters into a Memory Shard at the owl (raidSliver). Switch "Open gates": public
 -- gate 1 closed and 1 shard in the bag -> opens it at the owl (raidOpen); after the
@@ -3240,6 +3246,78 @@ function Gate.isOpen(route)
     return type(attribute) == "string" and (getRemaining(attribute) or 0) > 0
 end
 
+-- V15.1: on a map that is not Town nor a raid floor: one step back to Town.
+-- Gate.travel (set by the All in One: the Sea page's path finder) goes first; when it
+-- is missing or cannot go, walk straight to a gate to Town or to the map's Waystone.
+-- Gate.halt lets go of the keys that path finder may still hold once we are back.
+Gate.travel, Gate.halt = nil, nil
+function Gate.goTown()
+    local spot = ROUTES[1].gate
+    if Gate.travel then
+        local ok, result, why = pcall(Gate.travel, spot.x, spot.y)
+        if ok and result ~= nil then
+            Gate.used = true
+            stage = "Going to Town"
+            setStatus("Going back to Town, then to gate 1.", THEME.gold)
+            return
+        end
+        Gate.travelWhy = ok and why or result
+    end
+    local map
+    pcall(function()
+        Gate.World = Gate.World or require(Client:WaitForChild("World", 1))
+        map = Gate.World.map
+    end)
+    if type(map) ~= "table" then
+        releaseKeys()
+        setStatus("Cannot read this map. Go to Town, then press Start.", THEME.red)
+        return
+    end
+    local now = os.clock()
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == "Town" and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            local distance, dx, dy = distanceTo({ x = x, y = y })
+            stage = "Going to Town"
+            setStatus(string.format("Walking to the gate to Town, %.0f away.", distance), THEME.gold)
+            if warp.confirm and distance <= 20 then
+                releaseKeys()
+                if now - (Gate.townAskAt or -math.huge) >= 3 then
+                    Gate.townAskAt = now
+                    pcall(Store.act, "gateGo", { i = index })
+                end
+            elseif distance ~= math.huge then
+                moveToward(dx, dy) -- a plain gate: walking onto it is enough
+            end
+            return
+        end
+    end
+    local stone = map.waystone
+    if type(stone) ~= "table" or not tonumber(stone[1]) then
+        releaseKeys()
+        setStatus("No Waystone on this map. Go to Town, then press Start.", THEME.red)
+        return
+    end
+    local distance, dx, dy = distanceTo({ x = stone[1], y = stone[2] })
+    stage = "Going to Town"
+    setStatus(string.format("Walking to the Waystone, back to Town (%.0f away).", distance), THEME.gold)
+    if distance <= 30 then
+        releaseKeys()
+        if now - (Gate.townAskAt or -math.huge) >= 3 then
+            Gate.townAskAt = now
+            local ok, accepted, reason = pcall(Store.request, "waystoneTown")
+            print(string.format("[PE RAID] waystoneTown: %s %s", tostring(ok and accepted),
+                tostring(ok and reason or accepted)))
+        end
+    elseif distance ~= math.huge then
+        moveToward(dx, dy)
+    end
+end
+
 --==============================================================--
 -- MEMORY SHARDS (V15.0)
 -- Join : "raidSliver" at the owl in Town, 10 splinters (safe in the bag) -> 1 shard.
@@ -3428,9 +3506,6 @@ local function startRoute(startFloor)
     local floor = startFloor or 1
     if Gate.privateFloor(zone) then
         floor = 1 -- started in a private room: leave it, then the public raid
-    elseif floor == 1 and zone ~= "Town" and zone ~= ROUTES[1].boss.zone then
-        setStatus("Go to Town or floor 1 first, then press Start.", THEME.red)
-        return
     elseif floor == 2 and zone ~= ROUTES[2].gate.zone and zone ~= ROUTES[2].boss.zone then
         setStatus("Go to floor 1 or floor 2 first, then press this button.", THEME.red)
         return
@@ -3440,6 +3515,7 @@ local function startRoute(startFloor)
     session = session + 1
     local mySession = session
     running = true
+    Gate.awaySince = nil
     lastRequest = 0
     bossEntityId, targetBossName = nil, nil
     bossSeen, bossMissingSince, bossDeathEvent = false, nil, false
@@ -3480,6 +3556,26 @@ local function startRoute(startFloor)
             Gate.leavePrivate(privateFloor, privateKey)
             task.wait(0.3)
             return
+        end
+
+        -- Another map (started there, or respawned far away): back to Town first.
+        -- 2 s of grace, so a zone change in progress is not taken for a wrong map.
+        if currentZone ~= "Town" and currentZone ~= ROUTES[1].boss.zone and currentZone ~= ROUTES[2].boss.zone
+            and currentZone ~= "UNKNOWN" then
+            Gate.awaySince = Gate.awaySince or os.clock()
+            if os.clock() - Gate.awaySince >= 2 then
+                Loot.stop()
+                Gate.goTown()
+                lastProgressPosition = nil
+                task.wait(CONFIG.MOVE_INTERVAL)
+                return
+            end
+        else
+            Gate.awaySince = nil
+            if Gate.used then
+                Gate.used = false
+                if Gate.halt then pcall(Gate.halt) end
+            end
         end
 
         -- Detect successful Gate 2 transition into Floor 2.
@@ -4149,7 +4245,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V15.0 module loaded")
+print("[Pixel Empire] Auto Raid V15.1 module loaded")
 
 return {
     start = startRoute,
@@ -4159,6 +4255,7 @@ return {
     gateLeft = function() return getRemaining(Raid.ATTR_UNTIL) end,
     raidZones = { [ROUTES[1].boss.zone] = true, [ROUTES[2].boss.zone] = true },
     floor2Zone = ROUTES[2].boss.zone,
+    setTravel = function(travel, halt) Gate.travel, Gate.halt = travel, halt end,
     stats = function() return Stats.raids, Stats.gear, Stats.runes end,
     bag = function() return Stats.bag() end,
     who = function() return Discord.who() end,
@@ -27284,6 +27381,14 @@ local function statLinkStep()
         pcall(afk.statStart)
         Hooks.fromDirector = false
     end
+end
+
+-- Raid V15.1: started on another map, the raid goes back to Town first. The All in
+-- One lends it the Sea page's path finder (gates, Waystone, the Roman Port bridge).
+if RaidMod.setTravel and ExtraMods.sea and ExtraMods.sea.goTo then
+    RaidMod.setTravel(function(x, y)
+        return ExtraMods.sea.goTo("Town", x, y, 40)
+    end, ExtraMods.sea.halt)
 end
 
 --==============================================================--
