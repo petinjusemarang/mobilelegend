@@ -10629,6 +10629,8 @@ function Travel.errand(target, x, y, reach)
     end
     local via = target
     if zone == "UW1" then via = "CV1" end
+    -- V4.8: from the maps next to the Roman Port walk over the gates (no Waystone + paid fountain).
+    if target == "RPT" then via = ({ RP2 = "RP1", O6 = "O4", O7 = "O6" })[zone] or via end
     -- A gate straight to the target (or to the cave from the reef): walk onto it.
     for index, warp in ipairs(World.map.warps or {}) do
         if type(warp) == "table" and warp.to == via and tonumber(warp.x) then
@@ -15075,6 +15077,8 @@ function Travel.errand(target, x, y, reach)
     end
     local via = target
     if zone == "UW1" then via = "CV1" end
+    -- V4.8: from the maps next to the Roman Port walk over the gates (no Waystone + paid fountain).
+    if target == "RPT" then via = ({ RP2 = "RP1", O6 = "O4", O7 = "O6" })[zone] or via end
     -- A gate straight to the target (or to the cave from the reef): walk onto it.
     for index, warp in ipairs(World.map.warps or {}) do
         if type(warp) == "table" and warp.to == via and tonumber(warp.x) then
@@ -27545,7 +27549,8 @@ end
 -- whenever this says allowed.
 --==============================================================--
 
-local Shop = { busy = false, checkAt = 0, failAt = -math.huge, WALK_FOR = 240, RETRY = 300 }
+local Shop = { busy = false, checkAt = 0, failAt = -math.huge, WALK_FOR = 240, RETRY = 300,
+    visited = {}, AGAIN = 300 } -- V4.8: a stop is visited at most once per AGAIN seconds
 
 Hooks.shopAllowed = function()
     if D.on then return false, "Auto (raid / Tower) is on" end
@@ -27563,6 +27568,9 @@ end
 function Shop.calm()
     if D.paused or Web.salvageBusy or Me.dead then return false end
     if D.seaTrip then return false end
+    -- V4.8: never in the middle of a statlock trip (land or sea): it would come back as
+    -- plain Sea bosses / AFK and never return to mining.
+    if D.statTrip or D.statSea then return false end
     local afk, sea = ExtraMods.afk, ExtraMods.sea
     if isRunning(afk) then
         local ok, busy = pcall(afk.busy)
@@ -27599,6 +27607,7 @@ function Shop.trip(stops)
             task.wait(0.05)
         end
         pcall(sea.halt)
+        Shop.visited[stop.key] = os.clock() -- done or not: straight on, no new trip at once
         if not arrived then
             failed = true
             log("shop trip: " .. stop.key .. " not reached (" .. why .. ")")
@@ -27622,8 +27631,13 @@ function Shop.step()
     if now < Shop.checkAt or now - Shop.failAt < Shop.RETRY then return end
     Shop.checkAt = now + 10
     if not Hooks.shopAllowed() or not Shop.calm() then return end
-    local ok, stops = pcall(shop.wanted)
-    if not ok or type(stops) ~= "table" or #stops == 0 then return end
+    local ok, wanted = pcall(shop.wanted)
+    if not ok or type(wanted) ~= "table" then return end
+    local stops = {}
+    for _, stop in ipairs(wanted) do
+        if now - (Shop.visited[stop.key] or -math.huge) >= Shop.AGAIN then table.insert(stops, stop) end
+    end
+    if #stops == 0 then return end
     Shop.busy = true
     task.spawn(function()
         local fine, problem = pcall(Shop.trip, stops)
