@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V4.9
+-- PIXEL EMPIRE | ALL IN ONE V5.0
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -19,11 +19,13 @@
 --             ticked materials (never Stat Lock Stone, Radiance Core, Soulmend, Memory Shard /
 --             Splinter), and Rune Fragment -> Rune I -> upgrade every loose rune up to V.
 --             The window is 420 wide (was 380) so 13 tabs fit.
---   Trade   : Auto Trade V2.0 (V4.3): move items between accounts through the Swap Dome
+--   Trade   : Auto Trade V2.1 (V4.3): move items between accounts through the Swap Dome
 --             in Town. Both accounts tick what they give and press Start: walk to the dome
 --             (names decide red / blue), enter, place, Ready, Confirm, leave, again for the
 --             next item. One item / stack per side per swap; a side with nothing left places
 --             a filler (1 cheap material). Fee 2 Silver FAAN a swap, 15 swaps a pair a day.
+--             (V5.0: in a dome by hand, a "Dome search" window opens beside the game's panel:
+--              search an item, type the amount, Add to dome)
 --   Shop    : Auto Shop V1.0 (V4.5): 5000+ Nymphaeum Moon Pearls -> smelted at the Smelter
 --             (3 won Gold FAAN, then 1 won Silver FAAN, again) until less than one smelt is
 --             left; the Wayfarer's ticked rows are bought when the seals are enough (a visit
@@ -66,6 +68,210 @@
 -- Walking (mining, sea, AFK travel, Town) uses the dash skill + Space on long straight paths.
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
+
+--==============================================================--
+-- KEY CHECK (PE Keys site)
+-- Before anything else: asks for a key (saved in pe_key.txt after the first good check) and
+-- asks the key site whether this key may run on this PC (HWID). Refused = nothing else runs.
+-- After that it checks in every 2 minutes (account, map, what runs); a key or PC blocked on the
+-- site stops every window of the script. Site down: it runs on for up to 24 h after the last
+-- good check (pe_key_ok.txt), else it does not start.
+-- KEY_URL empty = no check (filled in by build.py).
+--==============================================================--
+do
+    local KEY_URL = ""
+    local VERSION = "All in One V5.0"
+    local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
+    local GRACE = 24 * 3600
+
+    if KEY_URL ~= "" then
+        local HttpService = game:GetService("HttpService")
+        local CoreGui = game:GetService("CoreGui")
+        local Player = game:GetService("Players").LocalPlayer
+        local send = request or http_request or (type(http) == "table" and http.request)
+            or (type(syn) == "table" and syn.request)
+
+        local function readText(name)
+            local ok, text = pcall(function() return isfile(name) and readfile(name) or "" end)
+            return ok and type(text) == "string" and (string.gsub(text, "^%s*(.-)%s*$", "%1")) or ""
+        end
+
+        -- The PC's id: the executor's HWID, else Roblox's device id, else one made once and kept in a file.
+        local function deviceId()
+            local ok, id = pcall(function() return gethwid and gethwid() end)
+            if ok and type(id) == "string" and #id >= 8 then return "hw:" .. id end
+            ok, id = pcall(function() return game:GetService("RbxAnalyticsService"):GetClientId() end)
+            if ok and type(id) == "string" and #id >= 8 then return "cid:" .. id end
+            id = readText(ID_FILE)
+            if #id < 8 then
+                id = HttpService:GenerateGUID(false)
+                pcall(writefile, ID_FILE, id)
+            end
+            return "file:" .. id
+        end
+        local HWID = deviceId()
+
+        local function zone()
+            local ok, value = pcall(function()
+                return require(Player:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Me", 5)).zone
+            end)
+            return ok and value and string.match(tostring(value), "^[^#]+") or nil
+        end
+
+        -- true = allowed, false = refused (reason, message), nil = the site could not be reached.
+        local function check(key, first)
+            if type(send) ~= "function" then return nil end
+            local body = HttpService:JSONEncode({
+                key = key, hwid = HWID, userId = Player.UserId, name = Player.Name, display = Player.DisplayName,
+                zone = zone(), activity = type(shared) == "table" and shared.PE_KeyActivity or nil,
+                version = VERSION, first = first,
+            })
+            local ok, res = pcall(send, {
+                Url = KEY_URL .. "/api/check", Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" }, Body = body,
+            })
+            if not ok or type(res) ~= "table" then return nil end
+            local code = tonumber(res.StatusCode) or 0
+            local fine, data = pcall(HttpService.JSONDecode, HttpService, tostring(res.Body or ""))
+            if not fine or type(data) ~= "table" or code >= 500 then return nil end
+            if data.ok == true then return true end
+            return false, tostring(data.reason), tostring(data.message or "Refused.")
+        end
+
+        -- The key window --------------------------------------------
+        pcall(function()
+            for _, name in ipairs({ "PE_KeyGate", "PE_KeyNotice" }) do
+                local old = CoreGui:FindFirstChild(name)
+                if old then old:Destroy() end
+            end
+        end)
+        local function frame(name, height)
+            local gui = Instance.new("ScreenGui")
+            gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = name, false, 1000
+            local card = Instance.new("Frame")
+            card.AnchorPoint, card.Position = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
+            card.Size, card.BorderSizePixel = UDim2.fromOffset(320, height), 0
+            card.BackgroundColor3 = Color3.fromRGB(20, 17, 26)
+            Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+            local stroke = Instance.new("UIStroke", card)
+            stroke.Color = Color3.fromRGB(62, 53, 78)
+            card.Parent = gui
+            gui.Parent = CoreGui
+            return gui, card
+        end
+        local function label(parent, text, y, height, size, color, bold)
+            local l = Instance.new("TextLabel")
+            l.BackgroundTransparency, l.Position, l.Size = 1, UDim2.fromOffset(16, y), UDim2.fromOffset(288, height)
+            l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+            l.Text, l.TextSize, l.TextColor3, l.TextWrapped = text, size, color, true
+            l.TextXAlignment, l.Parent = Enum.TextXAlignment.Left, parent
+            return l
+        end
+        local TEXT, MUTED = Color3.fromRGB(238, 233, 244), Color3.fromRGB(160, 151, 175)
+        local RED, GOLD = Color3.fromRGB(222, 84, 88), Color3.fromRGB(232, 184, 92)
+
+        local gateGui, gateStatus, gateBox, gateButton
+        local function ask(message)
+            if not gateGui then
+                local card
+                gateGui, card = frame("PE_KeyGate", 170)
+                label(card, "Pixel Empire: key", 12, 20, 15, TEXT, true)
+                gateStatus = label(card, "", 34, 32, 12, MUTED)
+                gateBox = Instance.new("TextBox")
+                gateBox.Position, gateBox.Size = UDim2.fromOffset(16, 72), UDim2.fromOffset(288, 32)
+                gateBox.BackgroundColor3, gateBox.BorderSizePixel = Color3.fromRGB(31, 27, 40), 0
+                gateBox.Font, gateBox.TextSize, gateBox.TextColor3 = Enum.Font.Code, 14, TEXT
+                gateBox.PlaceholderText, gateBox.Text, gateBox.ClearTextOnFocus = "PE-XXXX-XXXX-XXXX", "", false
+                Instance.new("UICorner", gateBox).CornerRadius = UDim.new(0, 8)
+                gateBox.Parent = card
+                gateButton = Instance.new("TextButton")
+                gateButton.Position, gateButton.Size = UDim2.fromOffset(16, 118), UDim2.fromOffset(288, 36)
+                gateButton.BackgroundColor3, gateButton.BorderSizePixel = GOLD, 0
+                gateButton.Font, gateButton.TextSize = Enum.Font.GothamBold, 14
+                gateButton.Text, gateButton.TextColor3 = "Check key", Color3.fromRGB(34, 25, 10)
+                Instance.new("UICorner", gateButton).CornerRadius = UDim.new(0, 8)
+                gateButton.Parent = card
+            end
+            gateStatus.Text = message
+            gateStatus.TextColor3 = message:find("^Enter") and MUTED or RED
+            gateButton.Active, gateButton.AutoButtonColor = true, true
+            local pressed = Instance.new("BindableEvent")
+            local conns = {
+                gateButton.MouseButton1Click:Connect(function() pressed:Fire() end),
+                gateBox.FocusLost:Connect(function(enter) if enter then pressed:Fire() end end),
+            }
+            local key
+            repeat
+                pressed.Event:Wait()
+                key = string.upper((string.gsub(gateBox.Text, "%s+", "")))
+            until key ~= ""
+            for _, c in ipairs(conns) do c:Disconnect() end
+            gateStatus.Text, gateStatus.TextColor3 = "Checking...", MUTED
+            return key
+        end
+
+        local function notice(text)
+            local _, card = frame("PE_KeyNotice", 90)
+            label(card, "Pixel Empire stopped", 12, 20, 15, RED, true)
+            label(card, text, 36, 44, 12, TEXT)
+            warn("[PE KEY] " .. text)
+        end
+
+        -- First check ------------------------------------------------
+        local key = string.upper(readText(KEY_FILE))
+        local passed, message, misses = false, "Enter your key.", 0
+        while true do
+            if key == "" then key = ask(message) end
+            local ok, reason, why = check(key, true)
+            if ok then
+                pcall(writefile, KEY_FILE, key)
+                pcall(writefile, OK_FILE, tostring(os.time()))
+                passed = true
+                break
+            elseif ok == false then
+                if reason == "hwid_blocked" then
+                    notice(why)
+                    break
+                end
+                message, key = why .. " Enter another key.", ""
+                pcall(writefile, KEY_FILE, "")
+            else
+                misses = misses + 1
+                if misses >= 3 then
+                    local last = tonumber(readText(OK_FILE)) or 0
+                    if readText(KEY_FILE) == key and os.time() - last < GRACE then
+                        warn("[PE KEY] key site not reachable, running on the last good check")
+                        passed = true
+                    else
+                        notice("The key site cannot be reached. Try again later.")
+                    end
+                    break
+                end
+                task.wait(3)
+            end
+        end
+        if gateGui then gateGui:Destroy() end
+        if not passed then return end -- nothing else of the script runs
+
+        -- Every 2 minutes: still allowed? -------------------------------
+        task.spawn(function()
+            while true do
+                task.wait(120)
+                local ok, _, why = check(key, false)
+                if ok then
+                    pcall(writefile, OK_FILE, tostring(os.time()))
+                elseif ok == false then
+                    -- Closing the windows stops what runs (each window stops its script).
+                    for _, gui in ipairs(CoreGui:GetChildren()) do
+                        if string.sub(gui.Name, 1, 3) == "PE_" then pcall(gui.Destroy, gui) end
+                    end
+                    notice(why)
+                    break
+                end
+            end
+        end)
+    end
+end
 
 local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, stopMovers = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
 
@@ -23113,7 +23319,7 @@ end)()
 
 local TradeMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TRADE V2.0  (Swap Dome)
+-- PIXEL EMPIRE | AUTO TRADE V2.1  (Swap Dome)
 -- Moves items between two accounts through the game's Swap Dome in Town
 -- (the two domes north of the fountain, red x1048 y393 and blue x1190 y392).
 -- Same requests as the game's own dome panel:
@@ -23137,6 +23343,10 @@ local TradeMod = (function()
 --   anything left (nobody places for a few seconds), both leave and stop.
 -- Never placed: worn or locked gear, bound items, pet capsules, the Silver FAAN
 -- Seals kept for the fee.
+-- Dome search (V2.1): the game's own dome panel has no search. When you are inside a
+-- dome by hand (Auto Trade not running) a small window opens beside that panel: type a
+-- name, click the item, type the amount (12000, 12k, 1.5k), Add to dome. Ready and Confirm
+-- stay in the game's panel. X hides it until the next time you enter a dome.
 -- What happened is saved in trade_log.txt (the executor's workspace folder).
 --==============================================================--
 
@@ -23308,6 +23518,7 @@ local function bagRows()
             table.insert(rows, {
                 key = "g:" .. tostring(uid), kind = "gear", uid = uid,
                 name = gearName(item), rarity = tostring(item.r or ""), count = 1,
+                enh = tonumber(item.enh) or 0,
             })
         end
     end
@@ -23798,8 +24009,10 @@ end
 --==============================================================--
 
 pcall(function()
-    local old = CoreGui:FindFirstChild("PE_AutoTrade")
-    if old then old:Destroy() end
+    for _, name in ipairs({ "PE_AutoTrade", "PE_DomeSearch" }) do
+        local old = CoreGui:FindFirstChild(name)
+        if old then old:Destroy() end
+    end
 end)
 
 local THEME = {
@@ -24100,7 +24313,292 @@ local function display()
     UI.start.TextColor3 = state.running and THEME.text or THEME.goldText
 end
 
+--==============================================================--
+-- DOME SEARCH (V2.1): search + amount beside the game's own dome panel
+--==============================================================--
+
+-- "12000", "12,000", "12.000", "12k", "1.5k" -> whole number, or nil.
+local function parseAmount(text)
+    text = string.lower(text):gsub("%s", "")
+    local short = string.match(text, "^([%d%.,]+)k$")
+    if short then
+        local value = tonumber((short:gsub(",", ".")))
+        return value and math.floor(value * 1000 + 0.5) or nil
+    end
+    if string.find(text, "[^%d%.,]") then return nil end
+    -- Dots and commas only as thousands marks: "1.5" is refused, not read as 15.
+    local first = true
+    for part in string.gmatch(text .. ".", "([^%.,]*)[%.,]") do
+        if not first and #part ~= 3 then return nil end
+        first = false
+    end
+    return tonumber((text:gsub("%D", "")))
+end
+
+-- Every word typed must be in the name, in any order ("stone bond" finds Bond Stone).
+local function matches(name, search)
+    name = string.lower(name)
+    for word in string.gmatch(string.lower(search), "%S+") do
+        if not string.find(name, word, 1, true) then return false end
+    end
+    return true
+end
+
+local Finder = { W = 250, H = 338, MAX_ROWS = 80, hidden = false, moved = false, busy = false, signature = "", note = "" }
+
+do
+    pcall(function() Finder.gamePanel = require(Client.UI.SwapDomePanel) end)
+
+    Finder.gui = make("ScreenGui", CoreGui, {
+        Name = "PE_DomeSearch", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 998, Enabled = false,
+    })
+    local frame = make("Frame", Finder.gui, {
+        Size = UDim2.fromOffset(Finder.W, Finder.H), BackgroundColor3 = THEME.window, BorderSizePixel = 0, Active = true,
+    })
+    Finder.frame = frame
+    round(frame, 10)
+    make("UIStroke", frame, { Color = THEME.line, Thickness = 1 })
+    Finder.scale = make("UIScale", frame, { Scale = 1 })
+    Finder.head = make("Frame", frame, { Size = UDim2.fromOffset(Finder.W, 34), BackgroundTransparency = 1, Active = true })
+    makeText(Finder.head, "Dome search", 12, 0, 160, 34, 14, THEME.gold, true)
+    makeButton(Finder.head, "X", Finder.W - 34, 5, 26, 24, THEME.card, THEME.muted).MouseButton1Click:Connect(function()
+        Finder.hidden = true
+        Finder.gui.Enabled = false
+    end)
+    Finder.search = makeBox(frame, "Search an item", 10, 36, Finder.W - 20, 28)
+    Finder.list = make("ScrollingFrame", frame, {
+        Position = UDim2.fromOffset(10, 70), Size = UDim2.fromOffset(Finder.W - 20, 166),
+        BackgroundColor3 = THEME.card, BorderSizePixel = 0, ScrollBarThickness = 5,
+        CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    })
+    round(Finder.list, 6)
+    make("UIListLayout", Finder.list, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+    make("UIPadding", Finder.list, { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 7) })
+    Finder.amount = makeBox(frame, "Amount", 10, 242, Finder.W - 20 - 54, 28)
+    Finder.max = makeButton(frame, "Max", Finder.W - 58, 242, 48, 28, THEME.line, THEME.text)
+    Finder.add = makeButton(frame, "", 10, 276, Finder.W - 20, 32, THEME.gold, THEME.goldText)
+    Finder.info = makeText(frame, "", 12, 312, Finder.W - 24, 20, 11, THEME.muted)
+end
+
+-- Why nothing can be placed now, or nil when the dome is ready for an item.
+function Finder.blocked()
+    local view = state.view
+    if not view or not view.you then return "Waiting for the dome." end
+    if not view.them then return "Nobody in the other dome yet." end
+    if view.phase ~= "open" or view.you.st ~= "in" then return "An item is already placed." end
+    return nil
+end
+
+function Finder.canTakeBack()
+    local view = state.view
+    return view and view.phase == "open" and view.you and view.you.st == "placed" or false
+end
+
+function Finder.refused(row)
+    local bad = state.view and state.view.bad
+    local reason = type(bad) == "table" and bad[row.uid or row.id]
+    return type(reason) == "string" and reason or nil
+end
+
+function Finder.label(row)
+    if (row.enh or 0) > 0 and string.sub(row.name, 1, 1) ~= "+" then return "+" .. row.enh .. " " .. row.name end
+    return row.name
+end
+
+-- The selected row as it is in the bag now (nil when it is gone).
+function Finder.current(rows)
+    for _, row in ipairs(rows or bagRows()) do
+        if row.key == Finder.selected then return row end
+    end
+    return nil
+end
+
+function Finder.pick(row)
+    local reason = Finder.refused(row)
+    if reason then
+        Finder.note = errText(reason)
+        return
+    end
+    Finder.selected = row.key
+    Finder.note = ""
+    Finder.amount.Text = row.kind == "gear" and "1" or ""
+    Finder.signature = ""
+    if row.kind == "mat" and UIS.KeyboardEnabled then
+        task.defer(function() Finder.amount:CaptureFocus() end)
+    end
+end
+
+-- Sends a dome request and shows the answer in the game's own panel too.
+function Finder.send(name, args, done)
+    if Finder.busy then return end
+    Finder.busy = true
+    task.spawn(function()
+        local ok, answer = request(name, args)
+        Finder.busy = false
+        if ok then
+            if type(answer) == "table" and Finder.gamePanel then pcall(Finder.gamePanel.refresh, answer) end
+            Finder.note = done
+            Finder.selected = nil
+            Finder.amount.Text = ""
+            Finder.signature = ""
+        else
+            Finder.note = errText(answer)
+        end
+        log("dome search, " .. name .. ": " .. Finder.note)
+    end)
+end
+
+function Finder.place()
+    if Finder.busy or state.running or not inDome() then return end
+    if Finder.canTakeBack() then return Finder.send("swapBack", {}, "Taken back.") end
+    local row = Finder.current()
+    Finder.note = Finder.blocked() or (not row and "Click an item first.") or ""
+    if Finder.note ~= "" then return end
+    if row.kind == "gear" then
+        return Finder.send("swapDrop", { uid = row.uid }, "Placed " .. Finder.label(row))
+    end
+    local count = parseAmount(Finder.amount.Text)
+    if not count or count < 1 then
+        Finder.note = "Type the amount first."
+    elseif count > row.count then
+        -- Never place another amount than the one typed.
+        Finder.note = string.format("You can give at most %d.", row.count)
+    else
+        Finder.send("swapDrop", { id = row.id, n = count }, string.format("Placed %s x%d", row.name, count))
+    end
+end
+
+function Finder.rebuild(rows)
+    local parts = { Finder.search.Text, tostring(Finder.selected) }
+    local shown, more = {}, 0
+    for _, row in ipairs(rows) do
+        if matches(Finder.label(row), Finder.search.Text) then
+            if #shown < Finder.MAX_ROWS then
+                table.insert(shown, row)
+                table.insert(parts, row.key .. "=" .. row.count .. (Finder.refused(row) and "!" or ""))
+            else
+                more = more + 1
+            end
+        end
+    end
+    table.insert(parts, tostring(more))
+    local signature = table.concat(parts, "|")
+    if signature == Finder.signature then return end
+    Finder.signature = signature
+    Finder.first = shown[1]
+    for _, child in ipairs(Finder.list:GetChildren()) do
+        if child:IsA("TextButton") or child:IsA("TextLabel") then child:Destroy() end
+    end
+    for order, row in ipairs(shown) do
+        local refused = Finder.refused(row)
+        local button = make("TextButton", Finder.list, {
+            Size = UDim2.new(1, 0, 0, 24), BorderSizePixel = 0, LayoutOrder = order, AutoButtonColor = true,
+            BackgroundColor3 = row.key == Finder.selected and THEME.line or THEME.card,
+            Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            TextColor3 = refused and THEME.muted or (RARITY_COLOR[row.rarity] or THEME.text),
+            Text = string.format("  %s%s%s", row.kind == "mat" and ("x" .. row.count .. "  ") or "", Finder.label(row),
+                refused and "  (can't swap)" or ""),
+        })
+        round(button, 4)
+        button.MouseButton1Click:Connect(function() Finder.pick(row) end)
+    end
+    if more > 0 or #shown == 0 then
+        make("TextLabel", Finder.list, {
+            Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = #shown + 1,
+            Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.muted,
+            Text = more > 0 and (more .. " more: type to search") or "No item with that name",
+        })
+    end
+end
+
+-- Beside the game's panel (left of it when there is room), until the window is dragged.
+function Finder.dock()
+    local screen = Finder.gui.AbsoluteSize
+    if screen.X <= 0 or screen.Y <= 0 then return end
+    Finder.scale.Scale = math.clamp((screen.Y - 20) / Finder.H, 0.5, 1)
+    if Finder.moved then return end
+    local width, height = Finder.W * Finder.scale.Scale, Finder.H * Finder.scale.Scale
+    local x, top = (screen.X - width) / 2, (screen.Y - height) / 2
+    local playerGui = Player:FindFirstChildOfClass("PlayerGui")
+    local gameGui = playerGui and playerGui:FindFirstChild("SwapDome")
+    local panel = gameGui and gameGui:FindFirstChildWhichIsA("GuiObject")
+    if panel and panel.AbsoluteSize.X > 0 then
+        local at = panel.AbsolutePosition - Finder.gui.AbsolutePosition
+        x, top = at.X - width - 8, at.Y
+        if x < 4 then x = at.X + panel.AbsoluteSize.X + 8 end
+    end
+    Finder.frame.Position = UDim2.fromOffset(math.clamp(x, 4, math.max(4, screen.X - width - 4)),
+        math.clamp(top, 4, math.max(4, screen.Y - height - 4)))
+end
+
+function Finder.update()
+    local inside = inDome() ~= nil
+    if not inside then
+        -- Out of the dome: the next visit starts clean.
+        Finder.hidden, Finder.selected, Finder.note = false, nil, ""
+        if state.view and not state.running then state.view = nil end
+    end
+    local show = inside and not state.running and not Finder.hidden
+    Finder.gui.Enabled = show
+    if not show then return end
+    if not state.view and not Finder.busy and os.clock() - (Finder.askedAt or 0) > 3 then
+        Finder.askedAt = os.clock()
+        task.spawn(refresh)
+    end
+    Finder.dock()
+    local rows = bagRows()
+    local row = Finder.current(rows)
+    if not row then Finder.selected = nil end
+    Finder.rebuild(rows)
+    local back, blocked = Finder.canTakeBack(), Finder.blocked()
+    local ready = back or (row ~= nil and not blocked)
+    Finder.add.Text = Finder.busy and "..." or (back and "Take back" or "Add to dome")
+    Finder.add.BackgroundColor3 = back and THEME.red or (ready and THEME.gold or THEME.line)
+    Finder.add.TextColor3 = (ready and not back) and THEME.goldText or THEME.text
+    Finder.info.Text = Finder.note ~= "" and Finder.note or blocked
+        or (row and (Finder.label(row) .. (row.kind == "mat" and (", you have " .. row.count) or "")))
+        or "Click an item, type the amount, Add."
+end
+
+Finder.search:GetPropertyChangedSignal("Text"):Connect(function() Finder.rebuild(bagRows()) end)
+Finder.search.FocusLost:Connect(function(enter)
+    if enter and Finder.first and Finder.search.Text ~= "" then Finder.pick(Finder.first) end
+end)
+Finder.amount.FocusLost:Connect(function(enter)
+    -- Enter never takes an item back, it only adds.
+    if enter and not Finder.canTakeBack() then Finder.place() end
+end)
+Finder.add.MouseButton1Click:Connect(function() Finder.place() end)
+Finder.max.MouseButton1Click:Connect(function()
+    local row = Finder.current()
+    if row then Finder.amount.Text = tostring(row.count) end
+end)
+
+do
+    local dragInput, dragStart, startPosition
+    Finder.head.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput, dragStart, startPosition = input, input.Position, Finder.frame.Position
+        end
+    end)
+    table.insert(UI.connections, UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
+            and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+            return
+        end
+        local delta = input.Position - dragStart
+        Finder.moved = true
+        Finder.frame.Position = UDim2.fromOffset(startPosition.X.Offset + delta.X, startPosition.Y.Offset + delta.Y)
+    end))
+    table.insert(UI.connections, UIS.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then dragInput = nil end
+    end))
+end
+
 Gui.Destroying:Connect(function()
+    Finder.gui:Destroy()
     if state.running then
         state.running = false
         state.session = state.session + 1
@@ -24118,11 +24616,16 @@ task.spawn(function()
             UI.warned = true
             warn("[PE TRADE] " .. tostring(problem))
         end
+        ok, problem = pcall(Finder.update)
+        if not ok and not Finder.warned then
+            Finder.warned = true
+            warn("[PE DOME SEARCH] " .. tostring(problem))
+        end
         task.wait(0.3)
     end
 end)
 
-print("[Pixel Empire] Auto Trade V2.0 module loaded")
+print("[Pixel Empire] Auto Trade V2.1 module loaded")
 
 return {
     running = function() return state.running end,
@@ -27957,6 +28460,8 @@ end
 
 local function tick(dt)
     track()
+    -- The key check (keygate.lua) sends this with its check-in every 2 minutes.
+    if type(shared) == "table" then shared.PE_KeyActivity = runningText() or "Idle" end
     pcall(Respawn.step)
     pcall(countStats, dt or 0)
     local ok, problem = pcall(checkBag)
@@ -28825,4 +29330,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V4.9" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.0" or "Auto Raid + Tower V1.3") .. " loaded")
