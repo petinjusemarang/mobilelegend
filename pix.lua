@@ -1,6 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.1
--- Every script in one window, one tab each:
+-- PIXEL EMPIRE | ALL IN ONE V5.2
+-- Window (V5.2): pages by name on the left in groups, Start / Stop of the page at the top,
+-- what runs + Stop all at the bottom of every page, small bar (-), size button, place and
+-- size remembered, Right Ctrl hides / shows. Page names: Auto = Raid + Tower, Mine =
+-- Tidegrave ore, Cave = Mine cave, Forge = Reforge, Tree = Passive tree.
+-- Every script in one window, one page each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
 --   Raid    : Auto Raid V15.1        Tower   : Auto Tower V1.3
@@ -35,7 +39,7 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
---   Cave    : Auto Mine Cave V1.0 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
+--   Cave    : Auto Mine Cave V1.1 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
 --             upgrades the pickaxe by itself (switch), digs with your other accounts on the
 --             server, lights blast rocks and runs. Bond Stones are never used; the element
 --             ores CVE1_* (tier 2) and CVE2_* (tier 3) only with their switch. Log:
@@ -87,7 +91,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.1"
+    local VERSION = "All in One V5.2"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -827,8 +831,8 @@ do
     UI.bag = tile("Bag", 10, 212, 88)
     UI.raids = tile("Raids done", 106, 212, 88)
     UI.runtime = tile("Running for", 202, 212, 88)
-    UI.gear = tile("Equipment found", 10, 266, 136)
-    UI.runes = tile("Runes found", 154, 266, 136)
+    UI.gear = tile("Equipment", 10, 266, 136)
+    UI.runes = tile("Runes", 154, 266, 136)
     UI.gear.Size = UDim2.fromOffset(74, 18)
     UI.viewGear = makeButton(Body, "View", 94, 276, 46, 26, THEME.line, THEME.text)
     UI.viewGear.TextSize = 12
@@ -26546,7 +26550,10 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.0
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.1
+-- V1.1: Floor AUTO counts stairs that are found already as a short walk (it still added the
+--       time to look for them) and says on the page why it stays on a floor. Pickaxe
+--       tier 1-3: back to Flint for every enhance it can pay (at most every 7 min).
 -- The Mine under Flint in Town (zones MC1, MC1F2 .. MC1F7), 12-21 patch.
 --
 -- What it does, in this order:
@@ -27607,7 +27614,10 @@ function Pick.wantTrip()
     if not CONFIG.AUTO then return false end
     local steps, tier = Pick.ahead()
     if tier then return true, "a new tier is ready" end
-    if steps >= CONFIG.TRIP_STEPS and os.clock() - Pick.tripAt > CONFIG.TRIP_EVERY then
+    -- Low tiers mine near the entrance: the walk is short, so go for every single enhance.
+    local low = Pickaxes.tierOf(Pick.worn().id) <= 3
+    if steps >= (low and 1 or CONFIG.TRIP_STEPS)
+        and os.clock() - Pick.tripAt > (low and 420 or CONFIG.TRIP_EVERY) then
         return true, steps .. " enhances are ready"
     end
     return false
@@ -28369,7 +28379,8 @@ function Plan.floor()
         for floor = CONFIG.FLOOR, 1, -1 do if Plan.floorOk(floor) then return floor end end
         return CONFIG.FLOOR
     end
-    local plus = Pick.signature()
+    local known = next(S.stairs) ~= nil
+    local plus = Pick.signature() .. S.f .. tostring(known) -- think again when stairs show up
     if Plan.goal and Plan.floorOk(Plan.goal) and Plan.goalFor == plus
         and os.clock() - Plan.goalAt < CONFIG.FLOOR_AGAIN then
         return Plan.goal
@@ -28382,15 +28393,23 @@ function Plan.floor()
             local seconds = #needs > 0 and Plan.floorTime(floor, needs, rec) or 0
             local deep = math.max(S.deep or 1, S.f)
             for down = deep, floor - 1 do -- floors we still have to find the stairs of
-                seconds = seconds + 120 + 50 * Grid.secondsFor(MC.blockHp(down, MAT.STONE), rec) / count
+                if down == S.f and known then
+                    seconds = seconds + 15 -- its stairs are found already: only the walk
+                else
+                    seconds = seconds + 120 + 50 * Grid.secondsFor(MC.blockHp(down, MAT.STONE), rec) / count
+                end
             end
             if #needs == 0 then seconds = -floor end -- nothing to look for: the deepest floor
             if seconds < math.huge and (not bestTime or seconds < bestTime) then best, bestTime = floor, seconds end
         end
     end
     best = best or MC.FLOORS
+    local nextStep = Pick.view().to
+    Plan.why = #needs > 0 and nextStep and string.format("AUTO: floor %d is the fastest for the ore of %s.", best, nextStep)
+        or "AUTO: nothing is missing, going deep."
     if best ~= Plan.goal then
-        Log.add(string.format("floor choice: %d (%s, %d kinds of ore missing, crew %d)", best, Pick.title(rec), #needs, count))
+        Log.add(string.format("floor choice: %d (%s, %d kinds of ore missing, crew %d, stairs %s)", best, Pick.title(rec),
+            #needs, count, known and "known" or "not found"))
     end
     Plan.goal, Plan.goalAt, Plan.goalFor = best, os.clock(), plus
     return best
@@ -28666,7 +28685,8 @@ function Cave.dig(stairs)
     end
     setStatus((stairs and "Looking for stairs on " or "Mining on ") .. floorName(S.f),
         string.format("%s, about %.0f s of work.", plan.what == "rock" and "Rock" or plan.what == "blast rock" and "Blast rock"
-            or "A find: " .. plan.what, plan.seconds))
+            or "A find: " .. plan.what, plan.seconds)
+        .. (CONFIG.FLOOR == 0 and Plan.why and (" " .. Plan.why) or ""))
     local result = Cave.work(plan)
     if result == "blocked" then
         Plan.skip[plan.first or plan.target] = os.clock() + 120
@@ -29203,7 +29223,7 @@ do
 
     local card = makeCard(Body, 18 + half, 254, half, 36)
     makeText(card, "Floor", 8, 3, half - 90, 16, 11, THEME.text, true)
-    makeText(card, "AUTO = best now", 8, 18, half - 86, 14, 9, THEME.muted)
+    makeText(card, "AUTO = best", 8, 18, half - 86, 14, 9, THEME.muted)
     local floor = makeButton(card, "", half - 80, 6, 74, 24, THEME.gold, THEME.goldText)
     floor.TextSize = 11
     local function showFloor() floor.Text = CONFIG.FLOOR == 0 and "AUTO" or "FLOOR " .. CONFIG.FLOOR end
@@ -29339,7 +29359,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.0 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.1 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -29439,6 +29459,7 @@ local function saveSettings()
             mode = CFG.MODE, tower = CFG.TOWER, role = CFG.ROLE, eff = CFG.EFFICIENCY, raidFirst = CFG.RAID_FIRST, debug = CFG.DEBUG,
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
+            winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
             resumeOn = CFG.RESUME, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
@@ -29457,6 +29478,9 @@ local function loadSettings()
         if type(saved.debug) == "boolean" then CFG.DEBUG = saved.debug end
         if type(saved.dry) == "boolean" then D.dry = saved.dry end
         if type(saved.tab) == "string" then D.tab = saved.tab end
+        D.winX, D.winY = tonumber(saved.winX), tonumber(saved.winY)
+        D.winSize = tonumber(saved.winSize) and math.clamp(tonumber(saved.winSize), 0.7, 1.3) or nil
+        D.winSmall = saved.winSmall == true
         if tonumber(saved.idle) then CFG.IDLE_MIN = math.clamp(tonumber(saved.idle), 1, 60) end
         if tonumber(saved.commit) then CFG.COMMIT_FLOOR = math.clamp(tonumber(saved.commit), 1, 100) end
         if type(saved.openings) == "table" then
@@ -31421,7 +31445,13 @@ local function tick(dt)
 end
 
 --==============================================================--
--- WINDOW
+-- WINDOW (V5.2)
+-- Left  : every page by name, in groups; a green mark = it is running.
+-- Top   : page name, what it does, one Start / Stop button (never scrolls away).
+-- Bottom: what runs now, bag, window size, Stop all. On every page.
+-- "-"   : small bar with only what runs, the bag and Stop. Right Ctrl hides / shows.
+-- The pages of the other scripts are their own windows, moved in without their header
+-- and scaled to the same width.
 --==============================================================--
 
 pcall(function()
@@ -31431,6 +31461,7 @@ end)
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
+    side = Color3.fromRGB(14, 12, 19),
     card = Color3.fromRGB(31, 27, 40),
     line = Color3.fromRGB(62, 53, 78),
     text = Color3.fromRGB(238, 233, 244),
@@ -31438,15 +31469,17 @@ local THEME = {
     gold = Color3.fromRGB(232, 184, 92),
     goldText = Color3.fromRGB(34, 25, 10),
     green = Color3.fromRGB(118, 204, 152),
+    greenDark = Color3.fromRGB(34, 58, 48),
     red = Color3.fromRGB(222, 84, 88),
     blue = Color3.fromRGB(110, 160, 230),
 }
 
-local W = ExtraMods.cave and 470 or ExtraMods.shop and 440 or ExtraMods.smelt and 420 or (ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330))
 local FULL = next(ExtraMods) ~= nil
-local HEADER = 40
-local TABS = 34             -- tab bar under the header
-local UIx = { connections = {}, minimized = false }
+local W = 400               -- width of a page
+local UIx = { connections = {}, pages = {}, rows = {}, SIDE = 152, TOP = 58, FOOT = 46, HEIGHT = 600,
+    BAR_W = 330, BAR_H = 44, SIZES = { 0.7, 0.85, 1, 1.15, 1.3 } }
+UIx.WIDTH = UIx.SIDE + W + 12
+UIx.PANE_H = UIx.HEIGHT - UIx.TOP - UIx.FOOT
 
 local function make(class, parent, props)
     local obj = Instance.new(class)
@@ -31456,7 +31489,7 @@ local function make(class, parent, props)
 end
 
 local function round(obj, radius)
-    make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
+    return make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
 end
 
 local function makeText(parent, text, x, y, width, height, size, color, bold)
@@ -31474,13 +31507,17 @@ local function makeText(parent, text, x, y, width, height, size, color, bold)
     })
 end
 
-local function makeCard(parent, x, y, width, height)
-    local card = make("Frame", parent, {
+local function makeBox(parent, x, y, width, height, color)
+    return make("Frame", parent, {
         Position = UDim2.fromOffset(x, y),
         Size = UDim2.fromOffset(width, height),
-        BackgroundColor3 = THEME.card,
+        BackgroundColor3 = color,
         BorderSizePixel = 0,
     })
+end
+
+local function makeCard(parent, x, y, width, height)
+    local card = makeBox(parent, x, y, width, height, THEME.card)
     round(card, 8)
     return card
 end
@@ -31507,40 +31544,238 @@ local Gui = make("ScreenGui", CoreGui, {
     DisplayOrder = 999,
 })
 
-local Main = make("Frame", Gui, {
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -16, 0.5, 0),
-    Size = UDim2.fromOffset(W, 400),
-    BackgroundColor3 = THEME.window,
-    BorderSizePixel = 0,
-    ClipsDescendants = true,
-    Active = true,
-})
+local Main = makeBox(Gui, 16, 16, UIx.WIDTH, UIx.HEIGHT, THEME.window)
+Main.ClipsDescendants, Main.Active = true, true
 round(Main, 12)
-make("UIStroke", Main, { Color = THEME.blue, Thickness = 1 })
-local Scale = make("UIScale", Main, { Scale = 1 })
+UIx.stroke = make("UIStroke", Main, { Color = THEME.line, Thickness = 1 })
+UIx.scale = make("UIScale", Main, { Scale = 1 })
 
-local Header = make("Frame", Main, {
-    Size = UDim2.fromOffset(W, HEADER),
+-- Everything of the big window; the small bar takes its place.
+UIx.full = make("Frame", Main, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+
+--------------------------------------------------------------------
+-- PAGES AND WHAT THEIR START BUTTON DOES
+--------------------------------------------------------------------
+
+UIx.modules = { raid = RaidMod, tower = TowerMod }
+for name, module in pairs(ExtraMods) do UIx.modules[name] = module end
+
+UIx.info = {
+    home = { "Home", "Pick what this account does" },
+    director = { "Raid + Tower", "Raid when open, Tower when quiet" },
+    raid = { "Raid", "Floor 1, floor 2, loot, again" },
+    tower = { "Tower", "Climbs floor by floor" },
+    afk = { "AFK farm", "Farms EXP, leaves for bosses" },
+    sea = { "Sea bosses", "Tidegrave and the Aurelian Reef" },
+    rahu = { "Rahu", "Tialis' ritual and Rahu only" },
+    mine = { "Tidegrave ore", "Rocks in Tidegrave, statlock trips" },
+    cave = { "Mine cave", "Pickaxe upgrades, floors 1 to 7" },
+    bond = { "Craft", "Bond Stones, Retune, Hero Seal" },
+    reforge = { "Reforge", "Rerolls until your stat shows up" },
+    smelt = { "Smelt", "Seals from materials, runes up to V" },
+    shop = { "Shop", "Pearls, Wayfarer and eggs, by itself" },
+    passive = { "Passive tree", "Copies a build to this account" },
+    trade = { "Trade", "Moves items through the Swap Dome" },
+}
+UIx.groups = {
+    { false, { "home" } },
+    { "Raid and Tower", { "director", "raid", "tower" } },
+    { "Bosses", { "afk", "sea", "rahu" } },
+    { "Mining", { "mine", "cave" } },
+    { "Workshop", { "bond", "reforge", "smelt", "shop", "passive", "trade" } },
+}
+
+startDirector = function()
+    if ExtraMods.afk then pcall(ExtraMods.afk.stop) end
+    setResume("director")
+    D.on = true
+    Hooks.director = true
+    D.want, D.candidate = nil, nil
+    log(string.format("started: %s%s%s%s", CFG.TOWER and "" or "raid only, ", CFG.MODE,
+        CFG.MODE == "party" and (" " .. CFG.ROLE) or "",
+        CFG.MODE == "party" and CFG.EFFICIENCY and " efficiency" or ""))
+end
+
+function UIx.stopDirector()
+    stopAll("Stopped by you.")
+    Hooks.userStop("director")
+    log("stopped")
+end
+
+function UIx.stopEverything()
+    Hooks.userStop(nil)
+    D.seaTrip = nil
+    D.shopAbort = true
+    if D.on then
+        stopAll("Stopped by you.")
+        log("stopped everything")
+    end
+    for _, module in pairs(UIx.modules) do
+        if type(module) == "table" and module.stop then pcall(module.stop, "Stopped by you.") end
+    end
+end
+
+-- Is this page's script on? (the AFK farm also while it is away on a sea trip)
+function UIx.isOn(name)
+    if name == "director" then return D.on end
+    if name == "afk" and D.seaTrip then return true end
+    if name == "sea" then
+        local sea = ExtraMods.sea
+        return isRunning(sea) and not (D.seaTrip or (sea.afk and sea.afk() == true))
+    end
+    return isRunning(UIx.modules[name])
+end
+
+-- Pages with a Start button. The others start inside the page (they need choices first).
+UIx.startable = { director = true, raid = true, tower = true, afk = true, sea = true, rahu = true, mine = true,
+    cave = true, passive = true }
+
+function UIx.toggle(name)
+    local module = UIx.modules[name]
+    if UIx.isOn(name) then
+        if name == "director" then return UIx.stopDirector() end
+        if MOVERS[name] then Hooks.userStop(name) end
+        if name == "afk" and D.seaTrip and ExtraMods.sea then
+            D.seaTrip = nil
+            ExtraMods.sea.stop()
+        end
+        module.stop("Stopped by you.")
+        return
+    end
+    if not UIx.startable[name] then return end
+    if name == "director" then
+        startDirector()
+    elseif name == "raid" then
+        module.start(baseZone() == RaidMod.floor2Zone and 2 or 1)
+    elseif name == "tower" then
+        if D.on then stopAll("Tower only.") end
+        Hooks.towerMode = (CFG.MODE == "party" and inParty()) and "party" or "solo"
+        Hooks.rejoinOnly = false
+        module.start()
+    else
+        if MOVERS[name] then D.seaTrip = nil end
+        module.start()
+    end
+end
+
+function UIx.press(fn, ...)
+    local ok, problem = pcall(fn, ...)
+    if not ok then
+        log("button error: " .. tostring(problem))
+        warn("[PE WINDOW] " .. tostring(problem))
+    end
+    pcall(UIx.refresh)
+end
+
+--------------------------------------------------------------------
+-- LEFT: THE PAGES BY NAME
+--------------------------------------------------------------------
+
+do
+    local side = makeBox(UIx.full, 0, 0, UIx.SIDE, UIx.HEIGHT, THEME.side)
+    round(side, 12)
+    -- Square right edge: only the outer corners of the window are round.
+    makeBox(side, UIx.SIDE - 12, 0, 12, UIx.HEIGHT, THEME.side)
+    for line, word in ipairs({ "PIXEL", "EMPIRE" }) do
+        makeText(side, word, 16, line * 17 - 5, UIx.SIDE - 20, 16, 13, THEME.gold).Font = Enum.Font.Arcade
+    end
+
+    local at = 56
+    for _, group in ipairs(UIx.groups) do
+        local names = {}
+        for _, name in ipairs(group[2]) do
+            if name == "home" or name == "director" or UIx.modules[name] then table.insert(names, name) end
+        end
+        if #names > 0 and group[1] then
+            makeText(side, group[1], 16, at + 5, UIx.SIDE - 24, 16, 11, THEME.muted)
+            at = at + 23
+        end
+        for _, name in ipairs(names) do
+            local row = makeButton(side, "", 8, at, UIx.SIDE - 16, 24, THEME.side, THEME.text)
+            local label = makeText(row, UIx.info[name][1], 20, 0, UIx.SIDE - 40, 24, 13, THEME.text)
+            local mark = makeBox(row, 8, 9, 6, 6, THEME.green)
+            mark.Visible = false
+            row.MouseButton1Click:Connect(function() UIx.open(name) end)
+            UIx.rows[name] = { row = row, label = label, mark = mark }
+            at = at + 25
+        end
+    end
+end
+
+--------------------------------------------------------------------
+-- TOP: NAME OF THE PAGE, START / STOP
+--------------------------------------------------------------------
+
+UIx.title = makeText(UIx.full, "", UIx.SIDE + 14, 10, 222, 20, 17, THEME.text, true)
+UIx.about = makeText(UIx.full, "", UIx.SIDE + 14, 31, 224, 16, 11, THEME.muted)
+UIx.action = makeButton(UIx.full, "Start", UIx.SIDE + W - 158, 13, 96, 32, THEME.gold, THEME.goldText)
+UIx.action.TextSize = 13
+UIx.action.MouseButton1Click:Connect(function() UIx.press(UIx.toggle, UIx.page()) end)
+UIx.minimize = makeButton(UIx.full, "-", UIx.SIDE + W - 54, 13, 28, 32, THEME.card, THEME.text)
+UIx.close = makeButton(UIx.full, "X", UIx.SIDE + W - 22, 13, 28, 32, THEME.card, THEME.muted)
+
+--------------------------------------------------------------------
+-- MIDDLE: THE PAGE (scrolls when it is longer than the window)
+--------------------------------------------------------------------
+
+UIx.pane = make("ScrollingFrame", UIx.full, {
+    Position = UDim2.fromOffset(UIx.SIDE, UIx.TOP),
+    Size = UDim2.fromOffset(W + 12, UIx.PANE_H),
     BackgroundTransparency = 1,
-    Active = true,
-})
-UIx.light = make("Frame", Header, {
-    Position = UDim2.fromOffset(14, 16),
-    Size = UDim2.fromOffset(8, 8),
-    BackgroundColor3 = THEME.muted,
     BorderSizePixel = 0,
+    ScrollBarThickness = 6,
+    ScrollBarImageColor3 = THEME.line,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    ClipsDescendants = true,
 })
-round(UIx.light, 4)
-makeText(Header, FULL and "Pixel Empire" or "Raid + Tower", 30, 0, 170, HEADER, 15, THEME.text, true)
-UIx.minimize = makeButton(Header, "-", W - 72, 7, 28, 26, THEME.card, THEME.muted)
-UIx.close = makeButton(Header, "X", W - 38, 7, 28, 26, THEME.card, THEME.muted)
 
-local Body = make("Frame", Main, {
-    Position = UDim2.fromOffset(0, HEADER + TABS),
-    Size = UDim2.fromOffset(W, 360),
-    BackgroundTransparency = 1,
-})
+local function newPage(name)
+    local page = make("Frame", UIx.pane, { Size = UDim2.fromOffset(W, 100), BackgroundTransparency = 1, Visible = false })
+    UIx.pages[name] = { frame = page, height = 100 }
+    return page
+end
+
+--------------------------------------------------------------------
+-- BOTTOM: WHAT RUNS NOW, STOP ALL
+--------------------------------------------------------------------
+
+do
+    local foot = make("Frame", UIx.full, { Position = UDim2.fromOffset(UIx.SIDE, UIx.HEIGHT - UIx.FOOT),
+        Size = UDim2.fromOffset(W + 12, UIx.FOOT), BackgroundTransparency = 1 })
+    makeBox(foot, 10, 0, W - 4, 1, THEME.line)
+    UIx.light = makeBox(foot, 14, 14, 6, 6, THEME.muted)
+    UIx.now = makeText(foot, "", 28, 8, W - 192, 18, 12, THEME.text, true)
+    UIx.where = makeText(foot, "", 28, 25, W - 192, 16, 11, THEME.muted)
+    UIx.size = makeButton(foot, "100%", W - 156, 10, 52, 28, THEME.card, THEME.muted)
+    UIx.size.TextSize = 11
+    UIx.stop = makeButton(foot, "Stop all", W - 98, 10, 104, 28, THEME.red, THEME.text)
+    UIx.stop.MouseButton1Click:Connect(function() UIx.press(UIx.stopEverything) end)
+    UIx.size.MouseButton1Click:Connect(function()
+        local nextSize = UIx.SIZES[1]
+        for _, size in ipairs(UIx.SIZES) do
+            if size > (D.winSize or 1) + 0.01 then nextSize = size break end
+        end
+        D.winSize = nextSize
+        saveSettings()
+        UIx.press(UIx.layout)
+    end)
+end
+
+-- The small bar.
+UIx.bar = make("Frame", Main, { Size = UDim2.fromOffset(UIx.BAR_W, UIx.BAR_H), BackgroundTransparency = 1, Visible = false })
+UIx.barLight = makeBox(UIx.bar, 12, 12, 6, 6, THEME.muted)
+UIx.barNow = makeText(UIx.bar, "", 26, 6, 166, 18, 12, THEME.text, true)
+UIx.barWhere = makeText(UIx.bar, "", 26, 23, 166, 16, 11, THEME.muted)
+UIx.barStop = makeButton(UIx.bar, "Stop", UIx.BAR_W - 132, 8, 60, 28, THEME.red, THEME.text)
+UIx.barStop.MouseButton1Click:Connect(function() UIx.press(UIx.stopEverything) end)
+UIx.barOpen = makeButton(UIx.bar, "Open", UIx.BAR_W - 66, 8, 58, 28, THEME.gold, THEME.goldText)
+
+--------------------------------------------------------------------
+-- PAGE: RAID + TOWER (the Director)
+--------------------------------------------------------------------
+
+local Body = newPage("director")
 
 -- Decision card.
 do
@@ -31570,8 +31805,8 @@ local y = 70 + 8 + #ROWS * 20 + 8
 
 local function makeSwitch(parent, sy, title, getText, onClick)
     local card = makeCard(parent, 10, sy, W - 20, 32)
-    local label = makeText(card, title, 12, 0, 170, 32, 12, THEME.text)
-    local switch = makeButton(card, "", W - 128, 4, 104, 24, THEME.line, THEME.text)
+    local label = makeText(card, title, 12, 0, W - 180, 32, 12, THEME.text)
+    local switch = makeButton(card, "", W - 156, 4, 128, 24, THEME.line, THEME.text)
     local function show()
         local text, on, color = getText()
         switch.Text = text
@@ -31582,6 +31817,7 @@ local function makeSwitch(parent, sy, title, getText, onClick)
     switch.MouseButton1Click:Connect(function()
         onClick()
         saveSettings()
+        UIx.press(UIx.layout)
         for _, other in ipairs(switches) do other.show() end
     end)
     local entry = { card = card, label = label, show = show }
@@ -31591,11 +31827,11 @@ end
 
 local function makeNumber(parent, sy, title, get, change)
     local card = makeCard(parent, 10, sy, W - 20, 32)
-    local label = makeText(card, title, 12, 0, 170, 32, 12, THEME.text)
-    local less = makeButton(card, "-", W - 128, 4, 28, 24, THEME.line, THEME.text)
-    local value = makeText(card, tostring(get()), W - 98, 0, 44, 32, 14, THEME.gold, true)
+    local label = makeText(card, title, 12, 0, W - 180, 32, 12, THEME.text)
+    local less = makeButton(card, "-", W - 156, 4, 36, 24, THEME.line, THEME.text)
+    local value = makeText(card, tostring(get()), W - 118, 0, 52, 32, 14, THEME.gold, true)
     value.TextXAlignment = Enum.TextXAlignment.Center
-    local more = makeButton(card, "+", W - 52, 4, 28, 24, THEME.line, THEME.text)
+    local more = makeButton(card, "+", W - 64, 4, 36, 24, THEME.line, THEME.text)
     less.MouseButton1Click:Connect(function() change(-1) value.Text = tostring(get()) saveSettings() end)
     more.MouseButton1Click:Connect(function() change(1) value.Text = tostring(get()) saveSettings() end)
     return { card = card, label = label }
@@ -31606,7 +31842,7 @@ makeSwitch(Body, y, "Auto Tower", function()
 end, function() CFG.TOWER = not CFG.TOWER end)
 y = y + 38
 
-makeSwitch(Body, y, "Raid first (leave Tower)", function()
+makeSwitch(Body, y, "Raid first (leave the Tower)", function()
     return CFG.RAID_FIRST and "ON" or "OFF", CFG.RAID_FIRST
 end, function() CFG.RAID_FIRST = not CFG.RAID_FIRST end)
 y = y + 38
@@ -31622,16 +31858,16 @@ local roleRow = makeSwitch(Body, y, "Role (party)", function()
 end, function() CFG.ROLE = CFG.ROLE == "guardian" and "raider" or "guardian" end)
 y = y + 38
 
-local effRow = makeSwitch(Body, y, "Efficiency (85/90/95/100)", function()
+local effRow = makeSwitch(Body, y, "Efficiency (floors 85, 90, 95, 100)", function()
     return CFG.EFFICIENCY and "ON" or "OFF", CFG.EFFICIENCY
 end, function() CFG.EFFICIENCY = not CFG.EFFICIENCY end)
 y = y + 38
 
-local idleRow = makeNumber(Body, y, "Tower after no raid (min)", function() return CFG.IDLE_MIN end,
+local idleRow = makeNumber(Body, y, "Tower after no raid (minutes)", function() return CFG.IDLE_MIN end,
     function(by) CFG.IDLE_MIN = math.clamp(CFG.IDLE_MIN + by, 1, 60) end)
 y = y + 38
 
-local commitRow = makeNumber(Body, y, "Solo: finish Tower from floor", function() return CFG.COMMIT_FLOOR end,
+local commitRow = makeNumber(Body, y, "Solo: finish the Tower from floor", function() return CFG.COMMIT_FLOOR end,
     function(by) CFG.COMMIT_FLOOR = math.clamp(CFG.COMMIT_FLOOR + by * 5, 5, 100) end)
 y = y + 38
 
@@ -31690,44 +31926,9 @@ do
     UIx.debugLog.Font = Enum.Font.Code
 end
 
-UIx.start = makeButton(Body, "Start", 10, y, W - 20, 42, THEME.gold, THEME.goldText)
-UIx.start.TextSize = 14
-
---==============================================================--
--- TABS
--- One window: this page, and the raid and Tower windows moved in as pages.
---==============================================================--
-
-local layout
-local TAB_NAMES = { "home", "director", "raid", "tower" }
-local TAB_TITLES = { home = "Home", director = FULL and "Auto" or "Director", raid = "Raid", tower = "Tower",
-    afk = "AFK", sea = "Sea", rahu = "Rahu", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Craft",
-    trade = "Trade", smelt = "Smelt", shop = "Shop", cave = "Cave" }
-local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
-for _, name in ipairs({ "afk", "sea", "rahu", "mine", "cave", "reforge", "passive", "bond", "smelt", "shop", "trade" }) do
-    if ExtraMods[name] then
-        table.insert(TAB_NAMES, name)
-        TAB_MODULES[name] = ExtraMods[name]
-    end
-end
-local pages = {}
-UIx.tabs = {}
-
-do
-    local gap = #TAB_NAMES > 11 and 2 or (#TAB_NAMES > 7 and 3 or (#TAB_NAMES > 4 and 4 or 6))
-    local width = math.floor((W - 20 - (#TAB_NAMES - 1) * gap) / #TAB_NAMES)
-    for index, name in ipairs(TAB_NAMES) do
-        local button = makeButton(Main, TAB_TITLES[name], 10 + (index - 1) * (width + gap), HEADER,
-            width, 26, THEME.card, THEME.text)
-        button.TextSize = #TAB_NAMES > 11 and 9 or (#TAB_NAMES > 7 and 10 or (#TAB_NAMES > 4 and 11 or 13))
-        button.MouseButton1Click:Connect(function()
-            D.tab = name
-            saveSettings()
-            layout()
-        end)
-        UIx.tabs[name] = button
-    end
-end
+--------------------------------------------------------------------
+-- PAGES OF THE OTHER SCRIPTS
+--------------------------------------------------------------------
 
 -- The loot list of the raid page opens beside this window.
 Hooks.placePanel = function(panel)
@@ -31738,13 +31939,13 @@ Hooks.placePanel = function(panel)
     if x < 0 then x = at.X + size.X + 8 end
     panel.Position = UDim2.fromOffset(x, at.Y + size.Y / 2)
 end
-table.insert(UIx.connections, Main:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
-    if UIx.panel and UIx.panel.Visible then Hooks.placePanel(UIx.panel) end
-end))
-table.insert(UIx.connections, Main:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-    if UIx.panel and UIx.panel.Visible then Hooks.placePanel(UIx.panel) end
-end))
+for _, property in ipairs({ "AbsolutePosition", "AbsoluteSize" }) do
+    table.insert(UIx.connections, Main:GetPropertyChangedSignal(property):Connect(function()
+        if UIx.panel and UIx.panel.Visible then Hooks.placePanel(UIx.panel) end
+    end))
+end
 
+UIx.PAGE_HEADER = 40 -- every script window starts with a header this high
 local function embed(name, module)
     local frame = type(module) == "table" and module.main
     if typeof(frame) ~= "Instance" then return end
@@ -31753,331 +31954,315 @@ local function embed(name, module)
         local child = frame:FindFirstChildOfClass(class)
         if child then child:Destroy() end
     end
+    local width, height = frame.Size.X.Offset, frame.Size.Y.Offset
+    -- Its cards (10 from the edge) become as wide as the cards of our own pages.
+    local scale = (W - 20) / (width - 20)
+    -- Its own big Start button: the one at the top does the same and never scrolls away.
+    if UIx.startable[name] and name ~= "raid" then
+        for _, button in ipairs(frame:GetDescendants()) do
+            if button:IsA("TextButton") and button.Text == "Start" then
+                button.Visible = false
+                if button.Size.X.Offset >= width - 20 then height = height - button.Size.Y.Offset - 8 end
+            end
+        end
+    end
+    -- The page cuts off the script's own header: name and buttons are at the top already.
+    -- It stays when it still holds a button (the raid page asking for Discord links).
+    local cut = UIx.PAGE_HEADER
+    for _, child in ipairs(frame:GetChildren()) do
+        if child:IsA("Frame") and child.Size.Y.Offset == UIx.PAGE_HEADER and child.Position.Y.Offset == 0 then
+            for _, button in ipairs(child:GetChildren()) do
+                if button:IsA("TextButton") and button.Visible then cut = 0 end
+            end
+        end
+    end
+    local page = newPage(name)
+    page.ClipsDescendants = true
+    UIx.pages[name].height = math.ceil((height - cut) * scale)
+    page.Size = UDim2.fromOffset(W, UIx.pages[name].height)
     frame.BackgroundTransparency = 1
     frame.AnchorPoint = Vector2.zero
-    local spot = UDim2.fromOffset(math.floor((W - frame.Size.X.Offset) / 2), HEADER + TABS - 6)
+    make("UIScale", frame, { Scale = scale })
+    local spot = UDim2.fromOffset(math.floor(10 - 10 * scale), -math.floor(cut * scale))
     frame.Position = spot
-    frame.Parent = Main
-    -- Its own header can still be dragged: the page stays where it is.
+    frame.Parent = page
+    frame.Visible = true
     table.insert(UIx.connections, frame:GetPropertyChangedSignal("Position"):Connect(function()
         if frame.Position ~= spot then frame.Position = spot end
     end))
-    pages[name] = frame
 end
-for name, module in pairs(TAB_MODULES) do
+for name, module in pairs(UIx.modules) do
     local ok, problem = pcall(embed, name, module)
-    if not ok then warn("[PE DIRECTOR] tab " .. name .. ": " .. tostring(problem)) end
+    if not ok then warn("[PE WINDOW] page " .. name .. ": " .. tostring(problem)) end
 end
 
---==============================================================--
--- HOME
--- The main buttons of every tab on one page.
---==============================================================--
-
-startDirector = function()
-    if ExtraMods.afk then pcall(ExtraMods.afk.stop) end
-    setResume("director")
-    D.on = true
-    Hooks.director = true
-    D.want, D.candidate = nil, nil
-    log(string.format("started: %s%s%s%s", CFG.TOWER and "" or "raid only, ", CFG.MODE,
-        CFG.MODE == "party" and (" " .. CFG.ROLE) or "",
-        CFG.MODE == "party" and CFG.EFFICIENCY and " efficiency" or ""))
-end
-
-local SEA_ROW = ((ExtraMods.sea or ExtraMods.mine) and 50 or 0) + (ExtraMods.cave and 50 or 0)
-local HOME_H = 438 + SEA_ROW
-local Home = make("Frame", Main, {
-    Position = UDim2.fromOffset(0, HEADER + TABS),
-    Size = UDim2.fromOffset(W, HOME_H),
-    BackgroundTransparency = 1,
-    Visible = false,
-})
-local home = { buttons = {} }
+--------------------------------------------------------------------
+-- PAGE: HOME
+--------------------------------------------------------------------
 
 do
+    local Home = newPage("home")
+    local tiles, settings, numbers = {}, {}, {}
     local half = math.floor((W - 28) / 2)
-    local quarter = math.floor((W - 20 - 16 - 24) / 4)
 
-    -- What runs now.
-    local card = makeCard(Home, 10, 0, W - 20, 78)
-    home.now = makeText(card, "Idle", 12, 7, W - 44, 18, 14, THEME.gold, true)
-    home.detail = makeText(card, "", 12, 27, W - 44, 46, 12, THEME.text)
-    home.detail.TextWrapped = true
-    home.detail.TextYAlignment = Enum.TextYAlignment.Top
-    home.detail.TextTruncate = Enum.TextTruncate.None
+    local card = makeCard(Home, 10, 0, W - 20, 62)
+    local now = makeText(card, "", 12, 7, W - 44, 18, 14, THEME.gold, true)
+    local detail = makeText(card, "", 12, 26, W - 44, 30, 12, THEME.text)
+    detail.TextWrapped = true
+    detail.TextYAlignment = Enum.TextYAlignment.Top
 
-    -- What this session brought in.
-    local session = makeCard(Home, 10, 86, W - 20, 46)
-    home.session1 = makeText(session, "", 12, 4, W - 44, 18, 12, THEME.text, true)
-    home.session2 = makeText(session, "", 12, 23, W - 44, 18, 11, THEME.muted)
-
-    -- A button that starts something, or stops it while it runs.
-    local function action(x, y, width, title, isOn, toggle, primary)
-        local button = makeButton(Home, title, x, y, width, 44, THEME.card, THEME.text)
-        button.TextSize = 13
-        button.TextWrapped = true
-        button.MouseButton1Click:Connect(function()
-            local ok, problem = pcall(toggle, isOn())
-            if not ok then warn("[PE HOME] " .. tostring(problem)) end
-            pcall(UIx.homeUpdate)
-        end)
-        table.insert(home.buttons, { button = button, title = title, isOn = isOn, primary = primary })
-        return button
+    -- One button per thing this account can do: press = start, press again = stop.
+    local count = 0
+    local function tile(title, about, isOn, toggle)
+        local column, line = count % 2, count // 2
+        count = count + 1
+        local button = makeButton(Home, "", 10 + column * (half + 8), 70 + line * 50, half, 44, THEME.card, THEME.text)
+        makeText(button, title, 12, 6, half - 70, 17, 13, THEME.text, true)
+        local sub = makeText(button, about, 12, 23, half - 24, 15, 11, THEME.muted)
+        local word = makeText(button, "Start", half - 56, 6, 44, 17, 11, THEME.gold, true)
+        word.TextXAlignment = Enum.TextXAlignment.Right
+        button.MouseButton1Click:Connect(function() UIx.press(toggle) end)
+        table.insert(tiles, { button = button, sub = sub, word = word, isOn = isOn, about = about })
     end
-
-    makeText(Home, "START", 14, 140, 200, 16, 11, THEME.muted, true)
-    local function setTower(on)
-        return function(running)
-            if running then
-                stopAll("Stopped from Home.")
-                Hooks.userStop("director")
-                log("stopped from Home")
-                return
-            end
-            CFG.TOWER = on
+    local function auto(title, about, tower)
+        tile(title, about, function() return D.on and CFG.TOWER == tower end, function()
+            if D.on and CFG.TOWER == tower then return UIx.stopDirector() end
+            CFG.TOWER = tower
             saveSettings()
             if not D.on then startDirector() end
-        end
+        end)
     end
-    action(10, 158, half, "Raid + Tower", function() return D.on and CFG.TOWER end, setTower(true), true)
-    action(18 + half, 158, half, "Raid only", function() return D.on and not CFG.TOWER end, setTower(false))
-    action(10, 208, half, "Tower only", function() return isRunning(TowerMod) and not D.on end, function(running)
-        if running then
-            Hooks.userStop("tower")
-            TowerMod.stop("Stopped from Home.")
-            return
-        end
-        if D.on then stopAll("Tower only, started from Home.") end
-        Hooks.towerMode = (CFG.MODE == "party" and inParty()) and "party" or "solo"
-        Hooks.rejoinOnly = false
-        TowerMod.start()
-    end)
-    if ExtraMods.afk then
-        -- On while it farms, and while it is away on a sea trip.
-        action(18 + half, 208, half, "AFK Farm", function() return isRunning(ExtraMods.afk) or D.seaTrip == true end,
-            function(running)
-                if running then
-                    Hooks.userStop("afk")
-                    if D.seaTrip and ExtraMods.sea then
-                        D.seaTrip = nil
-                        ExtraMods.sea.stop()
-                    end
-                    ExtraMods.afk.stop()
-                else
-                    ExtraMods.afk.start()
-                end
-            end)
+    auto("Raid + Tower", "Tower when no raid is open", true)
+    auto("Raid only", "Waits at the gate", false)
+    local function simple(name, title, about)
+        if not UIx.modules[name] then return end
+        tile(title, about, function() return UIx.isOn(name) and not (name == "tower" and D.on) end, function()
+            if name == "tower" and D.on then stopAll("Tower only.") end
+            UIx.toggle(name)
+        end)
     end
-    -- Sea bosses on their own (not as a trip of the AFK Farm), and mining.
-    local function solo(name, x, title, y, width)
-        local module = ExtraMods[name]
-        if not module then return end
-        -- The Sea page as the AFK Farm at the Aurelian spot shows as "AFK Farm".
-        action(x, y or 258, width or half, title, function()
-            return isRunning(module) and not (name == "sea" and (D.seaTrip or (module.afk and module.afk())))
-        end,
-            function(running)
-                if running then
-                    Hooks.userStop(name)
-                    module.stop()
-                else
-                    D.seaTrip = nil
-                    module.start()
-                end
-            end)
-    end
-    solo("sea", 10, "Sea bosses")
-    solo("mine", 18 + half, "Mining")
-    solo("cave", 10, "Mine cave (pickaxe)", 308, W - 20)
+    simple("tower", "Tower only", "Climbs and starts again")
+    simple("afk", "AFK farm", "EXP, and bosses when up")
+    simple("sea", "Sea bosses", "Tidegrave and Aurelian")
+    simple("rahu", "Rahu", "Ritual and Rahu only")
+    simple("mine", "Tidegrave ore", "Ore and Bond Stones")
+    simple("cave", "Mine cave", "Pickaxe upgrades, to floor 7")
+    local bottom = 70 + math.ceil(count / 2) * 50 + 2
 
-    -- Mode, role and efficiency.
-    makeText(Home, "SETTINGS", 14, 260 + SEA_ROW, 200, 16, 11, THEME.muted, true)
-    local settings = makeCard(Home, 10, 278 + SEA_ROW, W - 20, 56)
-    home.settings = {}
+    -- Settings that count for every mode.
+    local quarter = math.floor((W - 20 - 16 - 24) / 4)
+    local set = makeCard(Home, 10, bottom, W - 20, 56)
     local function setting(index, title, getText, onClick)
         local x = 8 + (index - 1) * (quarter + 8)
-        makeText(settings, title, x + 2, 4, quarter, 16, 11, THEME.muted)
-        local button = makeButton(settings, "", x, 22, quarter, 26, THEME.line, THEME.text)
+        makeText(set, title, x + 2, 4, quarter, 16, 11, THEME.muted)
+        local button = makeButton(set, "", x, 22, quarter, 26, THEME.line, THEME.text)
         button.MouseButton1Click:Connect(function()
             onClick()
             saveSettings()
-            for _, entry in ipairs(switches) do entry.show() end
-            pcall(UIx.homeUpdate)
+            UIx.press(UIx.layout)
         end)
-        table.insert(home.settings, { button = button, getText = getText })
+        table.insert(settings, { button = button, getText = getText })
     end
     setting(1, "Mode", function()
         return CFG.MODE == "party" and "PARTY" or "SOLO", CFG.MODE == "party" and THEME.green
     end, function() CFG.MODE = CFG.MODE == "party" and "solo" or "party" end)
-    setting(2, "Role", function()
-        if CFG.MODE ~= "party" then return CFG.ROLE == "guardian" and "Guardian" or "Raider" end
-        return CFG.ROLE == "guardian" and "GUARDIAN" or "RAIDER", CFG.ROLE == "guardian" and THEME.blue or THEME.gold
+    setting(2, "Role in party", function()
+        return CFG.ROLE == "guardian" and "GUARDIAN" or "RAIDER",
+            CFG.MODE == "party" and (CFG.ROLE == "guardian" and THEME.blue or THEME.gold)
     end, function() CFG.ROLE = CFG.ROLE == "guardian" and "raider" or "guardian" end)
     setting(3, "Efficiency", function()
         return CFG.EFFICIENCY and "ON" or "OFF", CFG.EFFICIENCY and CFG.MODE == "party" and THEME.green
     end, function() CFG.EFFICIENCY = not CFG.EFFICIENCY end)
-    setting(4, "Resume", function()
-        return CFG.RESUME and "ON" or "OFF", CFG.RESUME and THEME.green
+    setting(4, "After a reload", function()
+        return CFG.RESUME and "RESUME" or "WAIT", CFG.RESUME and THEME.green
     end, function()
         CFG.RESUME = not CFG.RESUME
         if not CFG.RESUME then D.resumeAt = nil end
     end)
+    bottom = bottom + 64
 
-    -- Tools.
-    makeText(Home, "TOOLS", 14, 342 + SEA_ROW, 200, 16, 11, THEME.muted, true)
-    local stopX, stopWidth = 10, W - 20
-    if ExtraMods.passive then
-        action(10, 360 + SEA_ROW, half, "Fill passive tree", function() return isRunning(ExtraMods.passive) end,
-            function(running)
-                if running then ExtraMods.passive.stop() else ExtraMods.passive.start() end
-            end)
-        stopX, stopWidth = 18 + half, half
+    -- What this session brought in.
+    local stats = makeCard(Home, 10, bottom, W - 20, 88)
+    for index, name in ipairs({ "Raids", "Gear", "Runes", "Bag", "Tower floors", "Bosses", "Ore", "Time running" }) do
+        local x, line = 12 + (index - 1) % 4 * 93, (index - 1) // 4
+        numbers[name] = makeText(stats, "0", x, 6 + line * 40, 90, 18, 14, THEME.text, true)
+        makeText(stats, name, x, 23 + line * 40, 90, 15, 11, THEME.muted)
     end
-    local stopEverything = makeButton(Home, "Stop everything", stopX, 360 + SEA_ROW, stopWidth, 44, THEME.red, THEME.text)
-    stopEverything.TextSize = 13
-    stopEverything.MouseButton1Click:Connect(function()
-        Hooks.userStop(nil)
-        D.seaTrip = nil
-        D.shopAbort = true
-        if D.on then
-            stopAll("Stopped from Home.")
-            log("stopped from Home")
-        end
-        for _, module in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.passive,
-            ExtraMods.reforge, ExtraMods.bond, ExtraMods.rahu, ExtraMods.smelt, ExtraMods.cave }) do
-            if type(module) == "table" and module.stop then pcall(module.stop, "Stopped from Home.") end
-        end
-        pcall(UIx.homeUpdate)
-    end)
-    local hint = makeText(Home, ExtraMods.passive and "Fill uses the focus chosen in the Tree tab. Everything else is in the other tabs."
-        or "Everything else is in the other tabs.", 14, 410 + SEA_ROW, W - 28, 28, 11, THEME.muted)
-    hint.TextWrapped = true
+    bottom = bottom + 96
+
+    if ExtraMods.passive then
+        UIx.tree = makeButton(Home, "", 10, bottom, half, 32, THEME.card, THEME.text)
+        UIx.tree.MouseButton1Click:Connect(function() UIx.press(UIx.toggle, "passive") end)
+    end
+    makeText(Home, "Right Ctrl hides or shows this.", ExtraMods.passive and 20 + half or 14, bottom,
+        half - 8, 32, 11, THEME.muted)
+    UIx.pages.home.height = bottom + 40
+    Home.Size = UDim2.fromOffset(W, UIx.pages.home.height)
 
     UIx.homeUpdate = function()
-        if not Home.Visible then return end
         local running = runningText()
         local resumeIn = D.resumeAt and D.resume and math.max(0, math.ceil(D.resumeAt - os.clock()))
-        local NAMES = { director = CFG.TOWER and "Raid + Tower" or "Raid only", raid = "Raid",
-            tower = "Tower only", afk = "AFK Farm", sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu",
-            cave = "Mine cave" }
         if resumeIn and not running then
-            home.now.Text = string.format("Resuming %s in %ds", NAMES[D.resume] or D.resume, resumeIn)
-            home.now.TextColor3 = THEME.blue
+            now.Text = string.format("Resuming %s in %d s", (UIx.info[D.resume] or { D.resume })[1], resumeIn)
+            now.TextColor3 = THEME.blue
         else
-            home.now.Text = running or "Idle"
-            home.now.TextColor3 = running and THEME.green or THEME.gold
+            now.Text = running or "Nothing runs"
+            now.TextColor3 = running and THEME.green or THEME.gold
         end
-
-        local s = D.stats
-        local bag = D.bag
-        local bagText = bag.size > 0 and string.format("bag %d/%d", bag.used, bag.size) or "bag --"
-        home.session1.Text = string.format("Raids %d  |  Gear %d  |  Runes %d  |  %s",
-            s.raids or 0, s.gear or 0, s.runes or 0, bagText)
-        home.session1.TextColor3 = bag.size > 0 and bag.used / bag.size >= CFG.BAG_WARN and THEME.red or THEME.text
-        local busy = math.floor(D.busyTime)
-        home.session2.Text = string.format("Tower %d runs, %d floors, %d deaths%s%s%s  |  ran %d:%02d:%02d",
-            s.towerRuns or 0, s.floors or 0, s.deaths or 0, s.best and (", best " .. s.best) or "",
-            ExtraMods.afk and string.format("  |  AFK %d bosses", s.bosses or 0) or "",
-            ExtraMods.sea and string.format("  |  sea %d%s, ore %d", s.seaKills or 0,
-                ((s.wyrm or 0) + (s.rahuWyrm or 0)) > 0
-                    and string.format(" (Wyrm %d)", (s.wyrm or 0) + (s.rahuWyrm or 0)) or "",
-                (s.seaOres or 0) + (s.mineOres or 0) + (s.rahuOres or 0) + (s.caveOres or 0)) or "",
-            busy // 3600, busy // 60 % 60, busy % 60)
-
         local open, sim = gateOpen()
-        local raidsBusy = raidBusy()
-        local inTower = baseZone() == "Tower"
-        local floor = inTower and myFloor() or nil
-        local where = baseZone() .. (floor and (", floor " .. floor) or "")
-        home.detail.Text = string.format("%s | gate %s | raids %s\n%s", where,
-            open and (sim and "open (sim)" or "open") or "closed",
-            raidsBusy and "busy" or string.format("%d/%d", math.min(streak(), 99), CFG.BUSY_COUNT),
-            D.on and D.reason or "Pick what to run below.")
+        detail.Text = string.format("Raid gate %s, raids %s.\n%s",
+            open and (sim and "open (simulated)" or "open") or "closed", raidBusy() and "busy" or "not busy",
+            D.on and D.reason or (running and "" or "Press one of the buttons below to start."))
 
-        for _, entry in ipairs(home.buttons) do
+        for _, entry in ipairs(tiles) do
             local on = entry.isOn()
-            entry.button.Text = on and ("Stop " .. string.lower(entry.title)) or entry.title
-            entry.button.BackgroundColor3 = on and THEME.red or (entry.primary and THEME.gold or THEME.card)
-            entry.button.TextColor3 = (entry.primary and not on) and THEME.goldText or THEME.text
+            entry.button.BackgroundColor3 = on and THEME.greenDark or THEME.card
+            entry.word.Text = on and "Stop" or "Start"
+            entry.word.TextColor3 = on and THEME.red or THEME.gold
+            entry.sub.Text = on and "Running" or entry.about
+            entry.sub.TextColor3 = on and THEME.green or THEME.muted
         end
-        for _, entry in ipairs(home.settings) do
+        for _, entry in ipairs(settings) do
             local text, color = entry.getText()
             entry.button.Text = text
             entry.button.BackgroundColor3 = color or THEME.line
             entry.button.TextColor3 = color and THEME.goldText or THEME.text
         end
+
+        local s, bag, busy = D.stats, D.bag, math.floor(D.busyTime)
+        numbers.Raids.Text = tostring(s.raids or 0)
+        numbers.Gear.Text = tostring(s.gear or 0)
+        numbers.Runes.Text = tostring(s.runes or 0)
+        numbers.Bag.Text = bag.size > 0 and string.format("%d/%d", bag.used, bag.size) or "--"
+        numbers.Bag.TextColor3 = bag.size > 0 and bag.used / bag.size >= CFG.BAG_WARN and THEME.red or THEME.text
+        numbers["Tower floors"].Text = tostring(s.floors or 0)
+        numbers.Bosses.Text = tostring((s.bosses or 0) + (s.seaKills or 0) + (s.rahuWyrm or 0))
+        numbers.Ore.Text = tostring((s.seaOres or 0) + (s.mineOres or 0) + (s.rahuOres or 0) + (s.caveOres or 0))
+        numbers["Time running"].Text = string.format("%d:%02d:%02d", busy // 3600, busy // 60 % 60, busy % 60)
+        if UIx.tree then
+            local on = isRunning(ExtraMods.passive)
+            UIx.tree.Text = on and "Stop filling the tree" or "Fill passive tree"
+            UIx.tree.BackgroundColor3 = on and THEME.red or THEME.card
+        end
     end
 end
 
-layout = function()
-    local tab = (D.tab == "home" or D.tab == "director" or pages[D.tab]) and D.tab or "home"
-    local startY = y + (CFG.DEBUG and DEBUG_HEIGHT or 0)
+--------------------------------------------------------------------
+-- LAYOUT AND REFRESH
+--------------------------------------------------------------------
+
+function UIx.page() return UIx.pages[D.tab] and D.tab or "home" end
+
+function UIx.open(name)
+    D.tab = name
+    saveSettings()
+    UIx.pane.CanvasPosition = Vector2.zero
+    UIx.press(UIx.layout)
+end
+
+-- Inside the screen, whatever was dragged, resized or opened.
+function UIx.keepInside()
+    local screen, size = Gui.AbsoluteSize, UIx.scale.Scale
+    if screen.X <= 0 or screen.Y <= 0 then return end
+    local width, height = Main.Size.X.Offset * size, Main.Size.Y.Offset * size
+    if not D.winX or not D.winY then -- first time: right side, in the middle
+        D.winX, D.winY = screen.X - width - 16, (screen.Y - height) / 2
+    end
+    local spot = UDim2.fromOffset(math.floor(math.clamp(D.winX, 0, math.max(0, screen.X - width))),
+        math.floor(math.clamp(D.winY, 0, math.max(0, screen.Y - height))))
+    if Main.Position ~= spot then Main.Position = spot end
+end
+
+function UIx.layout()
+    local tab, small = UIx.page(), D.winSmall == true
+    UIx.pages.director.height = y + (CFG.DEBUG and DEBUG_HEIGHT or 0) + 8
     DebugCard.Visible = CFG.DEBUG
-    UIx.start.Position = UDim2.fromOffset(10, startY)
-    Body.Size = UDim2.fromOffset(W, startY + 42 + 10)
-    local height = HEADER + TABS + startY + 42 + 10
-    if tab == "home" then
-        height = HEADER + TABS + HOME_H + 10
-    elseif tab ~= "director" then
-        height = HEADER + TABS - 6 + pages[tab].Size.Y.Offset + 4
-    end
-    Body.Visible = tab == "director" and not UIx.minimized
-    Home.Visible = tab == "home" and not UIx.minimized
-    for name, frame in pairs(pages) do frame.Visible = name == tab and not UIx.minimized end
-    for name, button in pairs(UIx.tabs) do
-        local module = TAB_MODULES[name]
-        local busy = name == "director" and D.on
-        if module then
-            local ok, on = pcall(module.running)
-            busy = ok and on
-        end
-        local active = name == tab
-        button.Visible = name == "home" or name == "director" or pages[name] ~= nil
-        button.BackgroundColor3 = active and THEME.gold or THEME.card
-        button.TextColor3 = active and THEME.goldText or (busy and THEME.green or THEME.text)
-    end
-    if UIx.panel and (tab ~= "raid" or UIx.minimized) then UIx.panel.Visible = false end
-    Main.Size = UDim2.fromOffset(W, UIx.minimized and HEADER or height)
-    local camera = workspace.CurrentCamera
-    local screen = camera and camera.ViewportSize.Y or 0
-    if screen > 0 then Scale.Scale = math.clamp((screen - 32) / height, 0.5, 1) end
-    local party = CFG.MODE == "party"
-    local tower = CFG.TOWER
+    Body.Size = UDim2.fromOffset(W, UIx.pages.director.height)
+
+    for name, page in pairs(UIx.pages) do page.frame.Visible = name == tab end
+    UIx.pane.CanvasSize = UDim2.fromOffset(0, UIx.pages[tab].height + 8)
+    UIx.title.Text, UIx.about.Text = UIx.info[tab][1], UIx.info[tab][2]
+    if UIx.panel and (tab ~= "raid" or small) then UIx.panel.Visible = false end
+
+    UIx.full.Visible, UIx.bar.Visible = not small, small
+    local width, height = small and UIx.BAR_W or UIx.WIDTH, small and UIx.BAR_H or UIx.HEIGHT
+    Main.Size = UDim2.fromOffset(width, height)
+    local screen, wanted = Gui.AbsoluteSize, D.winSize or 1
+    local fit = screen.X > 0 and math.min((screen.X - 12) / width, (screen.Y - 12) / height) or 1
+    UIx.scale.Scale = math.max(0.4, math.min(small and math.min(1, wanted) or wanted, fit))
+    UIx.size.Text = string.format("%d%%", math.floor(UIx.scale.Scale * 100 + 0.5))
+    UIx.keepInside()
+
+    local party, tower = CFG.MODE == "party", CFG.TOWER
     roleRow.label.TextColor3 = party and tower and THEME.text or THEME.muted
     effRow.label.TextColor3 = party and tower and THEME.text or THEME.muted
     commitRow.label.TextColor3 = tower and not party and not CFG.RAID_FIRST and THEME.text or THEME.muted
     idleRow.label.TextColor3 = tower and THEME.text or THEME.muted
 end
 
-UIx.start.MouseButton1Click:Connect(function()
-    if D.on then
-        stopAll("Stopped by you.")
-        Hooks.userStop("director")
-        log("stopped")
-    else
-        startDirector()
+-- Start / Stop button, marks in the list, bottom line, small bar.
+function UIx.refresh()
+    local tab, running = UIx.page(), runningText()
+    for name, entry in pairs(UIx.rows) do
+        local active, on = name == tab, name ~= "home" and UIx.isOn(name)
+        entry.row.BackgroundColor3 = active and THEME.line or THEME.side
+        entry.label.TextColor3 = active and THEME.gold or (on and THEME.green or THEME.text)
+        entry.mark.Visible = on
     end
-end)
+    local on = tab ~= "home" and UIx.isOn(tab)
+    UIx.action.Visible = tab ~= "home" and tab ~= "shop" and (on or UIx.startable[tab] == true)
+    UIx.action.Text = on and "Stop" or "Start"
+    UIx.action.BackgroundColor3 = on and THEME.red or THEME.gold
+    UIx.action.TextColor3 = on and THEME.text or THEME.goldText
 
-UIx.minimize.MouseButton1Click:Connect(function()
-    UIx.minimized = not UIx.minimized
-    Body.Visible = not UIx.minimized
-    UIx.minimize.Text = UIx.minimized and "+" or "-"
-    layout()
-end)
+    local bag = D.bag
+    local floor = baseZone() == "Tower" and myFloor() or nil
+    local where = baseZone() .. (floor and (" floor " .. floor) or "")
+        .. (bag.size > 0 and string.format(", bag %d/%d", bag.used, bag.size) or "")
+    local full = bag.size > 0 and bag.used / bag.size >= CFG.BAG_WARN
+    for _, set in ipairs({ { UIx.now, UIx.where, UIx.light }, { UIx.barNow, UIx.barWhere, UIx.barLight } }) do
+        set[1].Text = running or "Nothing runs"
+        set[1].TextColor3 = running and THEME.text or THEME.muted
+        set[2].Text = where
+        set[2].TextColor3 = full and THEME.red or THEME.muted
+        set[3].BackgroundColor3 = running and THEME.green or THEME.muted
+    end
+    for _, button in ipairs({ UIx.stop, UIx.barStop }) do
+        button.BackgroundColor3 = running and THEME.red or THEME.card
+        button.TextColor3 = running and THEME.text or THEME.muted
+    end
+    UIx.stroke.Color = running and THEME.green or THEME.line
+    if tab == "home" then UIx.homeUpdate() end
+end
 
-UIx.close.MouseButton1Click:Connect(function()
-    Gui:Destroy()
-end)
+function UIx.setSmall(small)
+    -- The right edge stays where it is.
+    local before = Main.Position.X.Offset + Main.Size.X.Offset * UIx.scale.Scale
+    D.winSmall = small
+    UIx.layout()
+    D.winX = before - Main.Size.X.Offset * UIx.scale.Scale
+    UIx.keepInside()
+    saveSettings()
+end
+UIx.minimize.MouseButton1Click:Connect(function() UIx.press(UIx.setSmall, true) end)
+UIx.barOpen.MouseButton1Click:Connect(function() UIx.press(UIx.setSmall, false) end)
+UIx.close.MouseButton1Click:Connect(function() Gui:Destroy() end)
+
+table.insert(UIx.connections, UIS.InputBegan:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.RightControl and not UIS:GetFocusedTextBox() then
+        Gui.Enabled = not Gui.Enabled
+        if UIx.panel and not Gui.Enabled then UIx.panel.Visible = false end
+    end
+end))
+table.insert(UIx.connections, Gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() pcall(UIx.layout) end))
 
 do
-    -- V3.7: the whole window drags, not only its header. A press on a button, a text box
-    -- or a scrolling list does what it always did; anywhere else in the window drags it.
-    local dragInput, dragStart, startPosition
-    local function inside(obj, x, y)
+    -- The whole window drags (V3.7), not only its top. A press on a button, a text box,
+    -- a list or the scroll bar does what it always did; with a finger the page scrolls.
+    local dragInput, dragStart, startX, startY
+    local function inside(obj, x, top)
         local at, size = obj.AbsolutePosition, obj.AbsoluteSize
-        return x >= at.X and y >= at.Y and x <= at.X + size.X and y <= at.Y + size.Y
+        return x >= at.X and top >= at.Y and x <= at.X + size.X and top <= at.Y + size.Y
     end
     local function shown(obj)
         while obj and obj ~= Main do
@@ -32086,24 +32271,28 @@ do
         end
         return obj == Main
     end
-    local function overControl(x, y)
+    local function overControl(x, top, touch)
+        local inPane = shown(UIx.pane) and inside(UIx.pane, x, top)
+        if inPane then
+            local edge = UIx.pane.AbsolutePosition.X + UIx.pane.AbsoluteSize.X
+            if touch or x > edge - 12 * UIx.scale.Scale then return true end
+        end
         for _, obj in ipairs(Main:GetDescendants()) do
-            if (obj:IsA("GuiButton") or obj:IsA("TextBox") or obj:IsA("ScrollingFrame"))
-                and inside(obj, x, y) and shown(obj) then
+            if (obj:IsA("GuiButton") or obj:IsA("TextBox") or (obj:IsA("ScrollingFrame") and obj ~= UIx.pane))
+                and inside(obj, x, top) and (inPane or not obj:IsDescendantOf(UIx.pane)) and shown(obj) then
                 return true
             end
         end
         return false
     end
     table.insert(UIx.connections, UIS.InputBegan:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1
-            and input.UserInputType ~= Enum.UserInputType.Touch then
-            return
-        end
+        local touch = input.UserInputType == Enum.UserInputType.Touch
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and not touch then return end
         if not Gui.Enabled or not Main.Visible then return end
-        local x, y = input.Position.X, input.Position.Y
-        if not inside(Main, x, y) or overControl(x, y) then return end
-        dragInput, dragStart, startPosition = input, input.Position, Main.Position
+        local x, top = input.Position.X, input.Position.Y
+        if not inside(Main, x, top) or overControl(x, top, touch) then return end
+        dragInput, dragStart = input, input.Position
+        startX, startY = Main.Position.X.Offset, Main.Position.Y.Offset
     end))
     table.insert(UIx.connections, UIS.InputChanged:Connect(function(input)
         if not dragInput then return end
@@ -32112,24 +32301,24 @@ do
             return
         end
         local delta = input.Position - dragStart
-        Main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+        D.winX, D.winY = startX + delta.X, startY + delta.Y
+        UIx.keepInside()
     end))
     table.insert(UIx.connections, UIS.InputEnded:Connect(function(input)
+        if not dragInput then return end
         if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
             dragInput = nil
+            D.winX, D.winY = Main.Position.X.Offset, Main.Position.Y.Offset
+            saveSettings()
         end
     end))
 end
 
 local function display()
-    layout()
-    pcall(UIx.homeUpdate)
+    UIx.layout()
+    UIx.refresh()
+    if D.winSmall or UIx.page() ~= "director" then return end
     for _, entry in ipairs(switches) do entry.show() end
-    UIx.light.BackgroundColor3 = D.on and THEME.green or THEME.muted
-    UIx.start.Text = D.on and "Stop" or "Start"
-    UIx.start.BackgroundColor3 = D.on and THEME.red or THEME.gold
-    UIx.start.TextColor3 = D.on and THEME.text or THEME.goldText
 
     if D.on then
         local want = D.want and string.upper(D.want) or "..."
@@ -32188,7 +32377,7 @@ Gui.Destroying:Connect(function()
     if Respawn.conn then Respawn.conn:Disconnect() end
     for _, connection in ipairs(UIx.connections) do connection:Disconnect() end
     -- The raid and Tower modules clean up when their own windows go.
-    for _, module in pairs(TAB_MODULES) do
+    for _, module in pairs(UIx.modules) do
         pcall(function() module.gui:Destroy() end)
     end
     saveSettings()
@@ -32220,4 +32409,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.0" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.2" or "Auto Raid + Tower V1.3") .. " loaded")
