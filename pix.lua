@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.2
+-- PIXEL EMPIRE | ALL IN ONE V5.3
+-- V5.3: Mine cave V1.2 (back to Flint as soon as one upgrade can be paid, new perk order, blast
+-- rocks looked for much farther, floor AUTO counts the blast rocks left). Auto discard: the
+-- website page Discard picks item kinds; the script throws them away about once a minute.
 -- Window (V5.2): pages by name on the left in groups, Start / Stop of the page at the top,
 -- what runs + Stop all at the bottom of every page, small bar (-), size button, place and
 -- size remembered, Right Ctrl hides / shows. Page names: Auto = Raid + Tower, Mine =
@@ -39,7 +42,7 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
---   Cave    : Auto Mine Cave V1.1 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
+--   Cave    : Auto Mine Cave V1.2 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
 --             upgrades the pickaxe by itself (switch), digs with your other accounts on the
 --             server, lights blast rocks and runs. Bond Stones are never used; the element
 --             ores CVE1_* (tier 2) and CVE2_* (tier 3) only with their switch. Log:
@@ -91,7 +94,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.2"
+    local VERSION = "All in One V5.3"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -26550,7 +26553,11 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.1
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.2
+-- V1.2: Back to Flint as soon as ONE upgrade can be paid (V1.1 waited until all expected tries
+--       of a 60% enhance were in the bag). Perk order worked out again. Measures whether a rock
+--       hit by two accounts drops for both (log "shared rocks", page, website) and then digs
+--       together or spread out. RUSH: opens the floors down to 7 once, from pickaxe tier RUSH on.
 -- V1.1: Floor AUTO counts stairs that are found already as a short walk (it still added the
 --       time to look for them) and says on the page why it stays on a floor. Pickaxe
 --       tier 1-3: back to Flint for every enhance it can pay (at most every 7 min).
@@ -26633,14 +26640,15 @@ local CONFIG = {
     PETS = true,               -- digger pets: free dig mode while in the Mine
 
     FLINT = { x = 1304, y = 1002 },    -- in reach of Flint and of the Mine entrance
-    TRIP_STEPS = 4, TRIP_EVERY = 1500, -- back to Flint for this many enhances, not more often
+    RUSH = 0,                  -- from this pickaxe tier on: first down to floor 7 (0 = never)
     REQUEST_GAP = 0.6,         -- between two pickaxe requests (the game wants 0.5)
     BLAST_CELLS = 4,           -- radius of a blast
     BLAST_SAFE = 4.75,         -- stay this many cells away (from the middle of the blast rock)
     TARGET_LIMIT = 45,         -- no progress on a target for this long: another one
-    SEARCH_CELLS = 3500,       -- cells looked at per search
-    SEARCH_TIME = 90,          -- seconds of digging + walking a target may cost
-    WALK_SHARE = 0.35,         -- how much of a walk counts for one plain rock
+    BLAST_BLOCKS = 35, BLAST_SECONDS = 75, -- one blast: blocks it breaks, time to get to it
+    SEARCH_CELLS = 9000,       -- cells looked at per search
+    SEARCH_TIME = 300,         -- seconds of digging + walking a target may cost
+    WALK_SHARE = 1,            -- how much of a walk counts for one plain rock
     CREW_NEAR = 0.35,          -- a rock another account is nearer to counts this much
     CREW_FIND = 0.35,          -- the same for blast rocks, chests and ore (it is gone when we come)
     FLOOR_AGAIN = 300,         -- seconds before AUTO thinks about the floor again
@@ -26656,8 +26664,8 @@ local CONFIG = {
 
 -- Best perk first (estimated from the numbers in Config.Pickaxes.PERK: extra drops or
 -- extra digging per hour).
-local PERK_ORDER = { PK01 = "ABC", PK02 = "ACB", PK03 = "CBA", PK04 = "CAB", PK05 = "BAC", PK06 = "CBA",
-    PK07 = "BCA", PK08 = "BAC", PK09 = "ABC", PK10 = "BAC" }
+local PERK_ORDER = { PK01 = "ABC", PK02 = "ACB", PK03 = "BCA", PK04 = "CBA", PK05 = "BAC", PK06 = "CBA",
+    PK07 = "BCA", PK08 = "ABC", PK09 = "ACB", PK10 = "BAC" }
 
 -- What one ore of each band is worth (Common .. Legendary), before the needs of the pickaxe.
 local BAND_WORTH = { 1, 2.5, 8, 25, 120 }
@@ -27357,7 +27365,7 @@ end
 -- PICKAXE: buy, enhance, raise the tier
 --==============================================================--
 
-local Pick = { askedAt = -math.huge, tripAt = -math.huge, steps = 0, history = {}, blockedUntil = 0 }
+local Pick = { askedAt = -math.huge, steps = 0, history = {}, blockedUntil = 0 }
 
 function Pick.gear() return type(Store.data) == "table" and Store.data.mineGear or nil end
 function Pick.mats() return type(Store.data) == "table" and type(Store.data.mats) == "table" and Store.data.mats or {} end
@@ -27612,15 +27620,11 @@ function Pick.wantTrip()
         return Enh.best(Pick.gear()) ~= nil or Pick.have(Enh.F3) >= Enh.BUY.n, "no pickaxe"
     end
     if not CONFIG.AUTO then return false end
-    local steps, tier = Pick.ahead()
-    if tier then return true, "a new tier is ready" end
-    -- Low tiers mine near the entrance: the walk is short, so go for every single enhance.
-    local low = Pickaxes.tierOf(Pick.worn().id) <= 3
-    if steps >= (low and 1 or CONFIG.TRIP_STEPS)
-        and os.clock() - Pick.tripAt > (low and 420 or CONFIG.TRIP_EVERY) then
-        return true, steps .. " enhances are ready"
-    end
-    return false
+    local kind, cost = Pick.nextStep(Pick.worn())
+    if not kind then return false end
+    local _, missing, locked = Pick.plan(Pick.mats(), cost)
+    if #missing > 0 or #locked > 0 then return false end
+    return true, kind == "up" and "a new tier can be paid" or string.format("+%d can be paid", (Pick.worn().p or 0) + 1)
 end
 
 -- For the window and the website: the next step, what it costs, and what is locked.
@@ -28168,6 +28172,8 @@ function Plan.search(options)
     local others = goal and {} or Crew.others()
     local index, count = 1, 1
     if not goal then index, count = Crew.place() end
+    local together = Plan.together and Plan.together() == true
+    if together then index, count = 1, 1 end -- no spreading out
     local angle = (index - 1) / math.max(1, count) * math.pi * 2
     local ax, ay = math.cos(angle), math.sin(angle)
 
@@ -28218,7 +28224,9 @@ function Plan.search(options)
                 local factor = 1
                 for _, other in ipairs(others) do
                     local theirs = math.sqrt((other.x - x)^2 + (other.y - y)^2)
-                    if theirs < mine - 12 then
+                    if together then
+                        if theirs < 3 * B then factor = factor * 1.6 end -- the same rock pays all of us
+                    elseif theirs < mine - 12 then
                         factor = factor * (special and CONFIG.CREW_FIND or CONFIG.CREW_NEAR)
                     elseif theirs < 4 * B then
                         factor = factor * 0.7
@@ -28347,12 +28355,31 @@ end
 -- Which floor (switch AUTO)
 --------------------------------------------------------------------
 
+-- Blast rocks still standing on a floor (as far as we know; the game puts them there anew
+-- with every reset). One blast breaks about 35 blocks whatever the pickaxe is.
+Plan.booms = {}
+function Plan.boomsLeft(floor)
+    local S = Grid.S
+    if floor == S.f then
+        local left = 0
+        for _, c in ipairs(S.G.booms) do if not Grid.isOpen(c) then left = left + 1 end end
+        Plan.booms[floor] = { epoch = S.epoch, n = left }
+        return left
+    end
+    local known = Plan.booms[floor]
+    if known and known.epoch == S.epoch then return known.n end
+    local total = 0
+    for _, n in ipairs(MC.floorCfg(floor).explosives) do total = total + n end
+    return total
+end
+
 -- Seconds until everything the pickaxe misses is found on this floor (math.huge = never).
-function Plan.floorTime(floor, needs, rec)
+function Plan.floorTime(floor, needs, rec, count)
     local cfg, ring, worst = MC.floorCfg(floor), 4, 0
     local dirt = cfg.dirt[ring]
     local block = dirt * math.max(1, Grid.secondsFor(MC.blockHp(floor, MAT.DIRT), rec))
         + (1 - dirt) * math.max(1, Grid.secondsFor(MC.blockHp(floor, MAT.STONE), rec)) + 0.4
+    local booms = CONFIG.BLAST and Plan.boomsLeft(floor) / math.max(1, count or 1) or 0
     for _, need in ipairs(needs) do
         local share, fresh, old = 0, Drops.NEW_BY[need.band] or {}, Drops.CV1[need.band] or {}
         for id in pairs(need.ids) do
@@ -28364,8 +28391,14 @@ function Plan.floorTime(floor, needs, rec)
                 end
             end
         end
-        local rate = (1 - cfg.nodrop[ring]) * (cfg.bandW[ring][need.band] or 0) / 100 * share / block
-        worst = math.max(worst, rate > 0 and need.n / rate or math.huge)
+        local each = (1 - cfg.nodrop[ring]) * (cfg.bandW[ring][need.band] or 0) / 100 * share
+        local blast = booms * CONFIG.BLAST_BLOCKS * each -- what our share of the blasts gives
+        local seconds = math.huge
+        if each > 0 then
+            seconds = need.n <= blast and need.n / blast * booms * CONFIG.BLAST_SECONDS
+                or booms * CONFIG.BLAST_SECONDS + (need.n - blast) * block / each
+        end
+        worst = math.max(worst, seconds)
     end
     return worst
 end
@@ -28379,6 +28412,12 @@ function Plan.floor()
         for floor = CONFIG.FLOOR, 1, -1 do if Plan.floorOk(floor) then return floor end end
         return CONFIG.FLOOR
     end
+    -- Once: open every floor. After that the lift goes to floor 7 and stairs up lead to 6, 5, 4.
+    if CONFIG.RUSH > 0 and (S.deep or 1) < MC.FLOORS and S.f < MC.FLOORS and Pickaxes.tierOf(Pick.worn().id) >= CONFIG.RUSH then
+        Plan.goal, Plan.goalAt = MC.FLOORS, -math.huge
+        Plan.why = "AUTO: opening the floors down to 7, once."
+        return MC.FLOORS
+    end
     local known = next(S.stairs) ~= nil
     local plus = Pick.signature() .. S.f .. tostring(known) -- think again when stairs show up
     if Plan.goal and Plan.floorOk(Plan.goal) and Plan.goalFor == plus
@@ -28390,7 +28429,7 @@ function Plan.floor()
     local best, bestTime
     for floor = 1, MC.FLOORS do
         if Plan.floorOk(floor) then
-            local seconds = #needs > 0 and Plan.floorTime(floor, needs, rec) or 0
+            local seconds = #needs > 0 and Plan.floorTime(floor, needs, rec, count) or 0
             local deep = math.max(S.deep or 1, S.f)
             for down = deep, floor - 1 do -- floors we still have to find the stairs of
                 if down == S.f and known then
@@ -28466,9 +28505,29 @@ end
 --==============================================================--
 
 local Loot = { items = 0, bands = { 0, 0, 0, 0, 0 }, byId = {}, blocks = 0, last = nil, recent = {}, startedAt = nil,
-    own = { mine = 0, others = 0, shared = 0, noHit = 0 }, brokeAt = {} }
+    own = { mine = 0, others = 0, shared = 0, noHit = 0 }, brokeAt = {}, answer = {}, both = { yes = 0, no = 0 } }
+
+-- A rock we hit too was broken by another account: does the server tell us a drop (or
+-- "nothing") for it as well? That message only goes to the players who get the rock.
+function Loot.judge(cell)
+    task.delay(1.5, function()
+        if Loot.answer[cell] then Loot.both.yes = Loot.both.yes + 1 else Loot.both.no = Loot.both.no + 1 end
+        local both = Loot.both
+        if both.yes + both.no == 10 or (both.yes + both.no) % 100 == 0 then
+            Log.add(string.format("shared rocks: %d gave us a drop roll too, %d did not", both.yes, both.no))
+        end
+    end)
+end
+
+-- true: a rock hit together pays everybody. false: only the one who breaks it. nil: not known yet.
+function Loot.sharing()
+    local both = Loot.both
+    if both.yes + both.no < 10 then return nil end
+    return both.yes >= both.no
+end
 
 function Loot.gain(item, count, cell)
+    if cell then Loot.answer[cell] = true end
     Loot.items = Loot.items + count
     Loot.byId[item] = (Loot.byId[item] or 0) + count
     local band = Drops.bandOf(item)
@@ -28513,13 +28572,16 @@ local function onMessage(message)
                     Loot.own.mine = Loot.own.mine + 1
                 elseif Dig.hitAt[c] then
                     Loot.own.others = Loot.own.others + 1
+                    if by and by ~= 0 and os.clock() - Dig.hitAt[c] < 15 then Loot.judge(c) end
                 end
             end
         end
     elseif kind == "sp" and tonumber(message.c) and (tonumber(message.st) or 0) >= 2 then
         Loot.specAt = Loot.specAt or {}
         Loot.specAt[message.c] = tostring(message.kind) .. " " .. tostring(message.band or "")
-    elseif kind == "g" and running and not message.none and type(message.i) == "string" then
+    elseif kind == "g" and running and message.none then
+        if message.c then Loot.answer[message.c] = true end
+    elseif kind == "g" and running and type(message.i) == "string" then
         Loot.gain(message.i, tonumber(message.n) or 1, message.c)
     elseif kind == "st" or kind == "rg" or kind == "lift" then
         Log.add("server: " .. Log.describe(message))
@@ -28532,6 +28594,8 @@ if CaveFast then
     end)
 end
 
+Plan.together = Loot.sharing
+
 --==============================================================--
 -- ONE STEP IN THE MINE
 --==============================================================--
@@ -28542,7 +28606,7 @@ local function floorName(floor) return string.format("floor %d (%s)", floor, MC.
 
 function Cave.reset()
     Dig.path, Dig.boomOk, Dig.lit, Dig.hitAt = nil, nil, {}, {}
-    Loot.brokeAt, Loot.specAt = {}, {}
+    Loot.brokeAt, Loot.specAt, Loot.answer = {}, {}, {}
     Plan.current, Plan.skip = nil, {}
     Tunnel.path, Tunnel.doneS, Tunnel.fails, Tunnel.lookedS = nil, nil, {}, nil
     Walk.steps, Walk.goal, Walk.sideUntil = nil, nil, nil
@@ -28752,26 +28816,6 @@ function Cave.leave()
     if Walk.to(exit, 10) then Travel.gateGo(MC.HOME) end
 end
 
--- Does the game take a pickaxe upgrade away from Flint? Asked once a session: saves the trips.
-function Cave.remote()
-    if Pick.remote == false or not CONFIG.AUTO or os.clock() - (Pick.remoteAt or -math.huge) < 15 then return end
-    Pick.remoteAt = os.clock()
-    local kind, cost = Pick.nextStep(Pick.worn())
-    if kind ~= "enh" and kind ~= "up" then return end
-    local _, missing, locked = Pick.plan(Pick.mats(), cost)
-    if #missing > 0 or #locked > 0 then return end
-    local first = Pick.remote == nil
-    Dig.path = nil
-    Walk.stop()
-    setStatus("Upgrading", "Trying it from here.")
-    local tries = 0
-    while running and tries < 30 and Pick.step() do tries = tries + 1 end
-    if first then
-        Pick.remote = tries > 0
-        Log.add("upgrades away from Flint: " .. (Pick.remote and "work, no trips needed" or "refused, trips to Town"))
-    end
-end
-
 function Cave.step()
     local S = CaveView.state()
     if not S or not S.ready then
@@ -28796,10 +28840,6 @@ function Cave.step()
         Cave.checkedAt = os.clock()
         if not Cave.leaving then
             local go, why = Pick.wantTrip()
-            if go and Pick.worn() and Pick.remote ~= false then
-                Cave.remote()
-                go, why = Pick.wantTrip()
-            end
             if go then
                 Cave.leaving = why
                 Plan.current = nil
@@ -28818,8 +28858,6 @@ function Cave.step()
         task.wait(1)
         return
     end
-    Cave.remote()
-
     local goal = Plan.floor()
     if goal < S.f then
         setStatus("Going up", "To floor " .. goal .. ".")
@@ -28854,7 +28892,6 @@ local function townStep()
     if done then return end
     if why == "waiting for the game data" then return task.wait(0.5) end
     Pick.why = why
-    Pick.tripAt = os.clock()
     if string.find(why, "refused", 1, true) then
         State.refused = (State.refused or 0) + 1
         if State.refused < 3 then
@@ -29013,7 +29050,7 @@ local function report()
         floor = S and S.f or nil, resetIn = S and S.endsAt and math.max(0, math.floor(S.endsAt - workspace:GetServerTimeNow())) or nil,
         deep = S and S.deep or Cave.deep, goal = running and Plan.goal or nil,
         seals = seals, ores = ores, history = Pick.history, pets = #Pets.list(),
-        got = { items = Loot.items, blocks = Loot.blocks, bands = Loot.bands, blasts = Dig.blasts,
+        got = { items = Loot.items, blocks = Loot.blocks, bands = Loot.bands, blasts = Dig.blasts, shared = Loot.sharing(), both = Loot.both,
             perHour = math.floor(Loot.perHour()), seconds = Loot.startedAt and math.floor(os.clock() - Loot.startedAt) or 0 },
     }
     if S and S.ready then Cave.deep = S.deep end
@@ -29359,7 +29396,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.1 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.2 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -30049,6 +30086,63 @@ do
     pcall(function() Web.ItemText = require(Client:WaitForChild("UI", 5):WaitForChild("ItemText", 5)) end)
     pcall(function() Web.Assets = require(Shared:WaitForChild("Assets", 5)) end)
     pcall(function() Web.BagTabs = require(Shared.Config:FindFirstChild("BagTabs")) end)
+    pcall(function() Web.Forge = require(Shared.Config:FindFirstChild("CaveForge")) end)
+    pcall(function() Web.Brooches = require(Shared.Config:FindFirstChild("Brooches")) end)
+end
+
+-- GOD outfits of Flint's Forge (V5.3, website page Mine): for every GOD outfit this class can
+-- wear, what it costs and what is in the bag. The set needs 10 Divine Cores; cores still
+-- missing count as the ores Flint forges one from (CaveForge.CORES forge list, no swaps).
+-- progress = share of all pieces in hand, like the game's own forge progress.
+function Web.godSets(data)
+    local Forge = Web.Forge
+    if type(Forge) ~= "table" or type(Forge.SETS_OF) ~= "table" or type(data) ~= "table" then return nil end
+    local mats = type(data.mats) == "table" and data.mats or {}
+    local function have(id) return math.max(0, math.floor(tonumber(mats[id]) or 0)) end
+    local function name(id)
+        local ok, text = pcall(Forge.nameOf, id, "en", Web.Items)
+        return ok and type(text) == "string" and text or tostring(id)
+    end
+    local list = {}
+    for _, set in ipairs(Forge.SETS_OF.GOD or {}) do
+        local fits = false
+        pcall(function() fits = Forge.fits(set, data.class) end)
+        if fits then
+            local needs, gold = Forge.needsSet(set)
+            local want, order = {}, {}
+            local function add(id, n)
+                if not want[id] then want[id] = 0 table.insert(order, id) end
+                want[id] = want[id] + n
+            end
+            local coreNeed, coreGold = 0, 0
+            for _, entry in ipairs(needs) do
+                if entry[1] == set.core then coreNeed = entry[2] else add(entry[1], entry[2]) end
+            end
+            local cores = have(set.core)
+            local missingCores = math.max(0, coreNeed - cores)
+            local core = Forge.core(set.core)
+            if core and missingCores > 0 then
+                for _, entry in ipairs(core.forge or {}) do add(entry[1], entry[2] * missingCores) end
+                coreGold = (tonumber(core.gold) or 0) * missingCores
+            end
+            local total, got, rows = coreNeed, math.min(cores, coreNeed), {}
+            for _, id in ipairs(order) do
+                local n, h = want[id], have(id)
+                total, got = total + n, got + math.min(n, h)
+                table.insert(rows, { id = id, name = name(id), need = n, have = h })
+            end
+            local owned = 0
+            pcall(function() owned = Forge.owned(data, set) end)
+            local brooch = Web.Brooches and Web.Brooches.BY_SET and Web.Brooches.BY_SET[set.set]
+            table.insert(list, {
+                set = set.set, name = brooch and type(brooch.name) == "table" and brooch.name.en or set.set, owned = owned > 0,
+                cores = cores, coreNeed = coreNeed, coreName = name(set.core),
+                gold = (tonumber(gold) or 0) + coreGold, goldHave = math.floor(tonumber(data.gold) or 0),
+                pct = total > 0 and math.floor(got / total * 1000 + 0.5) / 10 or 0, need = rows,
+            })
+        end
+    end
+    return list
 end
 
 -- 12-18 patch: which bag tab an item or a material sits in, or nil (older game).
@@ -30505,6 +30599,109 @@ function Web.runCommands()
 end
 
 --------------------------------------------------------------------
+-- AUTO DISCARD (V5.3, website page Discard, 013_discard.sql)
+-- The answer to a report carries the rules: { kind = "mat" | "gear", key, keep }. About once a
+-- minute the bag is checked and what matches is thrown away with the game's own request:
+-- Store.act("discard", { id, n }) for a material (all but `keep`), { uid } for equipment
+-- (matched by name without "+N"). Never: locked, worn or GOD items, pets, capsules, the
+-- materials in DISCARD_NEVER, nor while a trade runs. Thrown away = gone, nothing back.
+-- Each discard goes to the site as an event of kind "discard".
+--------------------------------------------------------------------
+
+local DISCARD_NEVER = { FaanF3 = true, FaanG1 = true, LockStone = true, MemoryShard = true, MemorySliver = true,
+    AuraRadianceCore = true, AuraMendStone = true, KingsSeal = true, HeroSeal = true, ReforgeStone = true }
+Web.discard, Web.discardAt, Web.discardBusy, Web.discardSaid = nil, 0, false, nil
+
+function Web.setDiscard(list)
+    local rules = { mat = {}, gear = {}, count = 0 }
+    for _, rule in ipairs(list) do
+        if type(rule) == "table" and type(rule.key) == "string" and (rule.kind == "mat" or rule.kind == "gear") then
+            rules[rule.kind][rule.key] = math.max(0, math.floor(tonumber(rule.keep) or 0))
+            rules.count = rules.count + 1
+        end
+    end
+    local said = tostring(rules.count)
+    if said ~= Web.discardSaid then
+        Web.discardSaid = said
+        log("website: " .. rules.count .. " auto discard rules")
+    end
+    Web.discard = rules
+end
+
+local function gearName(item)
+    local name = ""
+    pcall(function() name = Web.ItemUtil.displayName(item, "en") or "" end)
+    return (string.gsub(string.gsub(name, "^%+%d+%s*", ""), "^%s*(.-)%s*$", "%1"))
+end
+
+-- What the rules want thrown away now: list of { args, key, name, n }.
+function Web.discardList()
+    local rules, data = Web.discard, Store.data
+    local list = {}
+    if not rules or rules.count == 0 or type(data) ~= "table" then return list end
+    for key, keep in pairs(rules.mat) do
+        local have = math.floor(tonumber(type(data.mats) == "table" and data.mats[key]) or 0)
+        if not DISCARD_NEVER[key] and have > keep then
+            local name = key
+            pcall(function() name = englishName(Web.Items.STACK[key].name) or key end)
+            table.insert(list, { args = { id = key, n = have - keep }, key = key, name = name, n = have - keep })
+        end
+    end
+    if next(rules.gear) then
+        local worn = {}
+        for _, uid in pairs(type(data.equip) == "table" and data.equip or {}) do worn[tostring(uid)] = true end
+        for uid, item in pairs(type(data.items) == "table" and data.items or {}) do
+            if #list >= 40 then break end
+            if type(item) == "table" and not item.lock and not worn[tostring(uid)] and tostring(item.r) ~= "GOD"
+                and type(item.b) == "table" and item.b.g ~= "pet" then
+                local capsule = false
+                pcall(function() capsule = Web.ItemUtil.isCapsule(item) end)
+                local name = not capsule and gearName(item) or ""
+                if name ~= "" and rules.gear[name] then
+                    table.insert(list, { args = { uid = uid }, key = name, name = name, n = 1, uid = uid })
+                end
+            end
+        end
+    end
+    return list
+end
+
+-- Called from tick: once a minute, in its own thread.
+function Web.discardStep()
+    local now = os.clock()
+    if Web.discardBusy or D.dry or now - Web.discardAt < 60 or not Web.discard or Web.discard.count == 0 then return end
+    if isRunning(ExtraMods.trade) then return end
+    Web.discardAt = now
+    local list = Web.discardList()
+    if #list == 0 then return end
+    Web.discardBusy = true
+    task.spawn(function()
+        local done, byKey = 0, {}
+        for _, entry in ipairs(list) do
+            local ok, accepted, answer = pcall(Store.act, "discard", entry.args)
+            if ok and accepted then
+                done = done + entry.n
+                local sum = byKey[entry.key] or { name = entry.name, n = 0 }
+                sum.n = sum.n + entry.n
+                byKey[entry.key] = sum
+            elseif not Web.discardWarned then
+                Web.discardWarned = true
+                log("auto discard: " .. entry.name .. " refused: " .. tostring(ok and answer or accepted))
+            end
+            task.wait(0.3)
+        end
+        for key, sum in pairs(byKey) do
+            pcall(Hooks.event, { kind = "discard", id = key, name = sum.name, n = sum.n })
+        end
+        if done > 0 then
+            log(string.format("auto discard: threw away %d (%d kinds)", done, #list))
+            Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3) -- new bag list soon
+        end
+        Web.discardBusy = false
+    end)
+end
+
+--------------------------------------------------------------------
 -- SALVAGE FROM THE WEBSITE
 -- The website sends one "salvage" command per item. They are broken down
 -- together with the game's own salvage request, in batches of SMITH.batch.
@@ -30779,6 +30976,8 @@ function Web.step()
     local tree = Web.treeRunes(data)
     body.treeRunes = tree
     body.pets = Web.petList(data)
+    local okGod, god = pcall(Web.godSets, data)
+    if okGod and god then body.godset = god end
     if ExtraMods.shop and ExtraMods.shop.config then
         local ok, config = pcall(ExtraMods.shop.config)
         if ok and type(config) == "table" then body.shop = config end
@@ -30878,6 +31077,9 @@ function Web.step()
                         end
                     end
                 end
+            end
+            if read and type(reply) == "table" and type(reply.discard) == "table" then
+                Web.setDiscard(reply.discard)
             end
             if read and type(reply) == "table" and type(reply.needIcons) == "table" then
                 for _, name in ipairs(reply.needIcons) do
@@ -31399,6 +31601,11 @@ local function tick(dt)
     if not broke and not D.salvageWarned then
         D.salvageWarned = true
         log("website salvage error: " .. tostring(problem4))
+    end
+    local thrown, problem8 = pcall(Web.discardStep)
+    if not thrown and not D.discardWarned then
+        D.discardWarned = true
+        log("auto discard error: " .. tostring(problem8))
     end
     local cut, problem2 = pcall(Web.iconStep)
     if not cut and not D.iconWarned then
@@ -32409,4 +32616,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.2" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.3" or "Auto Raid + Tower V1.3") .. " loaded")
