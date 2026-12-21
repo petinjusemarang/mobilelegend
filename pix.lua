@@ -1,5 +1,5 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.0
+-- PIXEL EMPIRE | ALL IN ONE V5.1
 -- Every script in one window, one tab each:
 --   Home    : the main buttons (start raid / tower / both / AFK / sea / mining, party settings, fill tree)
 --   Auto    : the Director (raid + Tower, solo or party, Auto Tower ON/OFF)
@@ -35,6 +35,13 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
+--   Cave    : Auto Mine Cave V1.0 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
+--             upgrades the pickaxe by itself (switch), digs with your other accounts on the
+--             server, lights blast rocks and runs. Bond Stones are never used; the element
+--             ores CVE1_* (tier 2) and CVE2_* (tier 3) only with their switch. Log:
+--             minecave_log.txt. Another page started in the Mine: walks out to Town first.
+--             Website: page Mine (body.cave), switches from there (command "cave").
+--             Window 470 wide for 15 tabs.
 -- Roman Port way home (V4.8): in Ruined Roman Port every page walks to the statue fountain
 -- (640,672) and, once in reach, asks rpBack (back to Town) at once; waystoneTown every 4th try.
 -- V4.9: still there after 10 s at the statue: through the gate to Gilded Glass (O4) and home by
@@ -80,7 +87,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.0"
+    local VERSION = "All in One V5.1"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -26537,7 +26544,2817 @@ return {
 }
 end)()
 
-local ExtraMods = { afk = AfkMod, sea = SeaMod, rahu = RahuMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod, trade = TradeMod, smelt = SmeltMod, shop = ShopMod }
+local CaveMod = (function()
+--==============================================================--
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.0
+-- The Mine under Flint in Town (zones MC1, MC1F2 .. MC1F7), 12-21 patch.
+--
+-- What it does, in this order:
+--   1. Town, Flint: no pickaxe = buys one (1 Silver FAAN). A better one owned = wears it.
+--   2. Switch "Auto upgrade": enhances to +10 and raises the tier, again and again, as long
+--      as the materials are there. Perks: takes the better one (PERK_ORDER).
+--   3. Goes into the Mine, takes the lift to its deepest floor, looks for stairs with the
+--      other accounts and farms the target floor (AUTO = the floor that gives what the next
+--      upgrade misses; floor 7 when nothing is missing).
+--   4. Back to Flint when a new tier can be paid (or several enhances).
+--
+-- ORE THAT NEEDS PERMISSION. Bond Stones (I, II, III) are never used: no pickaxe needs them.
+-- "any Rare ore" and "any Epic ore" also accept the Tidegrave element ores CVE1_* (ore
+-- tier 2) and CVE2_* (ore tier 3), the ingredients of the Bond Stones. Both are locked
+-- until you turn on their switch. The server itself chooses what an "any" cost takes
+-- (biggest stack first), so before every upgrade the script makes the same plan as the
+-- server (PickaxeEnh.plan) and does not press when a locked ore is in it.
+--
+-- Team (1-8 accounts on the same server): no messages needed. Every account knows the
+-- same map (MineGen.pub), so all of them dig the same tunnel to ring 4 (hits of all add
+-- up), then spread out: a rock nearer to another account counts less. Stairs found by one
+-- are open for everybody on the floor.
+--
+-- Blast rocks: one hit, 1 s fuse, radius 4 cells, 50% HP + burn. Only lit when a safe place
+-- outside the radius (chain included) can be reached in time; runs away from every fuse.
+--
+-- Protocol (Client.MineCave): MineCave:FireServer("h", cell) one swing per own interval;
+-- ("fl", {k="down", c=stair}) / {k="up"} / {k="top"} / {k="lift", f=deepest}.
+-- Requests: mineBuy, mineEnh, minePerk, mineUp, mineSpd, mineSpdPick; act mineBest.
+--
+-- What happened is saved in minecave_log.txt (the executor's workspace folder).
+-- Do not run it together with another walking script.
+--==============================================================--
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local VIM = game:GetService("VirtualInputManager")
+local UIS = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local Player = Players.LocalPlayer
+local Client = Player:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+local Me = require(Client:WaitForChild("Me"))
+local Store = require(Client:WaitForChild("Store"))
+local World = require(Client:WaitForChild("World"))
+local Entities = require(Client:WaitForChild("Entities"))
+local Net = require(Shared.Net)
+local CaveView = require(Client:WaitForChild("MineCave"))
+local PerkView = require(Client:WaitForChild("MinePerkView"))
+local MC = require(Shared.Config.MineCave)
+local Pickaxes = require(Shared.Config.Pickaxes)
+local Enh = require(Shared.Config.PickaxeEnh)
+local Drops = require(Shared.Config.MineDrops)
+local PickText = require(Shared.Config.PickaxeText)
+local Items = require(Shared.Config.Items)
+local Classes = require(Shared.Config.Classes)
+
+local MAT, B = MC.MAT, MC.B
+local CaveEvent = Net.event("MineCave")
+local CaveFast
+pcall(function() CaveFast = Net.unreliable("MineCaveU") end)
+
+--==============================================================--
+-- CONFIG
+--==============================================================--
+
+local CONFIG = {
+    AUTO = true,               -- upgrade the pickaxe by itself
+    FLOOR = 0,                 -- 0 = AUTO, 1-7 = always this floor
+    USE_RARE = false,          -- permission: element ore CVE1_* (ore tier 2)
+    USE_EPIC = false,          -- permission: element ore CVE2_* (ore tier 3)
+    BLAST = true,              -- light blast rocks
+    SPEED = false,             -- re-roll the swing speed of a tier 10 pickaxe (Silver + gold)
+    PETS = true,               -- digger pets: free dig mode while in the Mine
+
+    FLINT = { x = 1304, y = 1002 },    -- in reach of Flint and of the Mine entrance
+    TRIP_STEPS = 4, TRIP_EVERY = 1500, -- back to Flint for this many enhances, not more often
+    REQUEST_GAP = 0.6,         -- between two pickaxe requests (the game wants 0.5)
+    BLAST_CELLS = 4,           -- radius of a blast
+    BLAST_SAFE = 4.75,         -- stay this many cells away (from the middle of the blast rock)
+    TARGET_LIMIT = 45,         -- no progress on a target for this long: another one
+    SEARCH_CELLS = 3500,       -- cells looked at per search
+    SEARCH_TIME = 90,          -- seconds of digging + walking a target may cost
+    WALK_SHARE = 0.35,         -- how much of a walk counts for one plain rock
+    CREW_NEAR = 0.35,          -- a rock another account is nearer to counts this much
+    CREW_FIND = 0.35,          -- the same for blast rocks, chests and ore (it is gone when we come)
+    FLOOR_AGAIN = 300,         -- seconds before AUTO thinks about the floor again
+
+    MOVE_INTERVAL = 0.05,
+    LOOP_TIMEOUT = 15,         -- loop silent for this long: restart it
+    AXIS_DEADZONE = 2.5,
+    CELL = 16,                 -- size of a path finding square (outside the Mine)
+    BODY = 6,                  -- our radius for path finding
+    STUCK_TIME = 1.5,
+    SPRINT = true,             -- dash on long straight walks (outside the Mine)
+}
+
+-- Best perk first (estimated from the numbers in Config.Pickaxes.PERK: extra drops or
+-- extra digging per hour).
+local PERK_ORDER = { PK01 = "ABC", PK02 = "ACB", PK03 = "CBA", PK04 = "CAB", PK05 = "BAC", PK06 = "CBA",
+    PK07 = "BCA", PK08 = "BAC", PK09 = "ABC", PK10 = "BAC" }
+
+-- What one ore of each band is worth (Common .. Legendary), before the needs of the pickaxe.
+local BAND_WORTH = { 1, 2.5, 8, 25, 120 }
+local BAND_NAMES = { "Common", "Uncommon", "Rare", "Epic", "Legendary" }
+
+--==============================================================--
+-- SETTINGS, STATE AND LOG
+--==============================================================--
+
+local Settings = { file = "pe_minecave_" .. Player.UserId .. ".json",
+    keys = { auto = "AUTO", rare = "USE_RARE", epic = "USE_EPIC", blast = "BLAST", speed = "SPEED", pets = "PETS" } }
+
+function Settings.load()
+    pcall(function()
+        if not isfile(Settings.file) then return end
+        local saved = HttpService:JSONDecode(readfile(Settings.file))
+        for key, name in pairs(Settings.keys) do
+            if type(saved[key]) == "boolean" then CONFIG[name] = saved[key] end
+        end
+        if tonumber(saved.floor) then CONFIG.FLOOR = math.clamp(math.floor(tonumber(saved.floor)), 0, MC.FLOORS) end
+    end)
+end
+
+function Settings.table()
+    local out = { floor = CONFIG.FLOOR }
+    for key, name in pairs(Settings.keys) do out[key] = CONFIG[name] end
+    return out
+end
+
+function Settings.save()
+    pcall(function() writefile(Settings.file, HttpService:JSONEncode(Settings.table())) end)
+end
+
+Settings.load()
+
+local running = false
+local session = 0
+local stage, status = "Stopped", "Press Start. It walks to Flint by itself."
+local heldKeys = {}
+local keyCodes = { W = Enum.KeyCode.W, A = Enum.KeyCode.A, S = Enum.KeyCode.S, D = Enum.KeyCode.D }
+local UI = { connections = {}, minimized = false }
+
+local Log = { lines = {}, changed = false, savedAt = 0, startedAt = os.clock() }
+
+function Log.describe(value, depth)
+    depth = depth or 0
+    if type(value) == "string" then return string.format("%q", value) end
+    if type(value) ~= "table" then return tostring(value) end
+    if depth >= 5 then return "{...}" end
+    local parts = {}
+    for key, item in pairs(value) do
+        if key ~= "th" then table.insert(parts, tostring(key) .. "=" .. Log.describe(item, depth + 1)) end
+    end
+    table.sort(parts)
+    return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+function Log.add(text)
+    if #Log.lines >= 4000 then table.remove(Log.lines, 1) end
+    table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    Log.changed = true
+end
+
+function Log.save(now)
+    if not Log.changed or (not now and os.clock() - Log.savedAt < 10) then return end
+    Log.changed, Log.savedAt = false, os.clock()
+    pcall(writefile, "minecave_log.txt", table.concat(Log.lines, "\n"))
+end
+
+local function setStatus(newStage, text)
+    if newStage ~= stage then Log.add("stage: " .. newStage .. " | " .. tostring(text or "")) end
+    stage, status = newStage, text or ""
+end
+
+--==============================================================--
+-- PLAYER DATA
+--==============================================================--
+
+local function baseZone(zone)
+    return string.match(tostring(zone or ""), "^[^#]+") or "UNKNOWN"
+end
+
+local function getZone()
+    return baseZone(Me.zone or Store.zone)
+end
+
+local function getPosition()
+    return tonumber(Me.x), tonumber(Me.y)
+end
+
+local function distanceTo(x, y)
+    local px, py = getPosition()
+    if not px or not py then return math.huge end
+    return math.sqrt((x - px)^2 + (y - py)^2)
+end
+
+local function place()
+    return string.format("%s (%.0f, %.0f)", tostring(Me.zone or Store.zone),
+        tonumber(Me.x) or 0, tonumber(Me.y) or 0)
+end
+
+--==============================================================--
+-- VIRTUAL WASD
+--==============================================================--
+
+local function holdKey(name, state)
+    if heldKeys[name] == state then return end
+    heldKeys[name] = state
+    pcall(function() VIM:SendKeyEvent(state, keyCodes[name], false, game) end)
+end
+
+-- The bridge walk (Travel.lane) steers with the game's touch stick (Me.touch, analog):
+-- every other move takes it back.
+local function clearTouch()
+    if Me.touchByScript then
+        Me.touchByScript = nil
+        pcall(function() Me.touch = Vector2.zero end)
+    end
+end
+
+local function releaseKeys()
+    clearTouch()
+    for name in pairs(keyCodes) do holdKey(name, false) end
+end
+
+local function forceReleaseKeys()
+    heldKeys = {}
+    releaseKeys()
+end
+
+local function moveToward(dx, dy)
+    clearTouch()
+    local horizontal = math.abs(dx) > CONFIG.AXIS_DEADZONE
+    local vertical = math.abs(dy) > CONFIG.AXIS_DEADZONE
+    holdKey("A", horizontal and dx < 0)
+    holdKey("D", horizontal and dx > 0)
+    holdKey("W", vertical and dy < 0)
+    holdKey("S", vertical and dy > 0)
+end
+
+--==============================================================--
+-- PATH FINDING (same as the AFK script)
+-- A* over the game's own collision map, in the eight WASD directions.
+--==============================================================--
+
+--==============================================================--
+-- SPRINT (dash while walking)
+-- On a long straight piece of the path the dash skill of the class (E/R/Q,
+-- e.g. the Ranger's roll) and the game's dodge roll (Space) carry us further
+-- than walking. Only along the path the path finder found, and never past its
+-- next corner, so a dash does not end in a wall. Sprint.allowed() says when
+-- (not while fighting: then Space and the dash are kept for dodging).
+--==============================================================--
+
+local Sprint = { skills = 0, rolls = 0, skillAt = 0, rollAt = 0, busyUntil = 0, mods = nil }
+
+function Sprint.allowed() return true end
+
+function Sprint.modules()
+    if Sprint.mods ~= nil then return Sprint.mods end
+    local ok, mods = pcall(function()
+        return {
+            input = require(Client:WaitForChild("Input", 2)),
+            ui = require(Client:WaitForChild("UI", 2)),
+            skills = require(Shared.Config.Skills),
+            classes = require(Shared.Config.Classes),
+            units = require(Shared.Units),
+        }
+    end)
+    if ok then
+        pcall(function() mods.avatar = require(Client:FindFirstChild("Avatar")) end)
+        Sprint.mods = mods
+    else
+        Sprint.mods = false
+        Log.add("sprint: dash skill not usable: " .. tostring(mods))
+    end
+    return Sprint.mods
+end
+
+-- The dash skill of our class when it can be used now: { slot, distance }, or nil.
+function Sprint.skill()
+    local mods = Sprint.modules()
+    if not mods then return nil end
+    local found, ready
+    local ok, problem = pcall(function()
+        local data = Store.data or {}
+        local class = mods.classes.list[data.class or "Novice"]
+        for _, slot in ipairs({ "E", "R", "Q" }) do
+            local id = (mods.avatar and mods.avatar.skillFor(slot)) or (class and class.skills[slot])
+            local skill = id and mods.skills.list[id]
+            if skill and skill.kind == "dash" then
+                found = { slot = slot, id = id, mana = tonumber(skill.mana) or 0,
+                    distance = mods.units.s(skill.distance or 16) * (tonumber(Player:GetAttribute("DashMult")) or 1) }
+                break
+            end
+        end
+        if found then
+            local vitals = data.vitals
+            ready = mods.ui.slotOpen(found.slot) and mods.ui.skillReady(found.slot)
+                and not (vitals and tonumber(vitals.mp) and vitals.mp < found.mana)
+        end
+    end)
+    if not ok and not Sprint.warned then
+        Sprint.warned = true
+        Log.add("sprint: " .. tostring(problem))
+    end
+    if found and Sprint.skillId ~= found.id then
+        Sprint.skillId = found.id
+        Log.add(string.format("sprint: dash skill %s on %s, %.0f far", tostring(found.id), found.slot, found.distance))
+    end
+    return ready and found or nil
+end
+
+-- Called by Nav.go while it walks from (px, py) straight to the corner (cx, cy).
+-- keep: how far from the corner the dash must end (the arrive distance at the goal).
+function Sprint.step(px, py, cx, cy, keep)
+    if not CONFIG.SPRINT then return end
+    local now = os.clock()
+    if now < Sprint.busyUntil or Me.dead or World.loading then return end
+    local dx, dy = cx - px, cy - py
+    local length = math.sqrt(dx * dx + dy * dy)
+    local room = length - math.max(keep or 0, 12)
+    if room < 50 then return end
+    local okAllowed, allowed = pcall(Sprint.allowed)
+    if not (okAllowed and allowed) then return end
+    dx, dy = dx / length, dy / length
+
+    if now >= Sprint.skillAt then
+        local skill = Sprint.skill()
+        if skill and skill.distance <= room then
+            Sprint.skillAt = now + 1 -- until the game shows the cooldown
+            Sprint.busyUntil = now + 0.3
+            Sprint.skills = Sprint.skills + 1
+            local mods = Sprint.mods
+            task.spawn(function()
+                pcall(mods.input.useSkill, skill.slot,
+                    { px + dx * skill.distance, py + dy * skill.distance }, true)
+            end)
+            return
+        end
+    end
+    if room >= 50 and now >= Sprint.rollAt and now >= (tonumber(Me.dodgeReady) or 0) then
+        Sprint.rollAt = now + 0.5
+        Sprint.busyUntil = now + 0.3
+        Sprint.rolls = Sprint.rolls + 1
+        -- The roll goes where the walk keys and the phone stick point; the stick
+        -- value counts at once, keys pressed this frame may not yet.
+        task.spawn(function()
+            local stick = Me.touch
+            Me.touch = Vector2.new(dx, dy) * 100
+            pcall(Me.dodge)
+            Me.touch = stick
+        end)
+    end
+end
+
+local Nav = { path = nil, index = 1, cells = {}, cellsOf = nil }
+
+function Nav.reset()
+    Nav.path, Nav.goalX, Nav.goalY = nil, nil, nil
+    Nav.lastX, Nav.lastY, Nav.movedAt = nil, nil, os.clock()
+    Nav.endPath = nil
+end
+
+function Nav.blocked(cx, cy)
+    local map, col = World.map, World.col
+    if Nav.cellsOf ~= col then Nav.cells, Nav.cellsOf = {}, col end
+    local key = cx * 4096 + cy
+    local known = Nav.cells[key]
+    if known ~= nil then return known end
+    local x, y = (cx + 0.5) * CONFIG.CELL, (cy + 0.5) * CONFIG.CELL
+    local blocked = cx < 0 or cy < 0 or x > (map.w or 1536) or y > (map.h or 1536)
+    local bounds = map.bounds
+    if not blocked and type(bounds) == "table" and tonumber(bounds[4]) then
+        blocked = x < bounds[1] or y < bounds[2] or x > bounds[3] or y > bounds[4]
+    end
+    if not blocked then
+        local ok, rx, ry = pcall(col.resolve, col, x, y, CONFIG.BODY)
+        blocked = ok and math.abs(rx - x) + math.abs(ry - y) > 1
+    end
+    Nav.cells[key] = blocked
+    return blocked
+end
+
+function Nav.freeCell(x, y)
+    local cx, cy = math.floor(x / CONFIG.CELL), math.floor(y / CONFIG.CELL)
+    for ring = 0, 8 do
+        local bestX, bestY, bestDistance
+        for ox = -ring, ring do
+            for oy = -ring, ring do
+                if math.max(math.abs(ox), math.abs(oy)) == ring and not Nav.blocked(cx + ox, cy + oy) then
+                    local distance = ((cx + ox + 0.5) * CONFIG.CELL - x)^2
+                        + ((cy + oy + 0.5) * CONFIG.CELL - y)^2
+                    if not bestDistance or distance < bestDistance then
+                        bestX, bestY, bestDistance = cx + ox, cy + oy, distance
+                    end
+                end
+            end
+        end
+        if bestX then return bestX, bestY end
+    end
+    return nil
+end
+
+function Nav.find(fromX, fromY, toX, toY)
+    if not World.map or not World.col then return nil end
+    local sx, sy = Nav.freeCell(fromX, fromY)
+    local gx, gy = Nav.freeCell(toX, toY)
+    if not sx or not gx then return nil end
+
+    local heap, size = {}, 0
+    local function push(entry)
+        size = size + 1
+        local at = size
+        while at > 1 do
+            local above = at // 2
+            if heap[above][1] <= entry[1] then break end
+            heap[at] = heap[above]
+            at = above
+        end
+        heap[at] = entry
+    end
+    local function pop()
+        local top, last = heap[1], heap[size]
+        heap[size] = nil
+        size = size - 1
+        if size > 0 then
+            local at = 1
+            while at * 2 <= size do
+                local child = at * 2
+                if child < size and heap[child + 1][1] < heap[child][1] then child = child + 1 end
+                if heap[child][1] >= last[1] then break end
+                heap[at] = heap[child]
+                at = child
+            end
+            heap[at] = last
+        end
+        return top
+    end
+    local function estimate(cx, cy)
+        local dx, dy = math.abs(cx - gx), math.abs(cy - gy)
+        return math.max(dx, dy) + 0.4142 * math.min(dx, dy)
+    end
+
+    local startKey, goalKey = sx * 4096 + sy, gx * 4096 + gy
+    local costs, parents, closed = { [startKey] = 0 }, {}, {}
+    push({ estimate(sx, sy), sx, sy, 0 })
+    local visited = 0
+    while size > 0 do
+        local node = pop()
+        local cx, cy = node[2], node[3]
+        local key = cx * 4096 + cy
+        if key == goalKey then break end
+        if not closed[key] then
+            closed[key] = true
+            visited = visited + 1
+            if visited > 40000 then return nil end
+            if visited % 1500 == 0 then task.wait() end
+            for ox = -1, 1 do
+                for oy = -1, 1 do
+                    local nx, ny = cx + ox, cy + oy
+                    if (ox ~= 0 or oy ~= 0) and not Nav.blocked(nx, ny)
+                        and (ox == 0 or oy == 0 or not (Nav.blocked(nx, cy) or Nav.blocked(cx, ny))) then
+                        local nextKey = nx * 4096 + ny
+                        local nextCost = node[4] + ((ox ~= 0 and oy ~= 0) and 1.4142 or 1)
+                        if not closed[nextKey] and nextCost < (costs[nextKey] or math.huge) then
+                            costs[nextKey], parents[nextKey] = nextCost, key
+                            push({ nextCost + estimate(nx, ny), nx, ny, nextCost })
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if goalKey ~= startKey and not parents[goalKey] then return nil end
+
+    local cells, key = {}, goalKey
+    while key do
+        table.insert(cells, { key // 4096, key % 4096 })
+        key = parents[key]
+    end
+    local corners = {}
+    for index = #cells, 1, -1 do
+        local before, cell, after = cells[index + 1], cells[index], cells[index - 1]
+        if not before or not after or before[1] + after[1] ~= 2 * cell[1]
+            or before[2] + after[2] ~= 2 * cell[2] then
+            table.insert(corners, { (cell[1] + 0.5) * CONFIG.CELL, (cell[2] + 0.5) * CONFIG.CELL })
+        end
+    end
+    return corners
+end
+
+-- One step towards a point. Returns true once we are `arrive` away from it, or
+-- as close as the walls allow.
+function Nav.go(x, y, arrive)
+    local now = os.clock()
+    local px, py = getPosition()
+    if not px or not py or World.loading then
+        releaseKeys()
+        return false
+    end
+    if now - (Nav.calledAt or 0) > 0.5 then Nav.lastX = nil end
+    Nav.calledAt = now
+    if distanceTo(x, y) <= arrive then
+        Nav.lastX = nil
+        releaseKeys()
+        return true
+    end
+
+    local zone = getZone()
+    local moved = Nav.goalX ~= nil and (x - Nav.goalX)^2 + (y - Nav.goalY)^2 > 32^2
+    if Nav.goalX == nil or Nav.zone ~= zone or Nav.again or (moved and now - Nav.foundAt > 0.6) then
+        Nav.zone, Nav.goalX, Nav.goalY, Nav.foundAt, Nav.again = zone, x, y, now, nil
+        Nav.path, Nav.index, Nav.endPath = Nav.find(px, py, x, y), 1, nil
+        if not Nav.path then
+            Log.add(string.format("no path from %s to (%.0f, %.0f), walking straight", place(), x, y))
+        end
+        px, py = getPosition()
+    end
+
+    if not Nav.lastX or (px - Nav.lastX)^2 + (py - Nav.lastY)^2 >= 9 then
+        Nav.lastX, Nav.lastY, Nav.movedAt = px, py, now
+    elseif now - Nav.movedAt >= CONFIG.STUCK_TIME then
+        Nav.side = (Nav.side or 0) + 1
+        Nav.sideUntil = now + 0.5
+        Nav.lastX, Nav.again = nil, true
+    end
+    if now < (Nav.sideUntil or 0) then
+        local angle = (Nav.side or 0) * 2.4
+        moveToward(math.cos(angle) * 100, math.sin(angle) * 100)
+        return false
+    end
+
+    local path = Nav.path
+    if not path then
+        moveToward(x - px, y - py)
+        return false
+    end
+    while path[Nav.index] and (path[Nav.index][1] - px)^2 + (path[Nav.index][2] - py)^2 <= 81 do
+        Nav.index = Nav.index + 1
+    end
+    local point = path[Nav.index]
+    if point then
+        Nav.endPath = nil
+        moveToward(point[1] - px, point[2] - py)
+        Sprint.step(px, py, point[1], point[2], Nav.index == #path and arrive or 0)
+        return false
+    end
+    local last = path[#path]
+    if (last[1] - px)^2 + (last[2] - py)^2 > 50^2 then
+        Nav.again = true
+        return false
+    end
+    if Nav.endPath ~= path then Nav.endPath, Nav.endAt = path, now end
+    if now - Nav.endAt > 1 then
+        Nav.lastX = nil
+        releaseKeys()
+        return true
+    end
+    moveToward(x - px, y - py)
+    return false
+end
+
+--==============================================================--
+-- TRAVEL TO TOWN (outside the Mine)
+--==============================================================--
+
+local Travel = { requestAt = 0, refused = 0 }
+
+function Travel.request(name, kind)
+    if os.clock() - Travel.requestAt < 2.5 then return end
+    Travel.requestAt = os.clock()
+    local from = place()
+    local ok, accepted, answer = pcall(Store[kind or "request"], name)
+    Log.add(string.format("%s at %s: %s %s", name, from, tostring(ok and accepted),
+        Log.describe(ok and answer or accepted)))
+    if not (ok and accepted) then
+        Travel.refused = Travel.refused + 1
+        setStatus(stage, "Refused (" .. tostring(ok and answer or accepted) .. "). Trying again.")
+    end
+end
+
+-- Roman Port: the bridge to Nerio's pier (V1.4c / V2.2h, from the map data 147_RPT and
+-- Units.PLAYER_RADIUS = 5). Walls y 616-624 and 656-664 for x 992-1112, so the middle of
+-- our body must stay at y 629-651 there. A barrel at (1110, 638) r 5 leaves only y 648-651
+-- beside it, and a barrel at (1124, 644) r 5 is passed below (y >= 654). The walk keys
+-- had a dead zone of 2.5: entering at y 652 pushed into the wall corner for ever, and past
+-- x 1112 the path finder walked straight into the second barrel. So the bridge is walked
+-- here with the game's analog touch stick (Me.touch), holding the lane line laneY(x).
+local BRIDGE = { west = 962, east = 1134, from = 948, to = 1152, band = 22 }
+
+-- The line with the most room on both sides (computed from those walls and barrels): at
+-- x 1116 (wall corner 1112,656 and the second barrel) there is only about 1 unit to spare.
+local LANE_LINE = { { 1113, 649.4 }, { 1114, 649.8 }, { 1115, 650.6 }, { 1116, 651.5 }, { 1117, 652.6 },
+    { 1118, 653.7 }, { 1119, 655 }, { 1120, 656.2 }, { 1124, 657 }, { 1130, 659 } }
+
+local function laneY(x)
+    if x <= LANE_LINE[1][1] then return 649.5 end
+    for index = 2, #LANE_LINE do
+        local a, b = LANE_LINE[index - 1], LANE_LINE[index]
+        if x <= b[1] then return a[2] + (b[2] - a[2]) * (x - a[1]) / (b[1] - a[1]) end
+    end
+    return LANE_LINE[#LANE_LINE][2]
+end
+
+-- Returns true while it walks the bridge.
+function Travel.lane(x, y)
+    if getZone() ~= "RPT" then return false end
+    local px, py = getPosition()
+    if not px or not py then return false end
+    local function pier(ax, ay) return ax > 1112 and ay > 600 and ay < 690 end
+    local east = pier(x, y)
+    local onLane = px > BRIDGE.from and px < BRIDGE.to and math.abs(py - laneY(px)) < BRIDGE.band
+    if not onLane then
+        clearTouch()
+        if pier(px, py) == east then return false end
+        -- To the mouth of the bridge on our side first.
+        local mx = east and BRIDGE.west or BRIDGE.east + 6
+        Nav.go(mx, laneY(mx), 4)
+        return true
+    end
+    if (east and px >= BRIDGE.east) or (not east and px <= BRIDGE.west) then
+        Travel.laneState = nil
+        clearTouch()
+        return false
+    end
+    Nav.reset()
+    local now = os.clock()
+    local lane = Travel.laneState
+    if not lane or now - lane.calledAt > 1 then
+        lane = { x = px, y = py, movedAt = now, back = 0 }
+        Travel.laneState = lane
+    end
+    lane.calledAt = now
+    if (px - lane.x)^2 + (py - lane.y)^2 >= 4 then
+        lane.x, lane.y, lane.movedAt = px, py, now
+    elseif now - lane.movedAt > 1.2 then
+        -- Still caught: a step back, then line up again.
+        lane.backUntil, lane.movedAt = now + 0.3, now
+        Log.add(string.format("bridge: stuck at (%.1f, %.1f), lane y %.1f: a step back", px, py, laneY(px)))
+    end
+    local dy = laneY(px) - py
+    local forward = east and 1 or -1
+    if now < (lane.backUntil or 0) then forward = -forward end
+    -- One tick moves about speed x 0.06 at full stick: the gain and the speed through the
+    -- narrow part follow it, so no tick jumps past the line (checked in a simulation at
+    -- speed 45-160 with ticks of 0.05-0.09 s).
+    local derived = type(Store.data) == "table" and Store.data.derived
+    local tickStep = math.clamp(derived and tonumber(derived.move) or 66, 30, 160) * 0.06
+    local gain = math.min(0.45, 0.6 / tickStep)
+    -- Not lined up at the narrow part yet: line up first, do not push into the wall.
+    local mouth = (east and px < 990 and px > 978) or (not east and px > 1118 and px < 1130)
+    if px > 1098 and px < 1132 then forward = forward * math.min(0.6, 1.2 / tickStep) end
+    local side
+    if mouth and math.abs(dy) > 1.5 then
+        forward = 0
+        side = math.sign(dy) * math.max(math.abs(dy) * gain, math.min(0.3, 1 / tickStep))
+    else
+        -- Follow the slope of the line and correct the offset.
+        local slope = laneY(px + 0.5) - laneY(px - 0.5)
+        side = math.clamp(slope * forward + dy * gain, -1, 1)
+    end
+    -- The stick is analog: a small offset gives a small sideways step (the keys moved
+    -- 3+ units a tick, as much as the whole gap beside the first barrel).
+    releaseKeys()
+    Me.touch = Vector2.new(forward, side)
+    Me.touchByScript = true
+    return true
+end
+
+-- Roman Port (RPT counts as a town): its Waystone sits on the rim of the fountain basin and
+-- the game's own way home there is the fountain ("rpBack", the Travel prompt). waystoneTown
+-- could be refused there for ever, so the character stood at the statue. Now it stands south
+-- of the basin (in reach of both) and tries rpBack and waystoneTown in turn.
+-- V4.8: it no longer has to reach that exact spot (it sits against the Waystone and the
+-- character could circle there): once within reach of the statue (the game allows 84 from
+-- 640,672) it stops and asks rpBack at once; waystoneTown only every 4th try.
+local PORT_HOME = { x = 640, y = 712 }
+local PORT_STATUE = { x = 640, y = 672, reach = 70 }
+-- V4.9: still in Roman Port after PORT_GIVEUP s at the statue (rpBack and waystoneTown both
+-- refused): walk through the gate to Gilded Glass (O4), whose Waystone takes us to Town. After
+-- PORT_ESCAPE s more without getting out it tries the statue again.
+local PORT_GIVEUP, PORT_ESCAPE = 10, 180
+
+-- One step towards the gate to O4. False when this map has no such gate.
+function Travel.portEscape()
+    local map = World.map
+    for index, warp in ipairs(map.warps or {}) do
+        if type(warp) == "table" and warp.to == "O4" and tonumber(warp.x) then
+            local x, y, bounds = warp.x, warp.y, map.bounds
+            if type(bounds) == "table" and tonumber(bounds[4]) then
+                x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
+                y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
+            end
+            if Travel.lane(x, y) then return true end
+            if warp.confirm then
+                if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - (Travel.escapeAt or 0) >= 3 then
+                    Travel.escapeAt = os.clock()
+                    pcall(Store.act, "gateGo", { i = index })
+                end
+            else
+                Nav.go(x, y, 3)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- True while the statue is given up and we walk to O4 instead.
+function Travel.portGaveUp()
+    local now = os.clock()
+    if now - (Travel.portSeenAt or -math.huge) > 10 then Travel.portSince = nil end -- left and came back
+    Travel.portSeenAt = now
+    local since = Travel.portSince
+    if not since or now - since <= PORT_GIVEUP then return false end
+    if now - since > PORT_GIVEUP + PORT_ESCAPE then
+        Travel.portSince = now -- the gate did not work either: the statue once more
+        return false
+    end
+    if not Travel.portSaid then
+        Travel.portSaid = true
+        Log.add(string.format("Roman Port: no way home at the statue for %d s, walking to Gilded Glass", PORT_GIVEUP))
+    end
+    return Travel.portEscape()
+end
+
+function Travel.waystone()
+    if getZone() == "RPT" then
+        if Travel.portGaveUp() then
+            setStatus("Going to Town", "Roman Port: the statue gives no way home. Via Gilded Glass and its Waystone.")
+            return
+        end
+        setStatus("Going to Town", "Roman Port: the fountain back to Town.")
+        if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
+        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+            return
+        end
+        releaseKeys()
+        Travel.portSince = Travel.portSince or os.clock()
+        if os.clock() - Travel.requestAt >= 2.5 then
+            Travel.portTry = (Travel.portTry or 0) + 1
+            if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+        end
+        return
+    end
+    local stone = World.map.waystone
+    if type(stone) ~= "table" then
+        releaseKeys()
+        setStatus("Cannot travel from here", "Go to Town first.")
+        return
+    end
+    setStatus("Going to Town", "Walking to the Waystone, back to Town.")
+    if Travel.lane(stone[1], stone[2]) then return end
+    if Nav.go(stone[1], stone[2], 32) then Travel.request("waystoneTown") end
+end
+
+-- One step towards Town. True when we are there.
+function Travel.toTown()
+    if getZone() == MC.HOME then return true end
+    Travel.waystone()
+    return false
+end
+
+-- Asks for the gate of this map to `to`, like the game's own "Enter" prompt. False when
+-- this map has no such gate.
+function Travel.gateGo(to)
+    for index, warp in ipairs(World.map.warps or {}) do
+        if type(warp) == "table" and warp.to == to then
+            if os.clock() - (Travel.enterAt or -math.huge) >= 2.5 then
+                Travel.enterAt = os.clock()
+                local ok, done, why = pcall(Store.act, "gateGo", { i = index })
+                Log.add(string.format("gate to %s at %s: %s %s", to, place(), tostring(ok and done), tostring(why)))
+            end
+            return true
+        end
+    end
+    return false
+end
+
+-- Dead: Respawn at once (Store.request("allyRevive", {act = "respawn"})). In the All in One
+-- script the Director does this for every tab (on = false here). Nothing is lost in the Mine.
+local Respawn = { on = false, askedAt = -math.huge, busy = false }
+
+function Respawn.step()
+    if not Respawn.on or Respawn.busy or not Me.dead or os.clock() - Respawn.askedAt < 2 then return end
+    Respawn.askedAt, Respawn.busy = os.clock(), true
+    task.spawn(function()
+        local ok, done, answer = pcall(Store.request, "allyRevive", { act = "respawn" })
+        Respawn.busy = false
+        Log.add("respawn: " .. tostring(ok and done) .. " " .. tostring(ok and answer or done))
+    end)
+end
+
+--==============================================================--
+-- PICKAXE: buy, enhance, raise the tier
+--==============================================================--
+
+local Pick = { askedAt = -math.huge, tripAt = -math.huge, steps = 0, history = {}, blockedUntil = 0 }
+
+function Pick.gear() return type(Store.data) == "table" and Store.data.mineGear or nil end
+function Pick.mats() return type(Store.data) == "table" and type(Store.data.mats) == "table" and Store.data.mats or {} end
+function Pick.worn() return Enh.worn(Pick.gear()) end
+
+function Pick.have(id) return math.max(0, math.floor(tonumber(Pick.mats()[id]) or 0)) end
+
+local function itemName(id)
+    local def = Items.STACK and Items.STACK[id]
+    local name = def and def.name
+    return type(name) == "table" and name.en or tostring(id)
+end
+
+-- May the pickaxe use this material? Only a list of known names is free; everything else
+-- (Bond Stones too) never.
+function Pick.allowed(id)
+    if string.match(id, "^CVE1_") then return CONFIG.USE_RARE, "rare" end
+    if string.match(id, "^CVE2_") then return CONFIG.USE_EPIC, "epic" end
+    if id == Enh.F3 or id == Enh.G1 or string.match(id, "^MCO%d") or string.match(id, "^MCE[12]_")
+        or string.match(id, "^CVO%d") then
+        return true
+    end
+    return false, "never"
+end
+
+-- What the server would take for `cost` from `mats`, what is missing, and which of the
+-- taken ores need permission.
+function Pick.plan(mats, cost)
+    local taken, missing = Enh.plan(mats, cost)
+    local locked = {}
+    for _, entry in ipairs(taken) do
+        local free, why = Pick.allowed(entry[1])
+        if not free then table.insert(locked, { id = entry[1], n = entry[2], why = why }) end
+    end
+    return taken, missing, locked
+end
+
+-- The next step for a pickaxe record { id, p, f }: "buy" / "enh" / "up", its cost, and the
+-- pickaxe after it. nil at the maximum.
+function Pick.nextStep(rec)
+    if not rec then return "buy", Enh.buyCost(), Enh.BUY.id end
+    if (rec.p or 0) < Enh.MAX then return "enh", Enh.enhCost(rec.id, rec.p or 0), rec.id end
+    local up = Pickaxes.next(rec.id)
+    if not up then return nil end
+    return "up", Enh.upCost(up), up
+end
+
+-- Plays the upgrades of this tier and the step to the next one with the materials we have,
+-- taking them the way the server does ("any" = biggest stack first, so it can eat the ore a
+-- later step needs). A step with 50% chance is paid twice, and so on.
+-- Returns: steps that can be paid now, whether a new tier is among them, and every ore still
+-- missing: list of { ids = { [id] = true }, n, band, any }. Seals are not in that list.
+function Pick.ahead()
+    local rec = Pick.worn()
+    if not CONFIG.AUTO or not rec then return 0, false, {} end
+    local signature = Pick.signature() .. Pick.stock()
+    if Pick.aheadFor == signature then return Pick.aheadSteps, Pick.aheadTier, Pick.aheadNeeds end
+    local mats = {}
+    for id, n in pairs(Pick.mats()) do mats[id] = n end
+    local now, steps, carry = { id = rec.id, p = rec.p or 0, f = rec.f or 0 }, 0, 0
+    local times -- how often this enhance still has to be paid
+    local stopped, tier, needs, order = false, false, {}, {}
+    for _ = 1, 60 do
+        local kind, cost = Pick.nextStep(now)
+        if not kind then break end
+        local taken, missing, locked = Pick.plan(mats, cost)
+        if #locked > 0 then -- not allowed: as if we did not have them
+            stopped = true
+            for id in pairs(mats) do if not Pick.allowed(id) then mats[id] = nil end end
+            taken, missing = Enh.plan(mats, cost)
+        end
+        if #missing > 0 then stopped = true end
+        for _, entry in ipairs(taken) do mats[entry[1]] = mats[entry[1]] - entry[2] end
+        for _, entry in ipairs(missing) do
+            local part, n = entry[1], entry[2]
+            local key = part.kind == "one" and part.id or part.key
+            if not part.seal then
+                if not needs[key] then
+                    local ids = {}
+                    for _, id in ipairs(part.ids or { part.id }) do ids[id] = true end
+                    needs[key] = { ids = ids, n = 0, band = Drops.bandOf(part.id or part.ids[1]) or 1, any = part.kind ~= "one" }
+                    table.insert(order, needs[key])
+                end
+                needs[key].n = needs[key].n + n
+            end
+        end
+        if kind == "up" then
+            if not stopped then steps, tier = steps + 1, true end
+            break
+        end
+        if not times then
+            local tries = 100 / math.max(1, Enh.chance(now.p, now.f)) + carry
+            times = math.max(1, math.floor(tries))
+            carry = tries - times
+        end
+        times = times - 1
+        if times <= 0 then
+            times = nil
+            now.p, now.f = now.p + 1, 0
+            if not stopped then steps = steps + 1 end
+        end
+    end
+    Pick.aheadFor, Pick.aheadSteps, Pick.aheadTier, Pick.aheadNeeds = signature, steps, tier, order
+    return steps, tier, order
+end
+
+-- Changes whenever the stock of an ore or seal changes.
+function Pick.stock()
+    local sum = 0
+    for id, n in pairs(Pick.mats()) do
+        if string.match(id, "^[MC][CV][OE]%d") or id == Enh.F3 or id == Enh.G1 then
+            sum = sum + (tonumber(n) or 0) * (string.byte(id, 3) + string.byte(id, #id) * 31 + string.byte(id, #id - 1) * 7)
+        end
+    end
+    return "|" .. sum .. tostring(CONFIG.USE_RARE) .. tostring(CONFIG.USE_EPIC)
+end
+
+function Pick.needs()
+    local _, _, needs = Pick.ahead()
+    return needs
+end
+
+function Pick.perkRank(id, letter)
+    return string.find(PERK_ORDER[id] or "ABC", letter or "?", 1, true) or 9
+end
+
+-- One pickaxe request. Returns true and the answer when the server did it.
+function Pick.ask(name, args, kind)
+    local wait = Pick.askedAt + CONFIG.REQUEST_GAP - os.clock()
+    if wait > 0 then task.wait(wait) end
+    Pick.askedAt = os.clock()
+    local ok, done, answer = pcall(Store[kind or "request"], name, args)
+    Pick.askedAt = os.clock()
+    Log.add(string.format("%s %s: %s %s", name, Log.describe(args), tostring(ok and done),
+        Log.describe(ok and answer or done)))
+    return ok and done and true or false, ok and answer or done
+end
+
+-- Waits until the game shows the result, so the next plan is made with the real stock.
+local function waitChange(read, before)
+    local deadline = os.clock() + 4
+    while os.clock() < deadline do
+        if read() ~= before then
+            task.wait(0.1)
+            return true
+        end
+        task.wait(0.05)
+    end
+    return false
+end
+
+function Pick.signature()
+    local gear = Pick.gear()
+    local rec = Enh.worn(gear)
+    if not rec then return "none" .. tostring(type(gear) == "table" and gear.seq) end
+    return string.format("%s|%s|%s|%s|%s|%s|%s|%s", tostring(gear.pick), rec.id, tostring(rec.p), tostring(rec.f),
+        tostring(rec.perk), tostring(rec.n), tostring(rec.s), tostring(rec.sn))
+end
+
+function Pick.note(text)
+    table.insert(Pick.history, 1, os.date("%H:%M ") .. text)
+    while #Pick.history > 12 do table.remove(Pick.history) end
+    Log.add("pickaxe: " .. text)
+end
+
+function Pick.title(rec)
+    return rec and string.format("%s +%d", PickText.name(rec.id, "en"), rec.p or 0) or "No pickaxe"
+end
+
+-- One upgrade action. Returns true when something was done (call it again), or false and
+-- why nothing can be done now.
+function Pick.step()
+    if type(Store.data) ~= "table" or type(Store.data.mats) ~= "table" then return false, "waiting for the game data" end
+    local gear = Pick.gear()
+    local rec, before = Pick.worn(), Pick.signature()
+    local uid = type(gear) == "table" and gear.pick or nil
+
+    -- Wear the best one we own.
+    local best = Enh.best(gear)
+    if best and best ~= uid and not Pick.bestAsked then
+        Pick.bestAsked = true
+        if Pick.ask("mineBest", nil, "act") then waitChange(Pick.signature, before) end
+        return true
+    end
+
+    if not rec then
+        if best then return false, "a pickaxe is in the rack but could not be worn" end
+        if Pick.have(Enh.F3) < Enh.BUY.n then return false, "needs 1 Silver FAAN to buy a pickaxe" end
+        local done, answer = Pick.ask("mineBuy", nil)
+        if not done then return false, "buying a pickaxe was refused: " .. tostring(answer) end
+        Pick.bestAsked = nil
+        waitChange(Pick.signature, before)
+        Pick.note("bought a pickaxe")
+        return true
+    end
+    if not CONFIG.AUTO then return false, "auto upgrade is off" end
+
+    -- A perk offered by the last enhance, a speed offered by the last re-roll.
+    if Enh.isLetter(rec.n) and Pick.perkRank(rec.id, rec.n) < Pick.perkRank(rec.id, rec.perk)
+        and Pick.perkAsked ~= before then
+        Pick.perkAsked = before
+        if Pick.ask("minePerk", { uid = uid, take = true }) then waitChange(Pick.signature, before) end
+        return true
+    end
+    if rec.sn and Pick.speedAsked ~= before then
+        Pick.speedAsked = before
+        if Pick.ask("mineSpdPick", { uid = uid, take = rec.sn < (rec.s or 999) }) then
+            waitChange(Pick.signature, before)
+        end
+        return true
+    end
+
+    local kind, cost, id = Pick.nextStep(rec)
+    if not kind then
+        local fastest, slowest = Pickaxes.speedRange(rec.id)
+        local price, gold = Enh.spdCost(rec.id)
+        if CONFIG.SPEED and price and (rec.s or slowest) > fastest + 1 and (tonumber(Store.data.gold) or 0) >= gold * 2 then
+            local _, short = Pick.plan(Pick.mats(), price)
+            if #short == 0 and Pick.ask("mineSpd", { uid = uid }) then
+                waitChange(Pick.signature, before)
+                return true
+            end
+        end
+        return false, "the pickaxe is at its maximum"
+    end
+    local taken, missing, locked = Pick.plan(Pick.mats(), cost)
+    if #locked > 0 then return false, "needs your permission for " .. itemName(locked[1].id) end
+    if #missing > 0 then return false, "materials missing" end
+
+    local plus, watch = rec.p or 0, taken[1] and taken[1][1]
+    local stock = watch and Pick.have(watch)
+    local done, answer = Pick.ask(kind == "up" and "mineUp" or "mineEnh", { uid = uid })
+    if not done then return false, "refused: " .. tostring(answer) end
+    waitChange(Pick.signature, before)
+    if watch then waitChange(function() return Pick.have(watch) end, stock) end
+    Pick.steps = Pick.steps + 1
+    local now = Pick.worn()
+    if kind == "up" then
+        Pick.note("new tier: " .. Pick.title(now or { id = id }))
+    elseif now and (now.p or 0) > plus then
+        Pick.note(Pick.title(now))
+    else
+        Pick.note(Pick.title(now) .. " (enhance failed)")
+    end
+    return true
+end
+
+-- Is it worth going back to Flint?
+function Pick.wantTrip()
+    if os.clock() < Pick.blockedUntil then return false end
+    if not Pick.worn() then
+        return Enh.best(Pick.gear()) ~= nil or Pick.have(Enh.F3) >= Enh.BUY.n, "no pickaxe"
+    end
+    if not CONFIG.AUTO then return false end
+    local steps, tier = Pick.ahead()
+    if tier then return true, "a new tier is ready" end
+    if steps >= CONFIG.TRIP_STEPS and os.clock() - Pick.tripAt > CONFIG.TRIP_EVERY then
+        return true, steps .. " enhances are ready"
+    end
+    return false
+end
+
+-- For the window and the website: the next step, what it costs, and what is locked.
+function Pick.view()
+    local rec = Pick.worn()
+    local kind, cost, id = Pick.nextStep(rec)
+    local out = { need = {}, locked = {} }
+    if not kind then return out end
+    out.kind = kind
+    out.to = kind == "enh" and string.format("+%d", (rec.p or 0) + 1) or PickText.name(id, "en")
+    out.chance = kind == "enh" and Enh.chance(rec.p or 0, rec.f) or 100
+    local _, _, locked = Pick.plan(Pick.mats(), cost)
+    for _, part in ipairs(cost) do
+        local have = Enh.haveOf(Pick.mats(), part)
+        local free, name = have, nil
+        if part.kind == "one" then
+            name = itemName(part.id)
+        else
+            free = 0
+            for _, ore in ipairs(part.ids) do if Pick.allowed(ore) then free = free + Pick.have(ore) end end
+            name = part.key == "MCE1" and "Mine crystal (any element)" or part.key == "MCE2" and "Heartstone (any element)"
+                or ("Any " .. BAND_NAMES[Pickaxes.ANY_BAND[part.key] or 1] .. " ore")
+        end
+        table.insert(out.need, { name = name, id = part.id, need = part.n, have = free,
+            locked = have > free and have - free or nil })
+    end
+    for _, entry in ipairs(locked) do
+        table.insert(out.locked, { name = itemName(entry.id), id = entry.id, n = entry.n, why = entry.why })
+    end
+    return out
+end
+
+--==============================================================--
+-- THE MAP OF THE FLOOR
+-- Cell number c = y * N + x, 24 units a cell. S = the game's own state of this floor.
+--==============================================================--
+
+local Grid = { S = nil, times = {} }
+
+function Grid.isOpen(c) return buffer.readu8(Grid.S.G.mat, c) == MAT.OPEN or buffer.readu8(Grid.S.broken, c) == 1 end
+function Grid.mat(c) return buffer.readu8(Grid.S.G.mat, c) end
+function Grid.ring(c) return buffer.readu8(Grid.S.G.ring, c) end
+function Grid.isBoom(c) return Grid.mat(c) == MAT.BOOM and not Grid.isOpen(c) end
+function Grid.x(c) return (c % Grid.S.N + 0.5) * B end
+function Grid.y(c) return (c // Grid.S.N + 0.5) * B end
+
+function Grid.at(x, y)
+    local n = Grid.S.N
+    local cx, cy = math.floor(x / B), math.floor(y / B)
+    if cx < 0 or cy < 0 or cx >= n or cy >= n then return nil end
+    return cy * n + cx
+end
+
+-- The open cell we stand on (or the nearest one).
+function Grid.mine()
+    local c = Grid.at(Me.x, Me.y)
+    if not c then return nil end
+    if Grid.isOpen(c) then return c end
+    local best, bestD
+    for oy = -1, 1 do
+        for ox = -1, 1 do
+            local other = c + oy * Grid.S.N + ox
+            if other >= 0 and other < Grid.S.len and Grid.isOpen(other) then
+                local d = distanceTo(Grid.x(other), Grid.y(other))
+                if not bestD or d < bestD then best, bestD = other, d end
+            end
+        end
+    end
+    return best
+end
+
+function Grid.reach()
+    local line = Classes.lineOf(tostring(type(Store.data) == "table" and Store.data.class or "")) or "Novice"
+    local ranged = MC.CFG.REACH.rangedLines[line] == true
+    return ranged and MC.CFG.REACH.ranged or MC.CFG.REACH.melee, ranged
+end
+
+function Grid.exposed(c)
+    local n = Grid.S.N
+    local x, y = c % n, c // n
+    return (x > 0 and Grid.isOpen(c - 1)) or (x < n - 1 and Grid.isOpen(c + 1))
+        or (y > 0 and Grid.isOpen(c - n)) or (y < n - 1 and Grid.isOpen(c + n)) or false
+end
+
+-- The same rules as the game's canDig.
+function Grid.canDig(c)
+    if not c or c < 0 or c >= Grid.S.len or Grid.isOpen(c) or Grid.mat(c) == MAT.BED or not Grid.exposed(c) then
+        return false
+    end
+    local x, y, n = Me.x, Me.y, Grid.S.N
+    local left, top = c % n * B, c // n * B
+    local dx, dy = math.max(left - x, 0, x - (left + B)), math.max(top - y, 0, y - (top + B))
+    local reach, ranged = Grid.reach()
+    if math.sqrt(dx * dx + dy * dy) > reach - 1 then return false end
+    if not ranged then return true end
+    local tx, ty = left + B / 2, top + B / 2
+    local steps = math.max(1, math.ceil(math.sqrt((tx - x)^2 + (ty - y)^2) / 6))
+    for index = 1, steps - 1 do
+        local at = Grid.at(x + (tx - x) * index / steps, y + (ty - y) * index / steps)
+        if at ~= c and (not at or not Grid.isOpen(at)) then return false end
+    end
+    return true
+end
+
+function Grid.speed()
+    local derived = type(Store.data) == "table" and Store.data.derived
+    return math.clamp(type(derived) == "table" and tonumber(derived.move) or 66, 30, 200)
+end
+
+function Grid.interval()
+    local rec = Pick.worn()
+    local ok, speed = pcall(PerkView.speed)
+    return math.max(Pickaxes.PERK_CAP.hitFloor,
+        Pickaxes.iv(rec and rec.id or "PK01", rec and rec.s) / (ok and tonumber(speed) or 1))
+end
+
+-- Seconds of digging for a block of `hp` with this pickaxe.
+function Grid.secondsFor(hp, rec)
+    local iv = Pickaxes.iv(rec.id, rec.s)
+    return MC.hits(hp, Pickaxes.stats(rec.id, rec.p).power, iv) * iv
+end
+
+-- Seconds of digging for this cell. Grid.times keeps the usual blocks (emptied by the planner).
+function Grid.digTime(c, rec)
+    local S, mat, spec = Grid.S, Grid.mat(c), Grid.S.spec[c]
+    if mat == MAT.BOOM then return 3.5 end
+    local known = S.hp[c]
+    local left = known and tonumber(known.l)
+    local band
+    if spec and (spec.st or 0) >= 2 then
+        if spec.kind == "chest" then
+            return (left or MC.chestHits(S.f)) * Pickaxes.iv(rec.id, rec.s)
+        end
+        mat = spec.kind == "ore" and MAT.ORE or MAT.GEM
+        band = mat == MAT.ORE and tonumber(spec.band) or nil
+    end
+    if left and left > 0 then return Grid.secondsFor(left, rec) end
+    local key = mat * 10 + (band or 0)
+    local cached = Grid.times[key]
+    if not cached then
+        cached = Grid.secondsFor(MC.blockHp(S.f, mat, band), rec)
+        Grid.times[key] = cached
+    end
+    return cached
+end
+
+-- Binary heap of cost + cell.
+local Heap = {}
+Heap.__index = Heap
+function Heap.new() return setmetatable({ size = 0, cost = {}, cell = {} }, Heap) end
+function Heap:push(cost, cell)
+    local costs, cells = self.cost, self.cell
+    self.size = self.size + 1
+    local at = self.size
+    while at > 1 do
+        local above = at // 2
+        if costs[above] <= cost then break end
+        costs[at], cells[at] = costs[above], cells[above]
+        at = above
+    end
+    costs[at], cells[at] = cost, cell
+end
+function Heap:pop()
+    local costs, cells, size = self.cost, self.cell, self.size
+    local topCost, topCell = costs[1], cells[1]
+    local cost, cell = costs[size], cells[size]
+    size = size - 1
+    self.size = size
+    local at = 1
+    while at * 2 <= size do
+        local child = at * 2
+        if child < size and costs[child + 1] < costs[child] then child = child + 1 end
+        if costs[child] >= cost then break end
+        costs[at], cells[at] = costs[child], cells[child]
+        at = child
+    end
+    costs[at], cells[at] = cost, cell
+    return topCost, topCell
+end
+
+--==============================================================--
+-- WALKING IN THE MINE (the game's analog stick, Me.touch)
+--==============================================================--
+
+local Walk = {}
+
+function Walk.stop()
+    Me.touch = Vector2.zero
+    Me.touchByScript = nil
+    Walk.movedAt = nil
+end
+
+function Walk.steer(dx, dy)
+    local length = math.sqrt(dx * dx + dy * dy)
+    if length < 0.5 then
+        Me.touch = Vector2.zero
+        return
+    end
+    -- One tick moves about speed x 0.06: slower for the last bit, so it does not swing.
+    local power = math.clamp(length / (Grid.speed() * 0.06), 0.1, 1)
+    Me.touch = Vector2.new(dx / length * power, dy / length * power)
+    Me.touchByScript = true
+end
+
+-- Distances (cells) through open cells to `goal`, until our cell is reached. nil = no way.
+function Walk.field(goal, from)
+    local n, len = Grid.S.N, Grid.S.len
+    local steps, queue, head = { [goal] = 0 }, { goal }, 1
+    while queue[head] do
+        local c = queue[head]
+        head = head + 1
+        if c == from then return steps end
+        local d = steps[c] + 1
+        for _, other in ipairs({ c - 1, c + 1, c - n, c + n }) do -- the rim is bedrock: no wrap
+            if other >= 0 and other < len and steps[other] == nil and Grid.isOpen(other) then
+                steps[other] = d
+                queue[#queue + 1] = other
+            end
+        end
+    end
+    return nil
+end
+
+-- Can our body go straight from here to that point?
+function Walk.clear(x, y, tx, ty)
+    local dx, dy = tx - x, ty - y
+    local length = math.sqrt(dx * dx + dy * dy)
+    if length < 1 then return true end
+    local sx, sy = -dy / length * 6.5, dx / length * 6.5
+    local count = math.ceil(length / 8)
+    for step = 0, count do
+        local px, py = x + dx * step / count, y + dy * step / count
+        local a, b = Grid.at(px + sx, py + sy), Grid.at(px - sx, py - sy)
+        if not a or not b or not Grid.isOpen(a) or not Grid.isOpen(b) then return false end
+    end
+    return true
+end
+
+-- One step towards a cell. True when `arrive` units away; nil when there is no way.
+function Walk.to(goal, arrive)
+    local now, S = os.clock(), Grid.S
+    if distanceTo(Grid.x(goal), Grid.y(goal)) <= (arrive or 6) then
+        Walk.stop()
+        return true
+    end
+    local from = Grid.mine()
+    if not from then
+        Walk.stop()
+        return nil
+    end
+    if Walk.goal ~= goal or Walk.S ~= S or not Walk.steps or Walk.steps[from] == nil or now - Walk.foundAt > 3 then
+        Walk.goal, Walk.S, Walk.foundAt = goal, S, now
+        Walk.steps = Walk.field(goal, from)
+    end
+    local steps = Walk.steps
+    if not steps or not steps[from] then
+        Walk.stop()
+        return nil
+    end
+
+    -- Along the shortest way, as far ahead as we can walk straight.
+    local n, at = S.N, from
+    local tx, ty = Grid.x(from), Grid.y(from)
+    for _ = 1, 14 do
+        local d = steps[at]
+        if d == 0 then break end
+        local nextCell
+        for _, other in ipairs({ at - 1, at + 1, at - n, at + n }) do
+            if steps[other] == d - 1 then nextCell = other break end
+        end
+        -- Not lined up with the opening: to the last point we can see (our own cell first).
+        if not nextCell or not Walk.clear(Me.x, Me.y, Grid.x(nextCell), Grid.y(nextCell)) then break end
+        at = nextCell
+        tx, ty = Grid.x(at), Grid.y(at)
+    end
+    if at == from and distanceTo(tx, ty) < 1.5 then -- in the middle and still not clear: just go
+        for _, other in ipairs({ at - 1, at + 1, at - n, at + n }) do
+            if steps[other] == steps[at] - 1 then tx, ty = Grid.x(other), Grid.y(other) break end
+        end
+    end
+
+    if not Walk.movedAt or (Me.x - Walk.lastX)^2 + (Me.y - Walk.lastY)^2 >= 9 then
+        Walk.lastX, Walk.lastY, Walk.movedAt = Me.x, Me.y, now
+    elseif now - Walk.movedAt > CONFIG.STUCK_TIME then
+        Walk.movedAt = now
+        Walk.sideUntil, Walk.side = now + 0.35, math.random() * math.pi * 2
+        Walk.steps = nil
+    end
+    if now < (Walk.sideUntil or 0) then
+        Walk.steer(math.cos(Walk.side) * 50, math.sin(Walk.side) * 50)
+        return false
+    end
+    Walk.steer(tx - Me.x, ty - Me.y)
+    return false
+end
+
+--==============================================================--
+-- SWINGING (its own thread: one hit per interval, never faster)
+--==============================================================--
+
+local Dig = { path = nil, boomOk = nil, nextHit = 0, hits = 0, hitAt = {}, lit = {}, blasts = 0 }
+
+-- The first block still standing on the way to the target.
+function Dig.first(path)
+    for _, c in ipairs(path) do
+        if not Grid.isOpen(c) then return c end
+    end
+    return nil
+end
+
+function Dig.swing()
+    local S = CaveView.state()
+    if not S or not S.ready or S ~= Grid.S or Me.dead or not Dig.path then return end
+    local now = os.clock()
+    if now < Dig.nextHit or not Pick.worn() then return end
+    local c = Dig.first(Dig.path)
+    if not c or not Grid.canDig(c) then return end
+    local boom = Grid.isBoom(c)
+    if boom and Dig.boomOk ~= c then return end -- only with the planner's word
+    Dig.nextHit = MC.cadence(Dig.nextHit, now, Grid.interval())
+    CaveEvent:FireServer("h", c)
+    Dig.hits = Dig.hits + 1
+    Dig.hitAt[c] = now
+    pcall(function()
+        Me.faceUntil = now + 0.6
+        local x = Grid.x(c)
+        if math.abs(x - Me.x) > 2 then Me.face = x < Me.x and -1 or 1 end
+    end)
+    if boom then
+        Dig.boomOk = nil
+        Dig.lit[c] = now + 2.2
+        Dig.blasts = Dig.blasts + 1
+        Log.add(string.format("lit blast rock %d on floor %d from %.0f away", c, S.f, distanceTo(Grid.x(c), Grid.y(c))))
+    end
+end
+
+--==============================================================--
+-- BLAST ROCKS
+--==============================================================--
+
+local Blast = {}
+
+-- The blast rocks that go off when `list` goes off (chain), the list included.
+function Blast.chain(list)
+    local seen, out = {}, {}
+    for _, c in ipairs(list) do
+        if not seen[c] then
+            seen[c] = true
+            table.insert(out, c)
+        end
+    end
+    local index, radius = 1, (CONFIG.BLAST_CELLS + 0.5) * B
+    while out[index] do
+        local x, y = Grid.x(out[index]), Grid.y(out[index])
+        for _, other in ipairs(Grid.S.G.booms) do
+            if not seen[other] and not Grid.isOpen(other)
+                and (Grid.x(other) - x)^2 + (Grid.y(other) - y)^2 <= radius * radius then
+                seen[other] = true
+                table.insert(out, other)
+            end
+        end
+        index = index + 1
+    end
+    return out
+end
+
+function Blast.near(list, x, y)
+    local safe = CONFIG.BLAST_SAFE * B
+    for _, c in ipairs(list) do
+        if (Grid.x(c) - x)^2 + (Grid.y(c) - y)^2 < safe * safe then return true end
+    end
+    return false
+end
+
+-- Every fuse burning now (ours counts from the hit on), with its chain. Empty = none.
+function Blast.burning()
+    local list, now = {}, os.clock()
+    for c in pairs(Grid.S.fuse) do table.insert(list, c) end
+    for c, untilTime in pairs(Dig.lit) do
+        if now > untilTime or c >= Grid.S.len or Grid.isOpen(c) then Dig.lit[c] = nil else table.insert(list, c) end
+    end
+    if #list == 0 then return list end
+    return Blast.chain(list)
+end
+
+-- The nearest open cell outside the radius of all of them: cell, walking distance in units.
+function Blast.escape(list, from)
+    local n, len = Grid.S.N, Grid.S.len
+    local steps, queue, head = { [from] = 0 }, { from }, 1
+    while queue[head] and head < 1200 do
+        local c = queue[head]
+        head = head + 1
+        if not Blast.near(list, Grid.x(c), Grid.y(c)) then return c, steps[c] * B end
+        for _, other in ipairs({ c - 1, c + 1, c - n, c + n }) do
+            if other >= 0 and other < len and steps[other] == nil and Grid.isOpen(other) then
+                steps[other] = steps[c] + 1
+                queue[#queue + 1] = other
+            end
+        end
+    end
+    return nil
+end
+
+-- Out of here while something burns. True while it is busy with that. Blast.list = what
+-- burns while we are safe (nothing inside it is a target then).
+function Blast.flee()
+    local list = Blast.burning()
+    Blast.list = list
+    if #list == 0 or not Blast.near(list, Me.x, Me.y) then return false end
+    Dig.path = nil
+    setStatus("Blast", "Away from a burning blast rock.")
+    local from = Grid.mine()
+    local goal = from and Blast.escape(list, from)
+    if not goal then
+        Walk.stop()
+        return true
+    end
+    Walk.to(goal, 4)
+    -- The dodge roll gives 42 units at once; only along a clear straight line.
+    local touch = Me.touch
+    if os.clock() >= (tonumber(Me.dodgeReady) or 0) and touch.Magnitude > 0.5 then
+        local ux, uy = touch.X / touch.Magnitude, touch.Y / touch.Magnitude
+        if Walk.clear(Me.x, Me.y, Me.x + ux * 42, Me.y + uy * 42) then pcall(Me.dodge) end
+    end
+    return true
+end
+
+-- May we light this one from where we stand?
+function Blast.canLight(c)
+    if not CONFIG.BLAST then return false end
+    local from = Grid.mine()
+    if not from then return false end
+    local list = Blast.chain({ c })
+    if not Blast.near(list, Me.x, Me.y) then return true end
+    local goal, distance = Blast.escape(list, from)
+    if not goal then return false end
+    local roll = os.clock() >= (tonumber(Me.dodgeReady) or 0) and 30 or 0
+    return distance <= (MC.CFG.BLAST.fuse - 0.2) * Grid.speed() + roll
+end
+
+--==============================================================--
+-- THE OTHER ACCOUNTS ON THIS FLOOR
+--==============================================================--
+
+local Crew = {}
+
+-- Players we can see here: list of { x, y }.
+function Crew.others()
+    local list = {}
+    for _, view in pairs(Entities.views) do
+        if type(view) == "table" and view.kind == "player" and view.uid ~= Player.UserId and not view.isLocal
+            and tonumber(view.x) and tonumber(view.y) then
+            table.insert(list, { x = view.x, y = view.y })
+        end
+    end
+    return list
+end
+
+-- Our number among the players of this floor (1..count), the same order for everybody.
+function Crew.place()
+    local ids = { Player.UserId }
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.UserId ~= Player.UserId and Grid.S.mates[player.UserId] == Grid.S.f then
+            table.insert(ids, player.UserId)
+        end
+    end
+    if #ids == 1 then
+        for _, view in pairs(Entities.views) do
+            if type(view) == "table" and view.kind == "player" and tonumber(view.uid) and view.uid ~= Player.UserId then
+                table.insert(ids, view.uid)
+            end
+        end
+    end
+    table.sort(ids)
+    return table.find(ids, Player.UserId) or 1, #ids
+end
+
+--==============================================================--
+-- WHERE TO DIG
+--==============================================================--
+
+local Plan = { current = nil, skip = {}, empty = {}, goal = nil, goalAt = -math.huge }
+
+-- What one ore of each band is worth to us now: more when the next upgrade misses it.
+function Plan.weights(needs)
+    local weights = table.clone(BAND_WORTH)
+    local wanted = {}
+    for _, need in ipairs(needs) do
+        if not wanted[need.band] then
+            wanted[need.band] = true
+            weights[need.band] = weights[need.band] * 4
+        end
+    end
+    return weights
+end
+
+local function bandValue(row, weights)
+    local total, sum = 0, 0
+    for band, share in ipairs(row) do
+        total, sum = total + share * weights[band], sum + share
+    end
+    return total / math.max(1, sum)
+end
+
+-- Worth of one block of each ring of this floor: { plain, ore } (ore = one ore of that ring).
+function Plan.ringWorth(floor, weights, stairs)
+    local cfg, out = MC.floorCfg(floor), { [0] = { plain = 0, ore = 0 } }
+    for ring = 1, 5 do
+        local ore = bandValue(cfg.bandW[ring], weights)
+        local plain = (1 - cfg.nodrop[ring]) * ore
+        if stairs then
+            plain, ore = (MC.CFG.STAIR.base[ring] or 0) * 100 + 0.02 * plain, 0.02 * ore
+        end
+        out[ring] = { plain = plain, ore = ore }
+    end
+    return out
+end
+
+-- Worth of a whole blast: every block still standing within the radius.
+function Plan.blastWorth(c, worth)
+    local n, r = Grid.S.N, CONFIG.BLAST_CELLS
+    local cx, cy, total = c % n, c // n, 0
+    for y = math.max(1, cy - r), math.min(n - 2, cy + r) do
+        for x = math.max(1, cx - r), math.min(n - 2, cx + r) do
+            local other = y * n + x
+            if (x - cx)^2 + (y - cy)^2 <= r * r and not Grid.isOpen(other) then
+                total = total + worth[Grid.ring(other)].plain
+            end
+        end
+    end
+    return total
+end
+
+-- Looks from where we stand over open cells and through rock. Each block gives its worth
+-- and costs its digging time; the best worth per second wins. With `goal` it only looks
+-- for the cheapest way to that cell. Returns a plan { path, target, seconds, what } or nil.
+function Plan.search(options)
+    local S, rec = Grid.S, Pick.worn()
+    local from = Grid.mine()
+    if not S or not rec or not from then return nil end
+    Grid.times = {}
+    local n, len, now = S.N, S.len, os.clock()
+    local walkCell = B / Grid.speed()
+    local goal, worth, needs = options.goal, options.worth, options.needs or {}
+    local others = goal and {} or Crew.others()
+    local index, count = 1, 1
+    if not goal then index, count = Crew.place() end
+    local angle = (index - 1) / math.max(1, count) * math.pi * 2
+    local ax, ay = math.cos(angle), math.sin(angle)
+
+    local cost, dug, gain, parent, done = { [from] = 0 }, { [from] = 0 }, { [from] = 0 }, {}, {}
+    local heap = Heap.new()
+    heap:push(0, from)
+    local best, bestScore, popped = nil, 0, 0
+    local limit = goal and len or CONFIG.SEARCH_CELLS
+
+    local function worthOf(c)
+        local spec = S.spec[c]
+        local ring = worth[Grid.ring(c)]
+        if not spec then return ring.plain, false end
+        if (spec.st or 0) < 2 then return ring.ore * 1.5, true end -- a spark: something is there
+        if spec.kind == "chest" then return ring.ore * 8, true end -- 3-5 ores, one band higher
+        if spec.kind == "ore" then
+            local value = (options.weights[tonumber(spec.band) or 1] or 1) * MC.CFG.ORE_YIELD
+            if options.stairs then value = value * 0.02 + ring.plain end
+            for _, need in ipairs(needs) do
+                if spec.id and need.ids[spec.id] and not need.any then value = value * 4 break end
+            end
+            return value, true
+        end
+        return ring.ore * 3, true
+    end
+
+    while heap.size > 0 do
+        local at, c = heap:pop()
+        if not done[c] then
+            done[c] = true
+            popped = popped + 1
+            if popped > 12000 or (popped > limit and best) or (at > CONFIG.SEARCH_TIME and best and not goal) then break end
+            if popped % 4000 == 0 then task.wait() end
+            local solid, boom = not Grid.isOpen(c), false
+            if goal then
+                if c == goal then best = c break end
+            elseif solid then
+                boom = Grid.isBoom(c)
+                local value, special
+                if boom then
+                    value, special = Plan.blastWorth(c, worth) * 0.8, true
+                else
+                    value, special = worthOf(c)
+                end
+                gain[c] = gain[parent[c]] + value
+                local x, y = Grid.x(c), Grid.y(c)
+                local mine = distanceTo(x, y)
+                local factor = 1
+                for _, other in ipairs(others) do
+                    local theirs = math.sqrt((other.x - x)^2 + (other.y - y)^2)
+                    if theirs < mine - 12 then
+                        factor = factor * (special and CONFIG.CREW_FIND or CONFIG.CREW_NEAR)
+                    elseif theirs < 4 * B then
+                        factor = factor * 0.7
+                    end
+                end
+                if count > 1 and mine > 1 then
+                    factor = factor * (1 + 0.3 * ((x - Me.x) * ax + (y - Me.y) * ay) / mine)
+                end
+                -- Walking far pays off over many blocks for plain rock, only once for a find.
+                local walked = at - dug[c]
+                local score = gain[c] * factor / (dug[c] + walked * (special and 1 or CONFIG.WALK_SHARE) + 0.3)
+                if score > bestScore then best, bestScore = c, score end
+            else
+                gain[c] = gain[parent[c] or c]
+            end
+            if not boom then
+                for _, other in ipairs({ c - 1, c + 1, c - n, c + n }) do
+                    if other >= 0 and other < len and not done[other] and Grid.mat(other) ~= MAT.BED
+                        and (Plan.skip[other] or 0) <= now then
+                        local rock = not Grid.isOpen(other)
+                        if not (rock and Grid.mat(other) == MAT.BOOM and not CONFIG.BLAST) then
+                            local dig = rock and Grid.digTime(other, rec) or 0
+                            local total = at + walkCell + dig
+                            if total < (cost[other] or math.huge) then
+                                cost[other], dug[other], parent[other] = total, dug[c] + dig, c
+                                heap:push(total, other)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not best then return nil end
+    local path, c = {}, best
+    while c do
+        table.insert(path, 1, c)
+        c = parent[c]
+    end
+    return { path = path, target = best, seconds = cost[best], S = S, at = now,
+        what = Grid.isBoom(best) and "blast rock" or (S.spec[best] and (S.spec[best].kind or "find")) or "rock" }
+end
+
+--------------------------------------------------------------------
+-- The tunnel: from the middle to ring 4, computed on the untouched map with the same
+-- numbers for everybody, so every account digs the same blocks.
+--------------------------------------------------------------------
+
+local Tunnel = {}
+
+function Tunnel.make(S)
+    local G, n, len = S.G, S.N, S.len
+    local near = {}
+    for _, boom in ipairs(G.booms) do
+        for y = -3, 3 do
+            for x = -3, 3 do
+                local c = boom + y * n + x
+                if x * x + y * y <= 10 and c >= 0 and c < len then near[c] = true end
+            end
+        end
+    end
+    local from = (n // 2) * n + n // 2
+    local cost, parent, done = { [from] = 0 }, {}, {}
+    local heap = Heap.new()
+    heap:push(0, from)
+    while heap.size > 0 do
+        local at, c = heap:pop()
+        if not done[c] then
+            done[c] = true
+            if buffer.readu8(G.ring, c) >= 4 then
+                local path = {}
+                while c do
+                    table.insert(path, 1, c)
+                    c = parent[c]
+                end
+                return path
+            end
+            for _, other in ipairs({ c - 1, c + 1, c - n, c + n }) do
+                local mat = buffer.readu8(G.mat, other)
+                if mat ~= MAT.BED and not done[other] then
+                    local step = mat == MAT.OPEN and 0.05 or mat == MAT.DIRT and 0.7 or 1
+                    if mat == MAT.BOOM then step = 0.3 elseif near[other] and mat ~= MAT.OPEN then step = step * 0.55 end
+                    -- A tiny bit extra by cell number: no two ways cost the same.
+                    local total = at + step + (other % 97) * 1e-6
+                    if total < (cost[other] or math.huge) then
+                        cost[other], parent[other] = total, c
+                        heap:push(total, other)
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Is ring 4 open already (from where we stand)?
+function Tunnel.open(S)
+    if Tunnel.doneS == S then return true end
+    if os.clock() - (Tunnel.lookedAt or -math.huge) < 2 and Tunnel.lookedS == S then return false end
+    Tunnel.lookedAt, Tunnel.lookedS = os.clock(), S
+    local from = Grid.mine()
+    if not from then return false end
+    local n, len = S.N, S.len
+    local seen, queue, head = { [from] = true }, { from }, 1
+    while queue[head] do
+        local c = queue[head]
+        head = head + 1
+        for _, other in ipairs({ c - 1, c + 1, c - n, c + n }) do
+            if other >= 0 and other < len and not seen[other] then
+                seen[other] = true
+                if Grid.isOpen(other) then
+                    queue[#queue + 1] = other
+                    if Grid.ring(other) >= 4 then
+                        Tunnel.doneS = S
+                        Log.add("ring 4 is open on floor " .. S.f)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+--------------------------------------------------------------------
+-- Which floor (switch AUTO)
+--------------------------------------------------------------------
+
+-- Seconds until everything the pickaxe misses is found on this floor (math.huge = never).
+function Plan.floorTime(floor, needs, rec)
+    local cfg, ring, worst = MC.floorCfg(floor), 4, 0
+    local dirt = cfg.dirt[ring]
+    local block = dirt * math.max(1, Grid.secondsFor(MC.blockHp(floor, MAT.DIRT), rec))
+        + (1 - dirt) * math.max(1, Grid.secondsFor(MC.blockHp(floor, MAT.STONE), rec)) + 0.4
+    for _, need in ipairs(needs) do
+        local share, fresh, old = 0, Drops.NEW_BY[need.band] or {}, Drops.CV1[need.band] or {}
+        for id in pairs(need.ids) do
+            if Pick.allowed(id) then
+                if table.find(fresh, id) then
+                    share = share + (1 - Drops.CV1_SHARE[need.band]) / #fresh
+                elseif table.find(old, id) then
+                    share = share + Drops.CV1_SHARE[need.band] / #old
+                end
+            end
+        end
+        local rate = (1 - cfg.nodrop[ring]) * (cfg.bandW[ring][need.band] or 0) / 100 * share / block
+        worst = math.max(worst, rate > 0 and need.n / rate or math.huge)
+    end
+    return worst
+end
+
+function Plan.floorOk(floor) return Plan.empty[floor] ~= (Grid.S and Grid.S.epoch) end
+
+-- The floor we want to be on now.
+function Plan.floor()
+    local S = Grid.S
+    if CONFIG.FLOOR > 0 then
+        for floor = CONFIG.FLOOR, 1, -1 do if Plan.floorOk(floor) then return floor end end
+        return CONFIG.FLOOR
+    end
+    local plus = Pick.signature()
+    if Plan.goal and Plan.floorOk(Plan.goal) and Plan.goalFor == plus
+        and os.clock() - Plan.goalAt < CONFIG.FLOOR_AGAIN then
+        return Plan.goal
+    end
+    local rec, needs = Pick.worn(), Pick.needs()
+    local _, count = Crew.place()
+    local best, bestTime
+    for floor = 1, MC.FLOORS do
+        if Plan.floorOk(floor) then
+            local seconds = #needs > 0 and Plan.floorTime(floor, needs, rec) or 0
+            local deep = math.max(S.deep or 1, S.f)
+            for down = deep, floor - 1 do -- floors we still have to find the stairs of
+                seconds = seconds + 120 + 50 * Grid.secondsFor(MC.blockHp(down, MAT.STONE), rec) / count
+            end
+            if #needs == 0 then seconds = -floor end -- nothing to look for: the deepest floor
+            if seconds < math.huge and (not bestTime or seconds < bestTime) then best, bestTime = floor, seconds end
+        end
+    end
+    best = best or MC.FLOORS
+    if best ~= Plan.goal then
+        Log.add(string.format("floor choice: %d (%s, %d kinds of ore missing, crew %d)", best, Pick.title(rec), #needs, count))
+    end
+    Plan.goal, Plan.goalAt, Plan.goalFor = best, os.clock(), plus
+    return best
+end
+
+--==============================================================--
+-- DIGGER PETS: free dig mode in the Mine, back to the old mode afterwards
+--==============================================================--
+
+local Pets = { old = {}, at = 0, count = 0 }
+pcall(function() Pets.Dig = require(Shared.Config.DigMode) end)
+
+function Pets.list()
+    local data, out = type(Store.data) == "table" and Store.data or {}, {}
+    for _, uid in pairs(type(data.activePets) == "table" and data.activePets or {}) do
+        local pet = type(data.pets) == "table" and data.pets[uid]
+        if type(pet) == "table" and Pets.Dig and Pets.Dig.isDigger(pet.def) then table.insert(out, { uid = uid, pet = pet }) end
+    end
+    return out
+end
+
+function Pets.step()
+    if not CONFIG.PETS or os.clock() - Pets.at < 0.5 then return end
+    Pets.at = os.clock()
+    local list = Pets.list()
+    Pets.count = #list
+    for _, entry in ipairs(list) do
+        if entry.pet.mode ~= "digfree" and (Pets.old[entry.uid] == nil or not Pets.old[entry.uid].tried) then
+            Pets.old[entry.uid] = { mode = entry.pet.mode or "dig", tried = true }
+            local ok, done, why = pcall(Store.act, "petMode", { uid = entry.uid, mode = "digfree" })
+            Log.add(string.format("pet %s free dig (was %s): %s %s", tostring(entry.pet.def),
+                Pets.old[entry.uid].mode, tostring(ok and done), tostring(why)))
+            return
+        end
+    end
+end
+
+function Pets.restore()
+    local old = Pets.old
+    if next(old) == nil then return end
+    Pets.old = {}
+    task.spawn(function()
+        for uid, entry in pairs(old) do
+            if entry.mode ~= "digfree" then
+                pcall(Store.act, "petMode", { uid = uid, mode = entry.mode })
+                task.wait(0.4)
+            end
+        end
+    end)
+end
+
+--==============================================================--
+-- WHAT WE GOT (own finds: the game's "g" message)
+--==============================================================--
+
+local Loot = { items = 0, bands = { 0, 0, 0, 0, 0 }, byId = {}, blocks = 0, last = nil, recent = {}, startedAt = nil,
+    own = { mine = 0, others = 0, shared = 0, noHit = 0 }, brokeAt = {} }
+
+function Loot.gain(item, count, cell)
+    Loot.items = Loot.items + count
+    Loot.byId[item] = (Loot.byId[item] or 0) + count
+    local band = Drops.bandOf(item)
+    if band then Loot.bands[band] = Loot.bands[band] + count end
+    Loot.last = string.format("%dx %s", count, itemName(item))
+    table.insert(Loot.recent, { at = os.clock(), n = count })
+    while #Loot.recent > 400 do table.remove(Loot.recent, 1) end
+    -- Who gets it? (for the log: rocks we never hit = blast or pets)
+    local hit = Dig.hitAt[cell]
+    local by = Loot.brokeAt[cell]
+    if not hit then
+        Loot.own.noHit = Loot.own.noHit + count
+    elseif by and by ~= Player.UserId then
+        Loot.own.shared = Loot.own.shared + count
+    end
+    local spec = Grid.S and Loot.specAt and Loot.specAt[cell]
+    if (band or 0) >= 4 or spec or not band then
+        Log.add(string.format("got %dx %s (%s)%s, broken by %s", count, item, band and BAND_NAMES[band] or "?",
+            spec and (" from " .. spec) or "", by == Player.UserId and "us" or tostring(by)))
+    end
+end
+
+function Loot.perHour()
+    if not Loot.startedAt then return 0 end
+    local span = math.min(1800, os.clock() - Loot.startedAt)
+    if span < 60 then return 0 end
+    local total, from = 0, os.clock() - span
+    for _, entry in ipairs(Loot.recent) do if entry.at >= from then total = total + entry.n end end
+    return total / span * 3600
+end
+
+local function onMessage(message)
+    if type(message) ~= "table" then return end
+    local kind = message.k
+    if kind == "d" and type(message.l) == "table" then
+        for index = 1, #message.l - 2, 3 do
+            local c, state, by = message.l[index], message.l[index + 1], message.l[index + 2]
+            if state == 255 then
+                Loot.brokeAt[c] = by
+                if by == Player.UserId then
+                    Loot.blocks = Loot.blocks + 1
+                    Loot.own.mine = Loot.own.mine + 1
+                elseif Dig.hitAt[c] then
+                    Loot.own.others = Loot.own.others + 1
+                end
+            end
+        end
+    elseif kind == "sp" and tonumber(message.c) and (tonumber(message.st) or 0) >= 2 then
+        Loot.specAt = Loot.specAt or {}
+        Loot.specAt[message.c] = tostring(message.kind) .. " " .. tostring(message.band or "")
+    elseif kind == "g" and running and not message.none and type(message.i) == "string" then
+        Loot.gain(message.i, tonumber(message.n) or 1, message.c)
+    elseif kind == "st" or kind == "rg" or kind == "lift" then
+        Log.add("server: " .. Log.describe(message))
+    end
+end
+table.insert(UI.connections, CaveEvent.OnClientEvent:Connect(function(message) pcall(onMessage, message) end))
+if CaveFast then
+    pcall(function()
+        table.insert(UI.connections, CaveFast.OnClientEvent:Connect(function(message) pcall(onMessage, message) end))
+    end)
+end
+
+--==============================================================--
+-- ONE STEP IN THE MINE
+--==============================================================--
+
+local Cave = { leaving = nil, floorAskedAt = -math.huge, tries = 0, checkedAt = 0, seconds = {}, liftFull = false }
+
+local function floorName(floor) return string.format("floor %d (%s)", floor, MC.name(floor, "en")) end
+
+function Cave.reset()
+    Dig.path, Dig.boomOk, Dig.lit, Dig.hitAt = nil, nil, {}, {}
+    Loot.brokeAt, Loot.specAt = {}, {}
+    Plan.current, Plan.skip = nil, {}
+    Tunnel.path, Tunnel.doneS, Tunnel.fails, Tunnel.lookedS = nil, nil, {}, nil
+    Walk.steps, Walk.goal, Walk.sideUntil = nil, nil, nil
+    Cave.tries, Cave.stairSkip = 0, {}
+end
+
+-- Asks to change the floor, at most every 2.5 s.
+function Cave.go(request)
+    if os.clock() - Cave.floorAskedAt < 2.5 then return end
+    Cave.floorAskedAt = os.clock()
+    Cave.tries = Cave.tries + 1
+    CaveEvent:FireServer("fl", request)
+    Log.add(string.format("floor %d: asked %s at %s (try %d)", Grid.S.f, Log.describe(request), place(), Cave.tries))
+end
+
+-- To the lift / the stairs up in the middle, digging out if we are walled in.
+function Cave.toMiddle(text)
+    Dig.path = nil
+    setStatus(stage, text)
+    local there = Walk.to(Grid.S.up, B * 1.2)
+    if there == nil then return Cave.route(Grid.S.up) and false end
+    return there
+end
+
+-- No open way to a cell: dig the cheapest one. True while busy.
+function Cave.route(cell)
+    local plan = Plan.current
+    if not plan or plan.target ~= cell or plan.S ~= Grid.S then
+        plan = Plan.search({ goal = cell })
+        if not plan then return false end
+        plan.what = "way"
+        Plan.current = plan
+    end
+    Cave.work(plan)
+    return true
+end
+
+-- Works on a plan: walk to where the first block standing can be hit, and hit it.
+-- Returns "done", "busy" or "blocked".
+function Cave.work(plan)
+    local first, before = nil, nil
+    for index, c in ipairs(plan.path) do
+        if not Grid.isOpen(c) then
+            first, before = c, plan.path[index - 1]
+            break
+        end
+    end
+    if not first then
+        if plan.what == "way" and Walk.to(plan.target, B * 0.8) == false then return "busy" end
+        return "done"
+    end
+    -- Nothing to do inside a burning blast.
+    if Blast.list and #Blast.list > 0 and Blast.near(Blast.list, Grid.x(first), Grid.y(first)) then
+        Dig.path = nil
+        Walk.stop()
+        setStatus(stage, "Waiting for a blast rock to go off.")
+        return "busy"
+    end
+    local left = Grid.S.hp[first] and Grid.S.hp[first].l
+    if plan.first ~= first or plan.left ~= left then plan.first, plan.left, plan.firstAt = first, left, os.clock() end
+    local rec = Pick.worn()
+    if not rec then return "blocked" end
+    local waited = os.clock() - plan.firstAt
+    if waited > CONFIG.TARGET_LIMIT then
+        Log.add(string.format("no progress on cell %d (%s) at %s", first, plan.what, place()))
+        return "blocked"
+    end
+
+    if not Grid.canDig(first) then
+        Dig.path = nil
+        local goal = before or Grid.S.up
+        local there = Walk.to(goal, 5)
+        if there == nil or (there == true and not Grid.canDig(first)) then return "blocked" end
+        return "busy"
+    end
+    Walk.stop()
+    if Grid.isBoom(first) then
+        if Dig.lit[first] or Grid.S.fuse[first] then return "busy" end
+        if Blast.canLight(first) then
+            Dig.boomOk = first
+        else
+            -- No way out in time. In the shared tunnel, with full health: take the hit once.
+            local vitals = type(Store.data) == "table" and Store.data.vitals
+            local full = type(vitals) == "table" and tonumber(vitals.hp) and tonumber(vitals.maxHp)
+                and vitals.hp >= vitals.maxHp * 0.97
+            if not (plan.shared and full and waited > 6) then return waited > 8 and "blocked" or "busy" end
+            Dig.boomOk = first
+        end
+    end
+    Dig.path = plan.path
+    return "busy"
+end
+
+-- Digs for ore, or for stairs. stairs = true: only blocks that can hide stairs count.
+function Cave.dig(stairs)
+    local S = Grid.S
+    if not Tunnel.open(S) and not Tunnel.fails[S.f] then
+        Tunnel.path = Tunnel.path or Tunnel.make(S)
+        if Tunnel.path then
+            local plan = Plan.current
+            if not plan or not plan.shared or plan.S ~= S then
+                plan = { path = Tunnel.path, target = Tunnel.path[#Tunnel.path], S = S, shared = true, what = "tunnel" }
+                Plan.current = plan
+            end
+            local left = 0
+            for _, c in ipairs(plan.path) do if not Grid.isOpen(c) then left = left + 1 end end
+            setStatus("Tunnel on " .. floorName(S.f), string.format("Together to the rich rings, %d blocks left.", left))
+            local result = Cave.work(plan)
+            if result == "busy" then return end
+            Plan.current = nil
+            if result == "blocked" then
+                Log.add("tunnel blocked, digging on our own")
+                Tunnel.fails[S.f] = true
+            end
+            return
+        end
+    end
+
+    local plan = Plan.current
+    if plan and (plan.S ~= S or plan.shared or plan.stairs ~= stairs or Grid.isOpen(plan.target)) then plan = nil end
+    if not plan then
+        local needs = Pick.needs()
+        local weights = Plan.weights(needs)
+        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = Plan.ringWorth(S.f, weights, stairs) })
+        Plan.current = plan
+        if not plan then
+            Dig.path = nil
+            Walk.stop()
+            Plan.misses = (Plan.misses or 0) + 1
+            setStatus("Looking for rock", "Nothing left to dig here.")
+            if Plan.misses >= 5 then
+                Plan.misses, Plan.empty[S.f] = 0, S.epoch
+                Log.add("floor " .. S.f .. " is empty until the next reset")
+            end
+            task.wait(0.5)
+            return
+        end
+        Plan.misses = 0
+        plan.stairs = stairs
+    end
+    setStatus((stairs and "Looking for stairs on " or "Mining on ") .. floorName(S.f),
+        string.format("%s, about %.0f s of work.", plan.what == "rock" and "Rock" or plan.what == "blast rock" and "Blast rock"
+            or "A find: " .. plan.what, plan.seconds))
+    local result = Cave.work(plan)
+    if result == "blocked" then
+        Plan.skip[plan.first or plan.target] = os.clock() + 120
+        Plan.current, Dig.path = nil, nil
+    elseif result == "done" then
+        Plan.current = nil
+    end
+end
+
+-- One floor deeper: known stairs, the lift, or look for stairs.
+function Cave.down(goal)
+    local S = Grid.S
+    if S.f == 1 and (S.deep or 1) > 1 then
+        setStatus("Going down", "The lift to floor " .. (Cave.liftFull and S.deep or math.min(goal, S.deep)) .. ".")
+        if Cave.toMiddle(status) then
+            -- The game only offers the deepest floor; another one is tried once.
+            local wanted = Cave.liftFull and S.deep or math.min(goal, S.deep)
+            if wanted < S.deep and Cave.tries >= 2 then Cave.liftFull = true end
+            Cave.go({ k = "lift", f = wanted })
+        end
+        return
+    end
+    local from, best, bestSteps = Grid.mine(), nil, nil
+    if from then
+        for c in pairs(S.stairs) do
+            if (Cave.stairSkip[c] or 0) <= os.clock() then
+                local d = distanceTo(Grid.x(c), Grid.y(c))
+                if not bestSteps or d < bestSteps then best, bestSteps = c, d end
+            end
+        end
+    end
+    if best then
+        Dig.path = nil
+        setStatus("Going down", string.format("Stairs found, %.0f away.", bestSteps))
+        if bestSteps <= B * 1.25 then
+            Walk.stop()
+            Cave.go({ k = "down", c = best })
+            if Cave.tries > 5 then Cave.stairSkip[best], Cave.tries = os.clock() + 30, 0 end
+        elseif Walk.to(best, B * 1.1) == nil and not Cave.route(best) then
+            Cave.stairSkip[best] = os.clock() + 30
+        end
+        return
+    end
+    if (S.deep or 1) > S.f and S.f > 1 then -- we were deeper before: up to the entrance and the lift
+        setStatus("Going down", "To the entrance, then the lift to floor " .. S.deep .. ".")
+        if Cave.toMiddle(status) then Cave.go({ k = "top" }) end
+        return
+    end
+    Cave.dig(true)
+end
+
+-- Out of the Mine, to Flint.
+function Cave.leave()
+    local S = Grid.S
+    if S.f > 1 then
+        setStatus("Back to Flint", "To the stairs up: " .. Cave.leaving .. ".")
+        if Cave.toMiddle(status) then Cave.go({ k = "top" }) end
+        return
+    end
+    setStatus("Back to Flint", "To the exit: " .. Cave.leaving .. ".")
+    Dig.path = nil
+    local exit = Grid.at(1656, 1580)
+    if Walk.to(exit, 10) then Travel.gateGo(MC.HOME) end
+end
+
+-- Does the game take a pickaxe upgrade away from Flint? Asked once a session: saves the trips.
+function Cave.remote()
+    if Pick.remote == false or not CONFIG.AUTO or os.clock() - (Pick.remoteAt or -math.huge) < 15 then return end
+    Pick.remoteAt = os.clock()
+    local kind, cost = Pick.nextStep(Pick.worn())
+    if kind ~= "enh" and kind ~= "up" then return end
+    local _, missing, locked = Pick.plan(Pick.mats(), cost)
+    if #missing > 0 or #locked > 0 then return end
+    local first = Pick.remote == nil
+    Dig.path = nil
+    Walk.stop()
+    setStatus("Upgrading", "Trying it from here.")
+    local tries = 0
+    while running and tries < 30 and Pick.step() do tries = tries + 1 end
+    if first then
+        Pick.remote = tries > 0
+        Log.add("upgrades away from Flint: " .. (Pick.remote and "work, no trips needed" or "refused, trips to Town"))
+    end
+end
+
+function Cave.step()
+    local S = CaveView.state()
+    if not S or not S.ready then
+        Dig.path = nil
+        Walk.stop()
+        setStatus("In the Mine", "Waiting for the map of this floor.")
+        task.wait(0.2)
+        return
+    end
+    if Grid.S ~= S then
+        Grid.S = S
+        Cave.reset()
+        pcall(CaveView.setAuto, false, true) -- the game's own auto dig would swing too
+        Log.add(string.format("now on floor %d, epoch %s, deepest %s, reset in %.0f s, %d blast rocks, %s", S.f,
+            tostring(S.epoch), tostring(S.deep), (S.endsAt or 0) - workspace:GetServerTimeNow(), #S.G.booms, place()))
+        if CONFIG.FLOOR == 0 and Plan.goal and Plan.goal > S.f then Plan.goalAt = -math.huge end
+    end
+    if Blast.flee() then return end
+    Pets.step()
+
+    if os.clock() - Cave.checkedAt > 5 then
+        Cave.checkedAt = os.clock()
+        if not Cave.leaving then
+            local go, why = Pick.wantTrip()
+            if go and Pick.worn() and Pick.remote ~= false then
+                Cave.remote()
+                go, why = Pick.wantTrip()
+            end
+            if go then
+                Cave.leaving = why
+                Plan.current = nil
+                Log.add("back to Flint: " .. tostring(why))
+            end
+        end
+    end
+    if Cave.leaving then
+        Cave.leave()
+        return
+    end
+    if not Pick.worn() then
+        Dig.path = nil
+        Walk.stop()
+        setStatus("No pickaxe", "Needs 1 Silver FAAN to buy one at Flint.")
+        task.wait(1)
+        return
+    end
+    Cave.remote()
+
+    local goal = Plan.floor()
+    if goal < S.f then
+        setStatus("Going up", "To floor " .. goal .. ".")
+        if Cave.toMiddle(status) then Cave.go({ k = "up" }) end
+    elseif goal > S.f then
+        Cave.down(goal)
+    else
+        Cave.dig(false)
+    end
+end
+
+--==============================================================--
+-- THE WHOLE TRIP
+--==============================================================--
+
+local State = { zone = nil, wasDead = false, visited = false, exitOnly = false }
+
+-- In Town: everything Flint can do now, then into the Mine.
+local function townStep()
+    if State.visited and Pick.worn() then
+        setStatus("Into the Mine", "The entrance beside Flint.")
+        if Nav.go(CONFIG.FLINT.x, CONFIG.FLINT.y, 12) and not Travel.gateGo(MC.ENTRY) then
+            setStatus("Into the Mine", "No entrance to the Mine on this map.")
+        end
+        return
+    end
+    setStatus("Going to Flint", string.format("%.0f away.", distanceTo(CONFIG.FLINT.x, CONFIG.FLINT.y)))
+    if not Nav.go(CONFIG.FLINT.x, CONFIG.FLINT.y, 12) then return end
+    releaseKeys()
+    setStatus("At Flint", Pick.title(Pick.worn()) .. ": upgrading.")
+    local done, why = Pick.step()
+    if done then return end
+    if why == "waiting for the game data" then return task.wait(0.5) end
+    Pick.why = why
+    Pick.tripAt = os.clock()
+    if string.find(why, "refused", 1, true) then
+        State.refused = (State.refused or 0) + 1
+        if State.refused < 3 then
+            task.wait(1.5)
+            return
+        end
+        Pick.blockedUntil = os.clock() + 600
+    end
+    State.refused = 0
+    if not Pick.worn() then
+        setStatus("No pickaxe", "Flint: " .. why .. ".")
+        task.wait(2)
+        return
+    end
+    State.visited = true
+    Cave.leaving = nil
+    Plan.goalAt = -math.huge
+    Log.add("done at Flint: " .. Pick.title(Pick.worn()) .. ", " .. why)
+end
+
+local function step()
+    if Me.dead then
+        releaseKeys()
+        Dig.path = nil
+        if not State.wasDead then
+            State.wasDead = true
+            Log.add("died at " .. place())
+        end
+        setStatus("You died", "Back to the entrance. Nothing is lost in the Mine.")
+        Respawn.step()
+        task.wait(0.3)
+        return
+    end
+    if State.wasDead then
+        State.wasDead = false
+        Nav.reset()
+    end
+    if World.loading or not World.map then
+        releaseKeys()
+        Dig.path = nil
+        task.wait(0.2)
+        return
+    end
+    local zone = getZone()
+    if zone ~= State.zone then
+        Log.add("now at " .. place())
+        State.zone = zone
+        State.visited = false
+        Grid.S = nil
+        Dig.path = nil
+        Nav.reset()
+        if not MC.isMine(zone) then Pets.restore() end
+    end
+    if MC.isMine(zone) then
+        Cave.step()
+    elseif State.exitOnly then -- out of the Mine: that was all
+        running = false
+    elseif zone == MC.HOME then
+        townStep()
+    else
+        Travel.toTown()
+    end
+end
+
+local function stopCave()
+    if running then
+        Log.add(string.format("stop at %s: %d blocks, %d ores", place(), Loot.blocks, Loot.items))
+        Log.add("who gets the ore: " .. Log.describe(Loot.own))
+        Pets.restore()
+    end
+    running = false
+    session = session + 1
+    Dig.path, Dig.boomOk = nil, nil
+    Plan.current = nil
+    pcall(Walk.stop)
+    forceReleaseKeys()
+    setStatus("Stopped", "Press Start. It walks to Flint by itself.")
+end
+
+-- exitOnly: only walk out of the Mine (All in One: another tab was started in there).
+local function startCave(exitOnly)
+    if running then return end
+    if Hooks.claim and not exitOnly then Hooks.claim("cave") end
+    session = session + 1
+    local mySession = session
+    running = true
+    State.zone, State.wasDead, State.visited, State.refused = nil, false, false, 0
+    Grid.S = nil
+    State.exitOnly = exitOnly == true
+    Cave.leaving, Cave.checkedAt, Cave.liftFull = exitOnly == true and "another script needs the way out" or nil, 0, false
+    Pick.bestAsked, Pick.blockedUntil = nil, 0
+    Plan.goal, Plan.goalAt = nil, -math.huge
+    Loot.startedAt = Loot.startedAt or os.clock()
+    Nav.reset()
+    Log.add(string.format("start at %s, %s, settings %s", place(), Pick.title(Pick.worn()), Log.describe(Settings.table())))
+
+    task.spawn(function() -- swinging, every frame
+        while running and session == mySession do
+            local ok, problem = pcall(Dig.swing)
+            if not ok and not Dig.warned then
+                Dig.warned = true
+                Log.add("swing error: " .. tostring(problem))
+            end
+            task.wait()
+        end
+    end)
+    task.spawn(function()
+        while running and session == mySession do
+            local beat, problem, ended = os.clock(), nil, false
+            local worker = task.spawn(function()
+                while running and session == mySession and not ended do
+                    beat = os.clock()
+                    local ok, message = pcall(step)
+                    if not ok then
+                        problem = tostring(message)
+                        break
+                    end
+                    task.wait(CONFIG.MOVE_INTERVAL)
+                end
+                ended = true
+            end)
+            while not ended and running and session == mySession and os.clock() - beat < CONFIG.LOOP_TIMEOUT do
+                task.wait(0.1)
+            end
+            if running and session == mySession then
+                ended = true
+                pcall(task.cancel, worker)
+                forceReleaseKeys()
+                Nav.reset()
+                Dig.path, Plan.current = nil, nil
+                Log.add("ERROR, loop restarted: " .. (problem or "no response"))
+                warn("[PE CAVE] loop restarted: " .. (problem or "no response"))
+                task.wait(0.5)
+            end
+        end
+        if session == mySession or not running then forceReleaseKeys() end
+    end)
+end
+
+-- For the website: everything about the pickaxe and the Mine of this account.
+local function report()
+    local rec, view = Pick.worn(), Pick.view()
+    local zone = getZone()
+    local S = MC.isMine(zone) and CaveView.state() or nil
+    local ores, seals = {}, { silver = Pick.have(Enh.F3), gold = Pick.have(Enh.G1) }
+    for _, def in ipairs(Drops.NEW) do
+        local n = Pick.have(def.id)
+        if n > 0 then table.insert(ores, { id = def.id, name = def.en, band = def.band, n = n }) end
+    end
+    local out = {
+        v = 1, on = running, stage = stage, status = status, settings = Settings.table(),
+        pick = rec and { id = rec.id, name = PickText.name(rec.id, "en"), tier = Pickaxes.tierOf(rec.id), plus = rec.p or 0,
+            rarity = Pickaxes.get(rec.id).rarity, perk = rec.perk, perkName = PickText.perkName(rec.id, rec.perk, "en"),
+            speed = Pickaxes.iv(rec.id, rec.s) } or nil,
+        next = view.kind and { kind = view.kind, to = view.to, chance = view.chance, need = view.need, locked = view.locked } or nil,
+        floor = S and S.f or nil, resetIn = S and S.endsAt and math.max(0, math.floor(S.endsAt - workspace:GetServerTimeNow())) or nil,
+        deep = S and S.deep or Cave.deep, goal = running and Plan.goal or nil,
+        seals = seals, ores = ores, history = Pick.history, pets = #Pets.list(),
+        got = { items = Loot.items, blocks = Loot.blocks, bands = Loot.bands, blasts = Dig.blasts,
+            perHour = math.floor(Loot.perHour()), seconds = Loot.startedAt and math.floor(os.clock() - Loot.startedAt) or 0 },
+    }
+    if S and S.ready then Cave.deep = S.deep end
+    return out
+end
+
+-- Settings from the website: only known keys. Returns true and a text.
+local function apply(wanted)
+    local changed = {}
+    for key, name in pairs(Settings.keys) do
+        if type(wanted[key]) == "boolean" and wanted[key] ~= CONFIG[name] then
+            CONFIG[name] = wanted[key]
+            table.insert(changed, key .. " " .. (wanted[key] and "on" or "off"))
+        end
+    end
+    local floor = tonumber(wanted.floor)
+    if floor and floor >= 0 and floor <= MC.FLOORS and math.floor(floor) ~= CONFIG.FLOOR then
+        CONFIG.FLOOR = math.floor(floor)
+        table.insert(changed, "floor " .. (CONFIG.FLOOR == 0 and "auto" or CONFIG.FLOOR))
+    end
+    Plan.goalAt = -math.huge
+    Settings.save()
+    local text = #changed > 0 and table.concat(changed, ", ") or "nothing changed"
+    Log.add("settings from the website: " .. text)
+    if UI.showSwitches then pcall(UI.showSwitches) end
+    return true, text
+end
+
+--==============================================================--
+-- WINDOW
+--==============================================================--
+
+pcall(function()
+    local old = CoreGui:FindFirstChild("PE_MineCave")
+    if old then old:Destroy() end
+end)
+
+local WINDOW_WIDTH = 330
+local HEADER_HEIGHT = 40
+local WINDOW_HEIGHT = HEADER_HEIGHT + 254 + 4 * 42 + 4
+
+local THEME = {
+    window = Color3.fromRGB(20, 17, 26),
+    card = Color3.fromRGB(31, 27, 40),
+    line = Color3.fromRGB(62, 53, 78),
+    text = Color3.fromRGB(238, 233, 244),
+    muted = Color3.fromRGB(160, 151, 175),
+    gold = Color3.fromRGB(232, 184, 92),
+    goldText = Color3.fromRGB(34, 25, 10),
+    green = Color3.fromRGB(118, 204, 152),
+    red = Color3.fromRGB(222, 84, 88),
+}
+
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do obj[key] = value end
+    obj.Parent = parent
+    return obj
+end
+
+local function round(obj, radius)
+    make("UICorner", obj, { CornerRadius = UDim.new(0, radius) })
+end
+
+local function makeText(parent, text, x, y, width, height, size, color, bold)
+    return make("TextLabel", parent, {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+        Text = text,
+        TextSize = size,
+        TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+
+local function makeCard(parent, x, y, width, height)
+    local card = make("Frame", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = THEME.card,
+        BorderSizePixel = 0,
+    })
+    round(card, 8)
+    return card
+end
+
+local function makeButton(parent, text, x, y, width, height, background, textColor)
+    local obj = make("TextButton", parent, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundColor3 = background,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        Text = text,
+        TextSize = 13,
+        TextColor3 = textColor,
+    })
+    round(obj, 8)
+    return obj
+end
+
+local Gui = make("ScreenGui", CoreGui, { Name = "PE_MineCave", ResetOnSpawn = false, DisplayOrder = 998 })
+
+local Main = make("Frame", Gui, {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 16, 0.5, 0),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT),
+    BackgroundColor3 = THEME.window,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true,
+})
+round(Main, 12)
+make("UIStroke", Main, { Color = THEME.line, Thickness = 1 })
+
+do
+    local camera = workspace.CurrentCamera
+    local height = camera and camera.ViewportSize.Y or 0
+    if height > 0 then
+        make("UIScale", Main, { Scale = math.clamp((height - 32) / WINDOW_HEIGHT, 0.5, 1) })
+    end
+end
+
+local Header = make("Frame", Main, {
+    Size = UDim2.fromOffset(WINDOW_WIDTH, HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+    Active = true,
+})
+UI.light = make("Frame", Header, {
+    Position = UDim2.fromOffset(14, 16),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = THEME.muted,
+    BorderSizePixel = 0,
+})
+round(UI.light, 4)
+makeText(Header, "Auto Mine Cave", 30, 0, 180, HEADER_HEIGHT, 15, THEME.text, true)
+UI.minimize = makeButton(Header, "-", WINDOW_WIDTH - 72, 7, 28, 26, THEME.card, THEME.muted)
+UI.close = makeButton(Header, "X", WINDOW_WIDTH - 38, 7, 28, 26, THEME.card, THEME.muted)
+
+local Body = make("Frame", Main, {
+    Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+    Size = UDim2.fromOffset(WINDOW_WIDTH, WINDOW_HEIGHT - HEADER_HEIGHT),
+    BackgroundTransparency = 1,
+})
+
+-- What the script is doing right now.
+do
+    local card = makeCard(Body, 10, 0, WINDOW_WIDTH - 20, 62)
+    UI.stage = makeText(card, "", 12, 7, WINDOW_WIDTH - 110, 18, 14, THEME.gold, true)
+    UI.clock = makeText(card, "", WINDOW_WIDTH - 100, 7, 68, 18, 12, THEME.muted)
+    UI.clock.TextXAlignment = Enum.TextXAlignment.Right
+    UI.status = makeText(card, "", 12, 26, WINDOW_WIDTH - 44, 30, 12, THEME.text)
+    UI.status.TextWrapped = true
+    UI.status.TextYAlignment = Enum.TextYAlignment.Top
+end
+
+-- The pickaxe and what the next step costs.
+do
+    local card = makeCard(Body, 10, 70, WINDOW_WIDTH - 20, 104)
+    UI.pick = makeText(card, "", 12, 6, WINDOW_WIDTH - 44, 18, 13, THEME.text, true)
+    UI.next = makeText(card, "", 12, 24, WINDOW_WIDTH - 44, 16, 12, THEME.muted)
+    UI.need = makeText(card, "", 12, 42, WINDOW_WIDTH - 44, 42, 11, THEME.text)
+    UI.need.TextWrapped = true
+    UI.need.TextYAlignment = Enum.TextYAlignment.Top
+    UI.lock = makeText(card, "", 12, 85, WINDOW_WIDTH - 44, 16, 11, THEME.red)
+end
+
+-- Totals of this session.
+do
+    local card = makeCard(Body, 10, 182, WINDOW_WIDTH - 20, 64)
+    UI.totals = makeText(card, "", 12, 6, WINDOW_WIDTH - 44, 18, 13, THEME.text, true)
+    UI.bands = makeText(card, "", 12, 25, WINDOW_WIDTH - 44, 16, 11, THEME.muted)
+    UI.last = makeText(card, "", 12, 42, WINDOW_WIDTH - 44, 16, 11, THEME.muted)
+end
+
+-- The switches, two in a row.
+do
+    local half = math.floor((WINDOW_WIDTH - 28) / 2)
+    local shows = {}
+    local function switch(index, title, note, key, risky)
+        local x = index % 2 == 0 and 18 + half or 10
+        local card = makeCard(Body, x, 254 + (index - 1) // 2 * 42, half, 36)
+        makeText(card, title, 8, 3, half - 58, 16, 11, THEME.text, true)
+        makeText(card, note, 8, 18, half - 58, 14, 9, THEME.muted)
+        local button = makeButton(card, "", half - 48, 6, 42, 24, THEME.line, THEME.text)
+        button.TextSize = 11
+        local function show()
+            button.Text = CONFIG[key] and "ON" or "OFF"
+            button.BackgroundColor3 = CONFIG[key] and (risky and THEME.red or THEME.green) or THEME.line
+            button.TextColor3 = CONFIG[key] and not risky and THEME.goldText or THEME.text
+        end
+        button.MouseButton1Click:Connect(function()
+            CONFIG[key] = not CONFIG[key]
+            Plan.goalAt = -math.huge
+            show()
+            Settings.save()
+            Log.add("switch " .. key .. " " .. (CONFIG[key] and "on" or "off"))
+        end)
+        table.insert(shows, show)
+        show()
+    end
+    switch(1, "Auto upgrade", "Buy, enhance, new tier", "AUTO")
+
+    local card = makeCard(Body, 18 + half, 254, half, 36)
+    makeText(card, "Floor", 8, 3, half - 90, 16, 11, THEME.text, true)
+    makeText(card, "AUTO = best now", 8, 18, half - 86, 14, 9, THEME.muted)
+    local floor = makeButton(card, "", half - 80, 6, 74, 24, THEME.gold, THEME.goldText)
+    floor.TextSize = 11
+    local function showFloor() floor.Text = CONFIG.FLOOR == 0 and "AUTO" or "FLOOR " .. CONFIG.FLOOR end
+    floor.MouseButton1Click:Connect(function()
+        CONFIG.FLOOR = (CONFIG.FLOOR + 1) % (MC.FLOORS + 1)
+        Plan.goalAt = -math.huge
+        showFloor()
+        Settings.save()
+        Log.add("floor " .. CONFIG.FLOOR)
+    end)
+    table.insert(shows, showFloor)
+    showFloor()
+
+    switch(3, "Use ore tier 2", "Element ore, Rare", "USE_RARE", true)
+    switch(4, "Use ore tier 3", "Element ore, Epic", "USE_EPIC", true)
+    switch(5, "Blast rocks", "Light them, run away", "BLAST")
+    switch(6, "Digger pets", "Free dig in the Mine", "PETS")
+    switch(7, "Speed re-roll", "Tier 10, Silver + gold", "SPEED")
+    UI.showSwitches = function() for _, show in ipairs(shows) do show() end end
+
+    UI.start = makeButton(Body, "Start", 18 + half, 254 + 3 * 42, half, 36, THEME.gold, THEME.goldText)
+end
+UI.start.MouseButton1Click:Connect(function()
+    if running then
+        if Hooks.userStop then Hooks.userStop("cave") end
+        stopCave()
+    else
+        startCave()
+    end
+end)
+
+UI.minimize.MouseButton1Click:Connect(function()
+    UI.minimized = not UI.minimized
+    local scale = Main:FindFirstChildOfClass("UIScale")
+    local shift = (WINDOW_HEIGHT - HEADER_HEIGHT) / 2 * (scale and scale.Scale or 1)
+    if UI.minimized then shift = -shift end
+    local position = Main.Position
+    Body.Visible = not UI.minimized
+    Main.Size = UDim2.fromOffset(WINDOW_WIDTH, UI.minimized and HEADER_HEIGHT or WINDOW_HEIGHT)
+    Main.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + shift)
+    UI.minimize.Text = UI.minimized and "+" or "-"
+end)
+
+UI.close.MouseButton1Click:Connect(function()
+    Gui:Destroy()
+end)
+
+do
+    local dragInput, dragStart, startPosition
+    Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragStart = input.Position
+            startPosition = Main.Position
+        end
+    end)
+    table.insert(UI.connections, UIS.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        if input ~= dragInput and not (input.UserInputType == Enum.UserInputType.MouseMovement
+            and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+            return
+        end
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+    end))
+    table.insert(UI.connections, UIS.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragInput = nil
+        end
+    end))
+end
+
+local function updateDisplay()
+    UI.light.BackgroundColor3 = running and THEME.green or THEME.muted
+    UI.stage.Text = stage
+    UI.status.Text = status
+    UI.start.Text = running and "Stop" or "Start"
+    UI.start.BackgroundColor3 = running and THEME.red or THEME.gold
+    UI.start.TextColor3 = running and THEME.text or THEME.goldText
+    local seconds = Loot.startedAt and os.clock() - Loot.startedAt or 0
+    UI.clock.Text = string.format("%d:%02d", seconds // 60, math.floor(seconds % 60))
+
+    -- The bag is read here: twice a second is enough.
+    if os.clock() - (UI.pickAt or 0) >= 0.5 then
+        UI.pickAt = os.clock()
+        local rec, view = Pick.worn(), Pick.view()
+        UI.pick.Text = rec and string.format("%s  |  tier %d  |  %.2f s", Pick.title(rec), Pickaxes.tierOf(rec.id),
+            Pickaxes.iv(rec.id, rec.s)) or "No pickaxe yet"
+        UI.next.Text = view.kind and string.format("Next: %s%s%s", view.kind == "buy" and "buy " or "", view.to,
+            view.chance < 100 and string.format(" (%d%%)", view.chance) or "") or "Highest tier, +10. Done!"
+        local parts = {}
+        for _, need in ipairs(view.need) do
+            table.insert(parts, string.format("%s %d/%d", need.name, need.have, need.need))
+        end
+        UI.need.Text = table.concat(parts, ",  ")
+        UI.lock.Text = view.locked[1] and string.format("Needs your permission: %dx %s", view.locked[1].n, view.locked[1].name) or ""
+    end
+
+    UI.totals.Text = string.format("%d blocks  |  %d ores  |  %.0f / hour", Loot.blocks, Loot.items, Loot.perHour())
+    local parts = {}
+    for band = 5, 1, -1 do
+        if Loot.bands[band] > 0 then table.insert(parts, Loot.bands[band] .. " " .. BAND_NAMES[band]) end
+    end
+    UI.bands.Text = #parts > 0 and table.concat(parts, ", ") or "No ore yet"
+    UI.last.Text = Loot.last and ("Last: " .. Loot.last) or ""
+end
+
+--==============================================================--
+-- START
+--==============================================================--
+
+Gui.Destroying:Connect(function()
+    stopCave()
+    for _, connection in ipairs(UI.connections) do connection:Disconnect() end
+    Log.save(true)
+end)
+
+Log.add("loaded at " .. place() .. ", " .. Pick.title(Pick.worn()) .. ", class "
+    .. tostring(type(Store.data) == "table" and Store.data.class))
+
+task.spawn(function()
+    while Gui.Parent do
+        local ok, problem = pcall(updateDisplay)
+        if not ok and not UI.warned then
+            UI.warned = true
+            warn("[PE CAVE] " .. tostring(problem))
+            Log.add("display error: " .. tostring(problem))
+        end
+        Log.save()
+        task.wait(0.2)
+    end
+end)
+
+print("[Pixel Empire] Auto Mine Cave V1.0 module loaded")
+
+return {
+    start = function(exitOnly) startCave(exitOnly) end,
+    stop = function() if running then stopCave() end end,
+    running = function() return running end,
+    ores = function() return Loot.items end,
+    report = report,
+    apply = apply,
+    gui = Gui,
+    main = Main,
+    hide = { UI.minimize, UI.close },
+}
+end)()
+
+local ExtraMods = { afk = AfkMod, sea = SeaMod, rahu = RahuMod, mine = MineMod, reforge = ReforgeMod, passive = PassiveMod, bond = BondMod, trade = TradeMod, smelt = SmeltMod, shop = ShopMod, cave = CaveMod }
 
 --==============================================================--
 -- DIRECTOR
@@ -26651,7 +29468,8 @@ local function loadSettings()
         if type(saved.resumeOn) == "boolean" then CFG.RESUME = saved.resumeOn end
         local resume = saved.resume
         if resume == "director" or resume == "raid" or resume == "tower"
-            or ((resume == "afk" or resume == "sea" or resume == "mine" or resume == "rahu") and ExtraMods[resume]) then
+            or ((resume == "afk" or resume == "sea" or resume == "mine" or resume == "rahu"
+                or resume == "cave") and ExtraMods[resume]) then
             D.resume = resume
         end
         if saved.resumeTower == "solo" or saved.resumeTower == "party" then D.resumeTower = saved.resumeTower end
@@ -26925,8 +29743,9 @@ Hooks.acceptInvite = function(towerRunning)
 end
 
 local MOVERS = { raid = RaidMod, tower = TowerMod, afk = ExtraMods.afk, sea = ExtraMods.sea, mine = ExtraMods.mine,
-    rahu = ExtraMods.rahu }
-local MOVER_NAMES = { raid = "Raid", tower = "Tower", afk = "AFK Farm", sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu" }
+    rahu = ExtraMods.rahu, cave = ExtraMods.cave }
+local MOVER_NAMES = { raid = "Raid", tower = "Tower", afk = "AFK Farm", sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu",
+    cave = "Mine cave" }
 
 local stopAll, startDirector
 
@@ -27040,6 +29859,7 @@ local function countStats(dt)
         pcall(function() bump("seaOres", ExtraMods.sea.ores()) end)
     end
     if ExtraMods.mine then pcall(function() bump("mineOres", ExtraMods.mine.ores()) end) end
+    if ExtraMods.cave then pcall(function() bump("caveOres", ExtraMods.cave.ores()) end) end
     if ExtraMods.rahu then
         pcall(function() bump("rahuWyrm", ExtraMods.rahu.wyrm()) end)
         pcall(function() bump("rahuOres", ExtraMods.rahu.ores()) end)
@@ -27082,6 +29902,7 @@ local function runningText()
     if isRunning(ExtraMods.afk) then table.insert(parts, "AFK Farm") end
     if isRunning(ExtraMods.sea) then table.insert(parts, D.seaTrip and "AFK Farm: sea trip" or "Sea bosses") end
     if isRunning(ExtraMods.mine) then table.insert(parts, "Mining") end
+    if isRunning(ExtraMods.cave) then table.insert(parts, "Mine cave") end
     if isRunning(ExtraMods.rahu) then table.insert(parts, "Auto Rahu") end
     if isRunning(ExtraMods.passive) then table.insert(parts, "Filling the tree") end
     if isRunning(ExtraMods.reforge) then table.insert(parts, "Reforging") end
@@ -27180,6 +30001,8 @@ local function resumeStep()
         ExtraMods.mine.start()
     elseif what == "rahu" and ExtraMods.rahu then
         ExtraMods.rahu.start()
+    elseif what == "cave" and ExtraMods.cave then
+        ExtraMods.cave.start()
     end
 end
 
@@ -27546,18 +30369,20 @@ function Web.modeNow()
     if isRunning(ExtraMods.afk) or D.seaTrip then return "afk" end
     if isRunning(ExtraMods.sea) then return "sea" end
     if isRunning(ExtraMods.mine) then return "mine" end
+    if isRunning(ExtraMods.cave) then return "cave" end
     return "stop"
 end
 
 local MODE_NAMES = { stop = "Stop", auto = "Raid + Tower", raid = "Raid only", tower = "Tower", afk = "AFK Farm",
-    sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu" }
+    sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu", cave = "Mine cave" }
 
 function Web.setMode(command)
     local function result(ok, why) return { id = command.id, ok = ok, why = why } end
     local mode = command.uid
     if not MODE_NAMES[mode] then return result(false, "unknown mode " .. tostring(mode)) end
-    local module = ({ afk = ExtraMods.afk, sea = ExtraMods.sea, mine = ExtraMods.mine, rahu = ExtraMods.rahu })[mode]
-    if (mode == "afk" or mode == "sea" or mode == "mine" or mode == "rahu") and not module then
+    local module = ({ afk = ExtraMods.afk, sea = ExtraMods.sea, mine = ExtraMods.mine, rahu = ExtraMods.rahu,
+        cave = ExtraMods.cave })[mode]
+    if (mode == "afk" or mode == "sea" or mode == "mine" or mode == "rahu" or mode == "cave") and not module then
         return result(false, MODE_NAMES[mode] .. " is not in this script")
     end
     -- A trip of the Director (salvage, Shop) finishes first.
@@ -27570,7 +30395,7 @@ function Web.setMode(command)
     D.seaTrip = nil
     D.shopAbort = true
     if D.on then stopAll("Changed from the website.") end
-    for _, other in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.rahu }) do
+    for _, other in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.rahu, ExtraMods.cave }) do
         if type(other) == "table" and other.stop then pcall(other.stop, "Changed from the website.") end
     end
     task.wait(0.5)
@@ -27603,6 +30428,18 @@ function Web.setShop(command)
     return result(done == true, tostring(text))
 end
 
+-- "cave" (V5.1): switches of the Cave tab (uid = JSON: auto, rare, epic, blast, speed, pets, floor).
+function Web.setCave(command)
+    local function result(ok, why) return { id = command.id, ok = ok, why = why } end
+    local cave = ExtraMods.cave
+    if not cave or not cave.apply then return result(false, "no Cave tab in this script") end
+    local read, wanted = pcall(HttpService.JSONDecode, HttpService, command.uid)
+    if not read or type(wanted) ~= "table" then return result(false, "bad settings") end
+    local ok, done, text = pcall(cave.apply, wanted)
+    if not ok then return result(false, "error: " .. tostring(done)) end
+    return result(done == true, tostring(text))
+end
+
 -- One command at a time, in its own thread. Salvage commands are gathered for
 -- one trip to the Blacksmith (see SALVAGE).
 function Web.runCommands()
@@ -27627,12 +30464,13 @@ function Web.runCommands()
     end
     Web.cmdBusy = true
     task.spawn(function()
-        local run = command.kind == "mode" and Web.setMode or (command.kind == "shop" and Web.setShop or Web.lock)
+        local run = command.kind == "mode" and Web.setMode or (command.kind == "shop" and Web.setShop
+            or command.kind == "cave" and Web.setCave or Web.lock)
         local ok, answer = pcall(run, command)
         if not ok then answer = { id = command.id, ok = false, why = "error: " .. tostring(answer) } end
         Web.doneIds[command.id] = answer
         table.insert(Web.results, answer)
-        log(string.format("website: %s %s %s%s", command.kind, command.kind == "shop" and "settings" or command.uid,
+        log(string.format("website: %s %s %s%s", command.kind, (command.kind == "shop" or command.kind == "cave") and "settings" or command.uid,
             answer.ok and "done" or "failed",
             answer.why and (" (" .. answer.why .. ")") or ""))
         -- Tell the site soon, once the queue is done (not after every item of a bulk lock).
@@ -27779,6 +30617,7 @@ local function pauseMovers(label, text)
         seaTrip = D.seaTrip == true,
         mine = isRunning(ExtraMods.mine),
         rahu = isRunning(ExtraMods.rahu),
+        cave = isRunning(ExtraMods.cave),
     }
     D.paused, D.tripStopped = label, false
     pcall(RaidMod.stop, text)
@@ -27787,6 +30626,7 @@ local function pauseMovers(label, text)
     if ExtraMods.sea then pcall(ExtraMods.sea.stop) end
     if ExtraMods.mine then pcall(ExtraMods.mine.stop) end
     if ExtraMods.rahu then pcall(ExtraMods.rahu.stop) end
+    if ExtraMods.cave then pcall(ExtraMods.cave.stop) end
     return was
 end
 
@@ -27808,6 +30648,8 @@ local function resumeMovers(was)
             pcall(ExtraMods.mine.start)
         elseif was.rahu then
             pcall(ExtraMods.rahu.start)
+        elseif was.cave then
+            pcall(ExtraMods.cave.start)
         end
         Hooks.fromDirector = false
     end
@@ -27916,6 +30758,15 @@ function Web.step()
     if ExtraMods.shop and ExtraMods.shop.config then
         local ok, config = pcall(ExtraMods.shop.config)
         if ok and type(config) == "table" then body.shop = config end
+    end
+    if ExtraMods.cave and ExtraMods.cave.report then
+        local ok, cave = pcall(ExtraMods.cave.report)
+        if ok and type(cave) == "table" then
+            body.cave = cave
+        elseif not ok and not Web.caveWarned then
+            Web.caveWarned = true
+            log("cave report error: " .. tostring(cave))
+        end
     end
     for rune in pairs(tree) do named[rune] = named[rune] or 0 end
     for _, item in pairs(type(data.items) == "table" and data.items or {}) do
@@ -28313,6 +31164,7 @@ Hooks.shopAllowed = function()
     local zone = baseZone()
     if RaidMod.raidZones[zone] then return false, "in a raid" end
     if zone == "Tower" then return false, "in the Tower" end
+    if string.match(zone, "^MC1") then return false, "in the Mine" end
     return true
 end
 
@@ -28375,6 +31227,41 @@ function Shop.trip(stops)
     pcall(shop.setTrip, "")
     if failed then Shop.failAt = os.clock() end
     resumeMovers(was)
+end
+
+-- The Mine (MC1, MC1F2 ..) has no Waystone: the other pages cannot find a way out of it.
+-- When one of them runs in there, the Cave page walks out first (stairs up, exit to Town)
+-- and what ran starts again in Town.
+local function inMine() return string.match(baseZone(), "^MC1") ~= nil end
+
+local function leaveMineStep()
+    local cave = ExtraMods.cave
+    if not cave or D.leaveBusy or D.paused or D.dry or not inMine() or isRunning(cave) then return end
+    local other = D.on
+    for name, module in pairs(MOVERS) do if name ~= "cave" and isRunning(module) then other = true end end
+    if not other then return end
+    D.leaveBusy = true
+    task.spawn(function()
+        local ok, problem = pcall(function()
+            log("in the Mine: walking out first")
+            local was = pauseMovers("Leaving the Mine", "Leaving the Mine first.")
+            Hooks.fromDirector = true
+            cave.start(true)
+            Hooks.fromDirector = false
+            local deadline = os.clock() + 240
+            while os.clock() < deadline and inMine() and isRunning(cave) and not D.tripStopped do task.wait(0.5) end
+            cave.stop()
+            if inMine() then log("in the Mine: could not get out") end
+            resumeMovers(was)
+        end)
+        Hooks.fromDirector = false
+        if not ok then
+            D.paused = nil
+            log("leaving the Mine: " .. tostring(problem))
+        end
+        task.wait(20) -- not again at once when it failed
+        D.leaveBusy = false
+    end)
 end
 
 -- Called from tick.
@@ -28500,6 +31387,7 @@ local function tick(dt)
         log("shop trip error: " .. tostring(problem7))
     end
     resumeStep()
+    pcall(leaveMineStep)
     if not D.paused then
         local linked, problem5 = pcall(seaLinkStep)
         if not linked and not D.seaWarned then
@@ -28554,7 +31442,7 @@ local THEME = {
     blue = Color3.fromRGB(110, 160, 230),
 }
 
-local W = ExtraMods.shop and 440 or ExtraMods.smelt and 420 or (ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330))
+local W = ExtraMods.cave and 470 or ExtraMods.shop and 440 or ExtraMods.smelt and 420 or (ExtraMods.sea and 380 or (ExtraMods.reforge and 360 or 330))
 local FULL = next(ExtraMods) ~= nil
 local HEADER = 40
 local TABS = 34             -- tab bar under the header
@@ -28814,9 +31702,9 @@ local layout
 local TAB_NAMES = { "home", "director", "raid", "tower" }
 local TAB_TITLES = { home = "Home", director = FULL and "Auto" or "Director", raid = "Raid", tower = "Tower",
     afk = "AFK", sea = "Sea", rahu = "Rahu", mine = "Mine", reforge = "Forge", passive = "Tree", bond = "Craft",
-    trade = "Trade", smelt = "Smelt", shop = "Shop" }
+    trade = "Trade", smelt = "Smelt", shop = "Shop", cave = "Cave" }
 local TAB_MODULES = { raid = RaidMod, tower = TowerMod }
-for _, name in ipairs({ "afk", "sea", "rahu", "mine", "reforge", "passive", "bond", "smelt", "shop", "trade" }) do
+for _, name in ipairs({ "afk", "sea", "rahu", "mine", "cave", "reforge", "passive", "bond", "smelt", "shop", "trade" }) do
     if ExtraMods[name] then
         table.insert(TAB_NAMES, name)
         TAB_MODULES[name] = ExtraMods[name]
@@ -28897,7 +31785,7 @@ startDirector = function()
         CFG.MODE == "party" and CFG.EFFICIENCY and " efficiency" or ""))
 end
 
-local SEA_ROW = (ExtraMods.sea or ExtraMods.mine) and 50 or 0
+local SEA_ROW = ((ExtraMods.sea or ExtraMods.mine) and 50 or 0) + (ExtraMods.cave and 50 or 0)
 local HOME_H = 438 + SEA_ROW
 local Home = make("Frame", Main, {
     Position = UDim2.fromOffset(0, HEADER + TABS),
@@ -28982,11 +31870,11 @@ do
             end)
     end
     -- Sea bosses on their own (not as a trip of the AFK Farm), and mining.
-    local function solo(name, x, title)
+    local function solo(name, x, title, y, width)
         local module = ExtraMods[name]
         if not module then return end
         -- The Sea page as the AFK Farm at the Aurelian spot shows as "AFK Farm".
-        action(x, 258, half, title, function()
+        action(x, y or 258, width or half, title, function()
             return isRunning(module) and not (name == "sea" and (D.seaTrip or (module.afk and module.afk())))
         end,
             function(running)
@@ -29001,6 +31889,7 @@ do
     end
     solo("sea", 10, "Sea bosses")
     solo("mine", 18 + half, "Mining")
+    solo("cave", 10, "Mine cave (pickaxe)", 308, W - 20)
 
     -- Mode, role and efficiency.
     makeText(Home, "SETTINGS", 14, 260 + SEA_ROW, 200, 16, 11, THEME.muted, true)
@@ -29056,7 +31945,7 @@ do
             log("stopped from Home")
         end
         for _, module in pairs({ RaidMod, TowerMod, ExtraMods.afk, ExtraMods.sea, ExtraMods.mine, ExtraMods.passive,
-            ExtraMods.reforge, ExtraMods.bond, ExtraMods.rahu, ExtraMods.smelt }) do
+            ExtraMods.reforge, ExtraMods.bond, ExtraMods.rahu, ExtraMods.smelt, ExtraMods.cave }) do
             if type(module) == "table" and module.stop then pcall(module.stop, "Stopped from Home.") end
         end
         pcall(UIx.homeUpdate)
@@ -29070,7 +31959,8 @@ do
         local running = runningText()
         local resumeIn = D.resumeAt and D.resume and math.max(0, math.ceil(D.resumeAt - os.clock()))
         local NAMES = { director = CFG.TOWER and "Raid + Tower" or "Raid only", raid = "Raid",
-            tower = "Tower only", afk = "AFK Farm", sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu" }
+            tower = "Tower only", afk = "AFK Farm", sea = "Sea bosses", mine = "Mining", rahu = "Auto Rahu",
+            cave = "Mine cave" }
         if resumeIn and not running then
             home.now.Text = string.format("Resuming %s in %ds", NAMES[D.resume] or D.resume, resumeIn)
             home.now.TextColor3 = THEME.blue
@@ -29092,7 +31982,7 @@ do
             ExtraMods.sea and string.format("  |  sea %d%s, ore %d", s.seaKills or 0,
                 ((s.wyrm or 0) + (s.rahuWyrm or 0)) > 0
                     and string.format(" (Wyrm %d)", (s.wyrm or 0) + (s.rahuWyrm or 0)) or "",
-                (s.seaOres or 0) + (s.mineOres or 0) + (s.rahuOres or 0)) or "",
+                (s.seaOres or 0) + (s.mineOres or 0) + (s.rahuOres or 0) + (s.caveOres or 0)) or "",
             busy // 3600, busy // 60 % 60, busy % 60)
 
         local open, sim = gateOpen()
