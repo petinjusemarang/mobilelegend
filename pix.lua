@@ -1,8 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.5
+-- PIXEL EMPIRE | ALL IN ONE V5.6
+-- V5.6: AFK Farm V2.7, AFK spot MAP: pick a map on the AFK page ("Farm map" < name >, switch
+-- Bosses / No boss) and press Start: it walks there and kills every monster on that map,
+-- the nearest first; nothing in sight = it walks the map to find more. No sea trips then.
 -- V5.5: Mine cave V1.4, focus sets: on the website page Mine choose GOD outfits; the pickaxe
 -- then keeps what each still needs (its ores + the forge ores of the missing Divine Cores),
 -- only the extra above that may be used. None chosen = uses everything as before.
+-- Trade page: Start / Stop at the top like the other pages (its own Start was below the list).
 -- V5.4: Mine cave V1.3, switch "Chest focus": floor 7 chests first (the only place Divine Cores
 -- drop). Sweeps the outer rings so no chest is missed, breaks every chest it sees, counts the
 -- cores. Website page Mine: the switch, chests broken, Divine and Galaxy Cores found.
@@ -19,7 +23,7 @@
 --   Raid    : Auto Raid V15.1        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
 --             (V15.1: Raid / Auto started on any map first goes back to Town and gate 1)
---   AFK     : AFK Farm V2.6          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
+--   AFK     : AFK Farm V2.7          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
 --   Mine    : Auto Mine V1.5         Forge   : Auto Reforge V1.0
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
 --              of the whole map; Outer Port/Sunken/sea only with "Dangerous areas")
@@ -100,7 +104,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.5"
+    local VERSION = "All in One V5.6"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -6787,7 +6791,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.6
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.7
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6848,6 +6852,13 @@ local AfkMod = (function()
 -- Town fountain (shortest way first), visits each map at most once per trip and goes to
 -- the nearest map with something up next.
 --
+-- V2.7: AFK spot MAP. Pick a map (the "Farm map" row: < name >) and press Start: it finds
+-- its way there (gates, Waystones, the Town fountain) and kills every monster on that map,
+-- the nearest first. It walks close, stands while the game's attacks kill it, and goes on.
+-- Nothing in sight: it walks the map square by square to find more. Bosses and mini-bosses
+-- too with the switch "Bosses" ON (fought from range with dodging, like the boss route);
+-- one that kills you is left alone for 20 minutes. No boss timers, no tours in this mode.
+--
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
 --==============================================================--
@@ -6880,6 +6891,11 @@ local CONFIG = {
     -- at its spot in the Aurelian Reef and only fights the Tidegrave and Aurelian bosses,
     -- once at least 2 of them have spawned.
     SPOT = "sunken",
+    FARM_MAP = "W1",           -- AFK spot MAP (V2.7): the map whose monsters are killed
+    MAP_BOSSES = true,         -- AFK spot MAP: bosses and mini-bosses too
+    MOB_RANGE = 45,            -- AFK spot MAP: stand this close to a monster
+    MOB_STALL = 20,            -- AFK spot MAP: monster loses no health this long: skip it
+    MOB_SKIP = 120,            -- for this many seconds
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AUTO_BOSS = true,          -- start value of the switch in the window
     EASY_ONLY = false,         -- EASY: skip the bosses of the HARD maps below
@@ -7009,7 +7025,9 @@ function Settings.load()
         if type(saved.easyOnly) == "boolean" then CONFIG.EASY_ONLY = saved.easyOnly end
         if type(saved.portOnly) == "boolean" then CONFIG.PORT_ONLY = saved.portOnly end
         if CONFIG.PORT_ONLY then CONFIG.EASY_ONLY = false end
-        if saved.spot == "sunken" or saved.spot == "aurelian" then CONFIG.SPOT = saved.spot end
+        if saved.spot == "sunken" or saved.spot == "aurelian" or saved.spot == "map" then CONFIG.SPOT = saved.spot end
+        if type(saved.farmMap) == "string" and MAP_NAMES[saved.farmMap] then CONFIG.FARM_MAP = saved.farmMap end
+        if type(saved.mapBosses) == "boolean" then CONFIG.MAP_BOSSES = saved.mapBosses end
         if tonumber(saved.minMaps) then
             CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
         end
@@ -7020,13 +7038,17 @@ function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
             autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, portOnly = CONFIG.PORT_ONLY, minMaps = CONFIG.MIN_MAPS,
-            spot = CONFIG.SPOT }))
+            spot = CONFIG.SPOT, farmMap = CONFIG.FARM_MAP, mapBosses = CONFIG.MAP_BOSSES }))
     end)
 end
 
 Settings.load()
 
 local function stoppedText()
+    if CONFIG.SPOT == "map" then
+        return "Press Start. It goes to " .. tostring(MAP_NAMES[CONFIG.FARM_MAP] or CONFIG.FARM_MAP)
+            .. " and kills every monster there" .. (CONFIG.MAP_BOSSES and ", bosses too." or " (no bosses).")
+    end
     if aurelian() then
         return "Press Start. It stands at the Aurelian Reef spot and goes out when 2 sea bosses are up."
     end
@@ -8621,7 +8643,7 @@ function Hunt.giveUp(target)
     Dodge.clear()
     Dodge.enabled = false
     releaseKeys()
-    if not CONFIG.EASY_ONLY and not CONFIG.PORT_ONLY and not Stat.trip then
+    if not CONFIG.EASY_ONLY and not CONFIG.PORT_ONLY and not Stat.trip and CONFIG.SPOT ~= "map" then
         CONFIG.EASY_ONLY = true
         Settings.save()
         if UI.showAutoBoss then pcall(UI.showAutoBoss) end
@@ -9033,7 +9055,7 @@ function Stat.finish(why)
 end
 
 -- Through a gate that asks for a confirm (the cave's back gate to the Roman Port).
-function Stat.confirmGate(to)
+function Stat.confirmGate(to, label)
     local map = World.map
     for index, warp in ipairs(map.warps or {}) do
         if type(warp) == "table" and warp.to == to and tonumber(warp.x) then
@@ -9042,7 +9064,7 @@ function Stat.confirmGate(to)
                 x = math.clamp(x, bounds[1] + 5, bounds[3] - 5)
                 y = math.clamp(y, bounds[2] + 5, bounds[4] - 5)
             end
-            setStatus("Statlock trip", string.format("Walking to the gate to %s, %.0f away.",
+            setStatus(label or "Statlock trip", string.format("Walking to the gate to %s, %.0f away.",
                 MAP_NAMES[to] or to, distanceTo(x, y)))
             if (Nav.go(x, y, 20) or distanceTo(x, y) <= 40) and os.clock() - Travel.requestAt >= 3 then
                 Travel.requestAt = os.clock()
@@ -9213,6 +9235,205 @@ end
 --==============================================================--
 
 -- The next map of the tour, or nil when the tour is over.
+--==============================================================--
+-- MAP FARM (V2.7): AFK spot MAP, every monster of one map
+--==============================================================--
+
+-- The maps that can be picked, in the order of their gates (about their level).
+local MAP_LIST = {
+    "W1", "W2", "W3", "E1", "E2", "E3", "S1", "S2", "S3", "S4", "N1", "N2", "N3", "N4",
+    "W4", "E4", "S5", "N5", "W5", "E5", "S6", "N6", "W6", "E6", "O1", "O2", "O3", "O4",
+    "O6", "O7", "RP1", "RP2",
+}
+if not table.find(MAP_LIST, CONFIG.FARM_MAP) then CONFIG.FARM_MAP = MAP_LIST[1] end
+local MapFarm = { kills = 0, skip = {}, target = nil, visited = {}, points = nil }
+
+function MapFarm.name() return MAP_NAMES[CONFIG.FARM_MAP] or CONFIG.FARM_MAP end
+
+function MapFarm.reset()
+    MapFarm.target, MapFarm.roamAt = nil, nil
+    MapFarm.points, MapFarm.pointsZone, MapFarm.visited = nil, nil, {}
+end
+
+-- One step towards the chosen map, the shortest way (Route.plan). True once there.
+function MapFarm.travel(target)
+    local zone = getZone()
+    if zone == target then return true end
+    local label = "Going to " .. MapFarm.name()
+    local _, first = Route.plan(zone)
+    local way = first[target]
+    if not way then
+        if zone ~= "Town" and (zone == "RPT" or type(World.map.waystone) == "table") then
+            setStatus(label, "No way from here: back to Town first.")
+            Travel.waystone()
+        else
+            releaseKeys()
+            setStatus("Cannot travel", "No way found from " .. tostring(MAP_NAMES[zone] or zone) .. " to " .. MapFarm.name() .. ".")
+        end
+        return false
+    end
+    if MapFarm.wayShown ~= zone .. ">" .. target then
+        MapFarm.wayShown = zone .. ">" .. target
+        Log.add(string.format("map farm: %s -> %s, first %s to %s", zone, target, way.how, way.to))
+    end
+    setStatus(label, "Next: " .. tostring(MAP_NAMES[way.to] or way.to) .. ".")
+    if way.how == "gate" then
+        Travel.walk(way.to)
+    elseif way.how == "confirm" then
+        if not Stat.confirmGate(way.to, label) then Travel.waystone() end
+    elseif way.how == "waystone" then
+        Travel.waystone()
+    else -- in Town: the fountain
+        setStatus(label, way.how == "wsReturn"
+            and ("Fountain: back to the Waystone of " .. tostring(MAP_NAMES[way.to] or way.to) .. ".")
+            or (way.cost > 1 and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).") or "Fountain: to the Roman Port."))
+        if Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
+            Travel.request(way.how)
+        end
+    end
+    return false
+end
+
+-- The monster we are on, or else the nearest one we can see.
+function MapFarm.find()
+    local now = os.clock()
+    local best, bestDistance
+    for id, entity in pairs(Entities.views or {}) do
+        if type(entity) == "table" and entity.kind == "monster" then
+            local key = tostring(id)
+            local health = tonumber(entity.hpFrac) or 1
+            local slot = Timer.slotFor(entity.def)
+            local big = slot ~= nil or truthyFlag(entity.boss) or truthyFlag(entity.mini)
+            if health > 0 and not Hunt.dead[key] and (MapFarm.skip[key] or 0) < now
+                and (CONFIG.MAP_BOSSES or not big) then
+                local x, y = entityPosition(entity)
+                if x and y then
+                    local distance = distanceTo(x, y)
+                    if MapFarm.target and MapFarm.target.key == key then distance = -1 end
+                    if not best or distance < bestDistance then
+                        best, bestDistance = { key = key, entity = entity, slot = slot, big = big, x = x, y = y,
+                            name = Timer.bossName(entity.def) }, distance
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- The old target died (or vanished): count it and clean up after a boss fight.
+function MapFarm.done(old, killed)
+    if killed then
+        MapFarm.kills = MapFarm.kills + 1
+        if old.big then
+            Hunt.kills = Hunt.kills + 1
+            Log.add("map farm: killed " .. old.name .. " on " .. getZone())
+        end
+    end
+    MapFarm.target = nil
+    if old.big then
+        Hunt.target = nil
+        Dodge.clear()
+        Dodge.enabled = false
+    end
+    Nav.reset()
+end
+
+-- One step against a normal monster: walk close, then stand (the game attacks by itself).
+function MapFarm.fightMob(target)
+    local now = os.clock()
+    if not MapFarm.target or MapFarm.target.key ~= target.key then
+        MapFarm.low, MapFarm.lowAt = math.huge, nil
+        Nav.reset()
+    end
+    MapFarm.target = target
+    Dodge.enabled = false
+    local health = tonumber(target.entity.hpFrac) or 1
+    local distance = distanceTo(target.x, target.y)
+    setStatus("Map farm: " .. MapFarm.name(), string.format("%s, %.0f%% health, %.0f away.", target.name, health * 100, distance))
+    if distance > CONFIG.MOB_RANGE then
+        MapFarm.lowAt = nil -- the stall clock only runs once we are there
+        Nav.go(target.x, target.y, CONFIG.MOB_RANGE - 10)
+        return
+    end
+    releaseKeys()
+    if not MapFarm.lowAt or health < MapFarm.low - 0.001 then MapFarm.low, MapFarm.lowAt = health, now end
+    if now - MapFarm.lowAt > CONFIG.MOB_STALL then
+        Log.add(string.format("map farm: %s lost no health for %d s, skipped", target.name, CONFIG.MOB_STALL))
+        MapFarm.skip[target.key] = now + CONFIG.MOB_SKIP
+        MapFarm.target = nil
+    end
+end
+
+-- Nothing in sight: walk the map square by square (4 x 4), the nearest unvisited first.
+function MapFarm.roam(zone)
+    local map = World.map
+    if MapFarm.pointsZone ~= zone or not MapFarm.points then
+        local x0, y0, x1, y1 = 0, 0, tonumber(map.w) or 1536, tonumber(map.h) or 1536
+        local bounds = map.bounds
+        if type(bounds) == "table" and tonumber(bounds[4]) then
+            x0, y0, x1, y1 = bounds[1], bounds[2], bounds[3], bounds[4]
+        end
+        MapFarm.points, MapFarm.pointsZone, MapFarm.visited = {}, zone, {}
+        for i = 0, 3 do
+            for j = 0, 3 do
+                local cx, cy = Nav.freeCell(x0 + (x1 - x0) * (i + 0.5) / 4, y0 + (y1 - y0) * (j + 0.5) / 4)
+                if cx then
+                    table.insert(MapFarm.points, { x = (cx + 0.5) * CONFIG.CELL, y = (cy + 0.5) * CONFIG.CELL })
+                end
+            end
+        end
+    end
+    local best, bestDistance
+    for index, point in ipairs(MapFarm.points) do
+        if not MapFarm.visited[index] then
+            local distance = distanceTo(point.x, point.y)
+            if not best or distance < bestDistance then best, bestDistance = index, distance end
+        end
+    end
+    if not best then
+        MapFarm.visited = {}
+        return
+    end
+    if MapFarm.roamIndex ~= best then MapFarm.roamIndex, MapFarm.roamAt = best, os.clock() end
+    local point = MapFarm.points[best]
+    setStatus("Map farm: " .. MapFarm.name(), string.format("No monster in sight. Looking around (%d/%d), %.0f away.",
+        best, #MapFarm.points, bestDistance))
+    -- Reached, or 30 s without getting there (walls): the next square.
+    if Nav.go(point.x, point.y, 40) or os.clock() - MapFarm.roamAt > 30 then
+        MapFarm.visited[best] = true
+        Nav.reset()
+    end
+end
+
+function MapFarm.step(zone)
+    if not MapFarm.travel(CONFIG.FARM_MAP) then return end
+    local old = MapFarm.target
+    if old then
+        local gone = Hunt.dead[old.key] or (tonumber(old.entity.hpFrac) or 1) <= 0
+        if gone then MapFarm.done(old, true) end
+    end
+    local target = MapFarm.find()
+    if not target then
+        if MapFarm.target then MapFarm.done(MapFarm.target, false) end
+        MapFarm.roam(zone)
+        return
+    end
+    if MapFarm.target and MapFarm.target.key ~= target.key and MapFarm.target.big then
+        MapFarm.done(MapFarm.target, false)
+    end
+    if target.big then
+        MapFarm.target = target
+        Hunt.fight(target)
+        if Hunt.target == nil or Hunt.dead[target.key] then -- skipped (stall / too long)
+            MapFarm.skip[target.key] = os.clock() + CONFIG.DEATH_SKIP
+            MapFarm.done(target, false)
+        end
+    else
+        MapFarm.fightMob(target)
+    end
+end
+
 local function nextStop(zone)
     -- Never turn around for a map we already passed.
     local passed = table.find(OUTWARD, zone) or 0
@@ -9232,6 +9453,16 @@ local function onDeath()
     if Stat.trip then
         if fighting then Hunt.avoid(fighting, "died on the statlock trip") end
         Stat.finish("died at " .. place())
+        return
+    end
+    if CONFIG.SPOT == "map" then
+        local target = MapFarm.target
+        if target then
+            -- A boss that killed us is left alone for a while; a normal monster a short while.
+            MapFarm.skip[target.key] = os.clock() + (target.big and CONFIG.DEATH_SKIP or CONFIG.MOB_SKIP)
+            Log.add("map farm: died to " .. target.name .. ", skipping it")
+        end
+        MapFarm.target = nil
         return
     end
     if not CONFIG.AUTO_BOSS or Hunt.deaths[zone] < CONFIG.DEATH_LIMIT then return end
@@ -9279,6 +9510,11 @@ local function step()
 
     if Stat.trip then
         Stat.step(zone)
+        return
+    end
+
+    if CONFIG.SPOT == "map" then
+        MapFarm.step(zone)
         return
     end
 
@@ -9385,6 +9621,8 @@ local function startFarm(trip)
     session = session + 1
     local mySession = session
     running, touring = true, false
+    MapFarm.reset()
+    MapFarm.skip = {}
     Hunt.zone, Hunt.atSpot, Hunt.deaths, Hunt.wasDead = nil, false, {}, false
     Hunt.fightSince = {}
     Hunt.reset()
@@ -9441,8 +9679,9 @@ local TIMER_HEIGHT = 30 + SHOWN_SLOTS * ROW_HEIGHT + 4 * 5 + 6
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local SEA_ROW = SeaLink and 42 or 0 -- the switch for the sea bosses
-local SPOT_ROW = SeaAfk and 42 or 0 -- the switch SUNKEN / AURELIAN
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + 42 + 10
+local SPOT_ROW = 42 -- the switch SUNKEN / MAP (/ AURELIAN with the Sea page)
+local MAP_ROW = 42 -- V2.7: the map for spot MAP + its Bosses switch
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + MAP_ROW + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -9673,23 +9912,26 @@ if SeaLink then
     end)
 end
 
--- All in One: where to AFK. SUNKEN = the land route above, AURELIAN = the reef spot
--- (the Sea page, only the Tidegrave and Aurelian bosses, at least 2 up).
-if SeaAfk then
+-- Where to AFK. SUNKEN = the land route above, MAP = every monster of one map (V2.7),
+-- AURELIAN (All in One) = the reef spot (the Sea page, only the Tidegrave and Aurelian
+-- bosses, at least 2 up).
+do
     local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW, WINDOW_WIDTH - 20, 34)
     makeText(card, "AFK spot", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
     local function show()
-        local reef = CONFIG.SPOT == "aurelian"
-        switch.Text = reef and "AURELIAN" or "SUNKEN"
-        switch.BackgroundColor3 = reef and THEME.gold or THEME.green
+        local spot = CONFIG.SPOT
+        switch.Text = spot == "aurelian" and "AURELIAN" or spot == "map" and "MAP" or "SUNKEN"
+        switch.BackgroundColor3 = spot == "sunken" and THEME.green or THEME.gold
         switch.TextColor3 = THEME.goldText
     end
     show()
+    UI.showSpot = show
+    -- Click: SUNKEN -> MAP -> AURELIAN (only with the Sea page) -> SUNKEN
     switch.MouseButton1Click:Connect(function()
         local wasOn = running or seaAfkOn()
         if wasOn then stopFarm() end
-        CONFIG.SPOT = CONFIG.SPOT == "aurelian" and "sunken" or "aurelian"
+        CONFIG.SPOT = CONFIG.SPOT == "sunken" and "map" or (CONFIG.SPOT == "map" and SeaAfk) and "aurelian" or "sunken"
         Log.add("AFK spot " .. CONFIG.SPOT)
         show()
         Settings.save()
@@ -9697,7 +9939,44 @@ if SeaAfk then
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- V2.7: the map for spot MAP (< name >) and whether its bosses are fought too.
+do
+    local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Farm map", 12, 0, 60, 34, 12, THEME.text)
+    local prev = makeButton(card, "<", 70, 5, 24, 24, THEME.line, THEME.text)
+    local name = makeText(card, "", 96, 0, 106, 34, 11, THEME.gold, true)
+    name.TextXAlignment = Enum.TextXAlignment.Center
+    name.TextWrapped = true
+    local nextButton = makeButton(card, ">", 204, 5, 24, 24, THEME.line, THEME.text)
+    local bosses = makeButton(card, "", 234, 5, 64, 24, THEME.line, THEME.text)
+    local function show()
+        name.Text = MapFarm.name()
+        bosses.Text = CONFIG.MAP_BOSSES and "Bosses" or "No boss"
+        bosses.BackgroundColor3 = CONFIG.MAP_BOSSES and THEME.green or THEME.line
+        bosses.TextColor3 = CONFIG.MAP_BOSSES and THEME.goldText or THEME.text
+    end
+    show()
+    local function pick(by)
+        local index = table.find(MAP_LIST, CONFIG.FARM_MAP) or 1
+        CONFIG.FARM_MAP = MAP_LIST[(index - 1 + by) % #MAP_LIST + 1]
+        MapFarm.reset()
+        Log.add("farm map " .. CONFIG.FARM_MAP)
+        show()
+        Settings.save()
+        if not running then status = stoppedText() end
+    end
+    prev.MouseButton1Click:Connect(function() pick(-1) end)
+    nextButton.MouseButton1Click:Connect(function() pick(1) end)
+    bosses.MouseButton1Click:Connect(function()
+        CONFIG.MAP_BOSSES = not CONFIG.MAP_BOSSES
+        Log.add("farm map bosses " .. tostring(CONFIG.MAP_BOSSES))
+        show()
+        Settings.save()
+        if not running then status = stoppedText() end
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running or seaAfkOn() then
         if Hooks.userStop then Hooks.userStop("afk") end
@@ -9794,7 +10073,11 @@ local function updateDisplay()
         UI.stage.Text = stage
         UI.status.Text = (not running and aurelian()) and stoppedText() or status
     end
-    UI.kills.Text = Hunt.kills .. (Hunt.kills == 1 and " boss" or " bosses")
+    if CONFIG.SPOT == "map" then
+        UI.kills.Text = MapFarm.kills .. (MapFarm.kills == 1 and " kill" or " kills")
+    else
+        UI.kills.Text = Hunt.kills .. (Hunt.kills == 1 and " boss" or " bosses")
+    end
     UI.start.Text = on and "Stop" or "Start"
     UI.start.BackgroundColor3 = on and THEME.red or THEME.gold
     UI.start.TextColor3 = on and THEME.text or THEME.goldText
@@ -9850,7 +10133,7 @@ Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
 -- The Mine tab shows the statlock timers under its switch.
 Hooks.statStatus = function() return Stat.status() end
 Hooks.statNeedRead = function() return Timer.updatedAt == nil end
-print("[Pixel Empire] AFK Farm V2.6 module loaded")
+print("[Pixel Empire] AFK Farm V2.7 module loaded")
 
 return {
     start = startFarm,
@@ -9859,9 +10142,13 @@ return {
     running = function() return running or seaAfkOn() end,
     kills = function() return Hunt.kills end,
     -- On a boss tour or fighting (or at the Aurelian spot): no sea trip now.
-    busy = function() return touring or Stat.trip or Hunt.target ~= nil or Hunt.lootUntil ~= nil or seaAfkOn() end,
-    -- Sea trips only with Auto boss ON or PORT (OFF and EASY are for weak characters).
-    seaOk = function() return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY end,
+    -- V2.7 spot MAP: busy while on a monster (no trip in the middle of a fight).
+    busy = function() return touring or Stat.trip or Hunt.target ~= nil or Hunt.lootUntil ~= nil or seaAfkOn()
+        or (CONFIG.SPOT == "map" and MapFarm.target ~= nil) end,
+    -- Sea trips only with Auto boss ON or PORT (OFF and EASY are for weak characters),
+    -- never at spot MAP (it stays on its map).
+    seaOk = function() return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY and CONFIG.SPOT ~= "map" end,
+    mapMode = function() return CONFIG.SPOT == "map" end,
     -- Statlock trip (Mine tab "Statlock bosses"): asked while mining.
     statWants = function() return Stat.wants() end,
     statStart = function() startFarm("statlock") end,
@@ -24649,6 +24936,12 @@ print("[Pixel Empire] Auto Trade V2.1 module loaded")
 
 return {
     running = function() return state.running end,
+    -- V5.5: started by the page's Start at the top (its own Start sits below the list).
+    start = function()
+        CONFIG.PARTNER = UI.partner.Text:gsub("^%s+", ""):gsub("%s+$", "")
+        saveSettings()
+        start()
+    end,
     stop = function() stop("Stopped from Home.") end,
     gui = Gui,
     main = Main,
@@ -31576,6 +31869,9 @@ local function seaLinkStep()
     if free and busy then return end
     local allowed, ok2 = pcall(afk.seaOk)
     -- Auto boss OFF or EASY: no trips, unless the Sea page itself handed over to the AFK Farm.
+    -- V5.6: AFK spot MAP never goes on sea trips.
+    local mapOk, mapMode = pcall(function() return afk.mapMode and afk.mapMode() end)
+    if mapOk and mapMode then return end
     if allowed and ok2 == false and not D.seaHome then return end
     local asked, want, why = pcall(sea.wants)
     if asked and want then
@@ -32132,7 +32428,7 @@ end
 
 -- Pages with a Start button. The others start inside the page (they need choices first).
 UIx.startable = { director = true, raid = true, tower = true, afk = true, sea = true, rahu = true, mine = true,
-    cave = true, passive = true }
+    cave = true, passive = true, trade = true }
 
 function UIx.toggle(name)
     local module = UIx.modules[name]
@@ -32913,4 +33209,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.5" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.6" or "Auto Raid + Tower V1.3") .. " loaded")
