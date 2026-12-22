@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.8
+-- PIXEL EMPIRE | ALL IN ONE V5.9
+-- V5.9: the build for the website page Build also carries the free passive and ascendancy points
+-- (the page draws the tree and suggests where to move points).
 -- V5.8: the build (worn items split into lines by the game's ItemUtil, tree + upgrades + runes,
 -- ascendancy, race, active pets, final stats) goes to the website page Build (body.build), when
 -- it changes and at least every 15 minutes.
@@ -109,7 +111,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.8"
+    local VERSION = "All in One V5.9"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -30964,6 +30966,7 @@ function Web.build(data)
         worn = worn, tree = tree, treeLv = data.treeLv, treeRunes = data.treeRunes,
         asc = data.asc, race = race, aura = data.aura, auraWorn = data.auraWorn, pets = pets,
         skStones = data.skStones,
+        passivePoints = tonumber(data.passivePoints), ascPoints = tonumber(data.ascPoints),
     }
 end
 
@@ -30975,7 +30978,7 @@ function Web.buildSignature(data)
     end
     local count = 0
     for _, on in pairs(type(data.passive) == "table" and data.passive or {}) do if on then count = count + 1 end end
-    table.insert(parts, "tree=" .. count)
+    table.insert(parts, "tree=" .. count .. "/" .. tostring(data.passivePoints))
     for sock, rune in pairs(type(data.treeRunes) == "table" and data.treeRunes or {}) do
         table.insert(parts, tostring(sock) .. ">" .. tostring(rune))
     end
@@ -33351,4 +33354,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.8" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.9" or "Auto Raid + Tower V1.3") .. " loaded")
