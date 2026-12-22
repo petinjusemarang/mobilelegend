@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.3
+-- PIXEL EMPIRE | ALL IN ONE V5.4
+-- V5.4: Mine cave V1.3, switch "Chest focus": floor 7 chests first (the only place Divine Cores
+-- drop). Sweeps the outer rings so no chest is missed, breaks every chest it sees, counts the
+-- cores. Website page Mine: the switch, chests broken, Divine and Galaxy Cores found.
 -- V5.3: Mine cave V1.2 (back to Flint as soon as one upgrade can be paid, new perk order, blast
 -- rocks looked for much farther, floor AUTO counts the blast rocks left). Auto discard: the
 -- website page Discard picks item kinds; the script throws them away about once a minute.
@@ -42,7 +45,7 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
---   Cave    : Auto Mine Cave V1.2 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
+--   Cave    : Auto Mine Cave V1.3 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
 --             upgrades the pickaxe by itself (switch), digs with your other accounts on the
 --             server, lights blast rocks and runs. Bond Stones are never used; the element
 --             ores CVE1_* (tier 2) and CVE2_* (tier 3) only with their switch. Log:
@@ -94,7 +97,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.3"
+    local VERSION = "All in One V5.4"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -26553,7 +26556,15 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.2
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.3
+-- V1.3: Switch "Chest focus" (Divine Core). Cores only come from Mine chests (CaveForge.CHEST:
+--       floor 7 = 60% a core, of those 30% Divine, the rest Galaxy; after 2 empty chests the
+--       next one always holds a core). Where chests lie is not known before (the game places
+--       them with a secret key); a hidden find sparkles from 3 cells and shows from 2. So it stays
+--       on floor 7: a chest in sight (others' too, up to 10 cells) or a sparkle near -> dig there
+--       at once; else the normal digging with chests and sparkles worth far more (blast rocks open
+--       the floor fastest: in a test 6 accounts had all 13 chests open in 15 min). All of floor 7
+--       looked at: mines ore as before until the next reset. Cores found are counted.
 -- V1.2: Back to Flint as soon as ONE upgrade can be paid (V1.1 waited until all expected tries
 --       of a 60% enhance were in the bag). Perk order worked out again. Measures whether a rock
 --       hit by two accounts drops for both (log "shared rocks", page, website) and then digs
@@ -26638,6 +26649,10 @@ local CONFIG = {
     BLAST = true,              -- light blast rocks
     SPEED = false,             -- re-roll the swing speed of a tier 10 pickaxe (Silver + gold)
     PETS = true,               -- digger pets: free dig mode while in the Mine
+    CHEST = false,             -- Chest focus: floor 7 chests (Divine Core) before anything else
+    CHEST_FLOOR = 7,           -- the only floor whose chests hold Divine Cores
+    CHEST_SEEN = 3,            -- a cell this close to an open cell has been looked at (sparkle range)
+    CHEST_HELP = 10,           -- a chest this many cells away or less: go and hit it too
 
     FLINT = { x = 1304, y = 1002 },    -- in reach of Flint and of the Mine entrance
     RUSH = 0,                  -- from this pickaxe tier on: first down to floor 7 (0 = never)
@@ -26676,7 +26691,8 @@ local BAND_NAMES = { "Common", "Uncommon", "Rare", "Epic", "Legendary" }
 --==============================================================--
 
 local Settings = { file = "pe_minecave_" .. Player.UserId .. ".json",
-    keys = { auto = "AUTO", rare = "USE_RARE", epic = "USE_EPIC", blast = "BLAST", speed = "SPEED", pets = "PETS" } }
+    keys = { auto = "AUTO", rare = "USE_RARE", epic = "USE_EPIC", blast = "BLAST", speed = "SPEED", pets = "PETS",
+        chest = "CHEST" } }
 
 function Settings.load()
     pcall(function()
@@ -28106,6 +28122,7 @@ end
 -- WHERE TO DIG
 --==============================================================--
 
+local Cave, Chest -- filled in further down (CHEST FOCUS, ONE STEP IN THE MINE)
 local Plan = { current = nil, skip = {}, empty = {}, goal = nil, goalAt = -math.huge }
 
 -- What one ore of each band is worth to us now: more when the next upgrade misses it.
@@ -28187,8 +28204,8 @@ function Plan.search(options)
         local spec = S.spec[c]
         local ring = worth[Grid.ring(c)]
         if not spec then return ring.plain, false end
-        if (spec.st or 0) < 2 then return ring.ore * 1.5, true end -- a spark: something is there
-        if spec.kind == "chest" then return ring.ore * 8, true end -- 3-5 ores, one band higher
+        if (spec.st or 0) < 2 then return ring.ore * (options.chests and 60 or 1.5), true end -- a spark: something is there
+        if spec.kind == "chest" then return ring.ore * (options.chests and 400 or 8), true end -- 3-5 ores, one band higher
         if spec.kind == "ore" then
             local value = (options.weights[tonumber(spec.band) or 1] or 1) * MC.CFG.ORE_YIELD
             if options.stairs then value = value * 0.02 + ring.plain end
@@ -28412,6 +28429,12 @@ function Plan.floor()
         for floor = CONFIG.FLOOR, 1, -1 do if Plan.floorOk(floor) then return floor end end
         return CONFIG.FLOOR
     end
+    -- Chest focus: floor 7 until all of it has been looked at in this reset.
+    if CONFIG.CHEST and Chest.wanted() then
+        Plan.goal, Plan.goalAt = CONFIG.CHEST_FLOOR, -math.huge
+        Plan.why = "Chest focus: floor 7 chests (Divine Core)."
+        return CONFIG.CHEST_FLOOR
+    end
     -- Once: open every floor. After that the lift goes to floor 7 and stairs up lead to 6, 5, 4.
     if CONFIG.RUSH > 0 and (S.deep or 1) < MC.FLOORS and S.f < MC.FLOORS and Pickaxes.tierOf(Pick.worn().id) >= CONFIG.RUSH then
         Plan.goal, Plan.goalAt = MC.FLOORS, -math.huge
@@ -28452,6 +28475,167 @@ function Plan.floor()
     end
     Plan.goal, Plan.goalAt, Plan.goalFor = best, os.clock(), plus
     return best
+end
+
+--------------------------------------------------------------------
+-- CHEST FOCUS (V1.3)
+-- Divine Cores only come from chests, and only floor 7 chests hold them. Chests are hidden until
+-- someone digs close (sparkle from 3 cells, the chest itself from 2):
+--   1. a chest we can see (also one another account found, up to CHEST_HELP cells away): break it;
+--   2. a sparkle up to 8 cells away: dig to it, it shows what it is from 2 cells;
+--   3. else the normal digging, with chests and sparkles worth far more.
+-- Done for this reset when every cell that can hold a chest has been looked at.
+--------------------------------------------------------------------
+
+Chest = { seen = nil, seenAt = -math.huge, seenS = nil, done = {}, target = nil, broken = 0, cores = {}, opened = {} }
+
+-- Cells that can hold a chest (the game's rules: not near the rim, not too near the middle).
+function Chest.cells(S)
+    if Chest.cellsS == S then return Chest.list, Chest.weight end
+    local cfg, n = MC.floorCfg(S.f), S.N
+    local count, list = { 0, 0, 0, 0, 0 }, {}
+    local secret = MC.CFG.SECRET or { fromCentre = 5 }
+    local inner = (S.G.rad and S.G.rad[1] or 0) + (secret.fromCentre or 5) * B
+    for c = 0, S.len - 1 do
+        local x, y, ring = c % n, c // n, Grid.ring(c)
+        local m = Grid.mat(c)
+        local far = not S.G.rr or (tonumber(S.G.rr[c + 1]) or math.huge) >= inner
+        if ring >= 1 and ring <= 5 and x >= 3 and y >= 3 and x <= n - 4 and y <= n - 4 and far
+            and m ~= MAT.BED and m ~= MAT.OPEN then
+            count[ring] = count[ring] + 1
+            table.insert(list, c)
+        end
+    end
+    -- How many chests a cell of each ring is worth (chests in that ring / cells of it).
+    local weight, top = {}, 0
+    for ring = 1, 5 do
+        weight[ring] = count[ring] > 0 and (cfg.chests[ring] or 0) / count[ring] or 0
+        top = math.max(top, weight[ring])
+    end
+    for ring = 1, 5 do weight[ring] = top > 0 and weight[ring] / top or 0 end
+    Chest.cellsS, Chest.list, Chest.weight = S, list, weight
+    return list, weight
+end
+
+-- Has someone looked at this cell (an open cell within CHEST_SEEN)?
+function Chest.looked(c)
+    local S, n, r = Grid.S, Grid.S.N, CONFIG.CHEST_SEEN
+    local x, y = c % n, c // n
+    for oy = -r, r do
+        for ox = -r, r do
+            if ox * ox + oy * oy <= r * r + 1 then
+                local other = (y + oy) * n + x + ox
+                if x + ox >= 0 and x + ox < n and y + oy >= 0 and y + oy < n and Grid.isOpen(other) then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- The cells still not looked at, again every few seconds.
+function Chest.unseen()
+    local S = Grid.S
+    if Chest.seenS == S and os.clock() - Chest.seenAt < 4 then return Chest.seen end
+    local list, out = Chest.cells(S), {}
+    for index, c in ipairs(list) do
+        if not Grid.isOpen(c) and not Chest.looked(c) then table.insert(out, c) end
+        if index % 1500 == 0 then task.wait() end
+    end
+    Chest.seen, Chest.seenAt, Chest.seenS = out, os.clock(), S
+    return out
+end
+
+-- Does floor 7 still need a sweep in this reset?
+function Chest.wanted()
+    local S = Grid.S
+    if not S then return true end
+    local epoch = S.f == CONFIG.CHEST_FLOOR and S.epoch or Chest.epoch7
+    return epoch == nil or not Chest.done[epoch]
+end
+
+-- Chests and sparkles we know of on this floor: chests list, sparkles list.
+function Chest.finds()
+    local chests, sparks = {}, {}
+    for c, spec in pairs(Grid.S.spec) do
+        if not Grid.isOpen(c) and (Plan.skip[c] or 0) <= os.clock() then
+            if (spec.st or 0) >= 2 and spec.kind == "chest" then
+                table.insert(chests, c)
+            elseif (spec.st or 0) < 2 then
+                table.insert(sparks, c)
+            end
+        end
+    end
+    return chests, sparks
+end
+
+local function cellsAway(c)
+    return distanceTo(Grid.x(c), Grid.y(c)) / B
+end
+
+-- One step of chest focus. A chest we can see (ours or one another account found, up to
+-- CHEST_HELP cells away) or a sparkle nearby: dig there now. Else false: the normal digging goes on
+-- (blast rocks open big areas fastest), with chests and sparkles worth far more (Plan.search).
+-- When every chest cell has been looked at, floor 7 is done until the reset.
+function Chest.step()
+    local S = Grid.S
+    Chest.epoch7 = S.epoch
+    if Chest.done[S.epoch] then return false end
+    local chests, sparks = Chest.finds()
+    local goal, what
+    for _, c in ipairs(chests) do
+        if cellsAway(c) <= CONFIG.CHEST_HELP and (not goal or cellsAway(c) < cellsAway(goal)) then goal = c end
+    end
+    what = goal and "chest" or nil
+    if not goal then
+        for _, c in ipairs(sparks) do
+            if cellsAway(c) <= 8 and (not goal or cellsAway(c) < cellsAway(goal)) then goal = c end
+        end
+        what = goal and "sparkle" or nil
+    end
+    if not goal then
+        -- Every 30 s: anything left to look at on this floor?
+        if os.clock() - Chest.seenAt >= 30 or Chest.seenS ~= S then
+            Chest.seenAt = -math.huge
+            local unseen = Chest.unseen()
+            if #unseen == 0 and #chests == 0 and #sparks == 0 then
+                Chest.done[S.epoch] = true
+                Plan.current, Plan.goalAt = nil, -math.huge
+                Log.add(string.format("chest focus: all of floor 7 looked at (%d chests broken so far), mining ore until the reset", Chest.broken))
+            end
+        end
+        return false
+    end
+
+    local plan = Plan.current
+    if not plan or not plan.chest or plan.S ~= S or plan.target ~= goal then
+        plan = Plan.search({ goal = goal })
+        if not plan then
+            Plan.skip[goal] = os.clock() + 120
+            return false
+        end
+        plan.chest, plan.what = true, what
+        Plan.current = plan
+    end
+    setStatus("Chest focus on floor 7", what == "chest" and string.format("Breaking a chest, %.0f cells away. Cores: %s.", cellsAway(goal), Chest.coreText())
+        or "Digging to a sparkle: maybe a chest.")
+    local result = Cave.work(plan)
+    if result == "blocked" then
+        Plan.skip[plan.first or goal] = os.clock() + 120
+        Plan.current, Dig.path = nil, nil
+    elseif result == "done" then
+        Plan.current = nil
+    end
+    return true
+end
+
+function Chest.coreText()
+    local parts = {}
+    for _, id in ipairs({ "MCCoreDivine", "MCCoreGalaxy", "MCCoreGold", "MCCoreGem", "MCCoreStone" }) do
+        if (Chest.cores[id] or 0) > 0 then
+            table.insert(parts, Chest.cores[id] .. " " .. string.gsub(itemName(id), " Core$", ""))
+        end
+    end
+    return #parts > 0 and table.concat(parts, ", ") or "none yet"
 end
 
 --==============================================================--
@@ -28527,6 +28711,10 @@ function Loot.sharing()
 end
 
 function Loot.gain(item, count, cell)
+    if string.sub(item, 1, 6) == "MCCore" then
+        Chest.cores[item] = (Chest.cores[item] or 0) + count
+        Log.add(string.format("CORE: %dx %s (floor %s)", count, itemName(item), tostring(Grid.S and Grid.S.f)))
+    end
     if cell then Loot.answer[cell] = true end
     Loot.items = Loot.items + count
     Loot.byId[item] = (Loot.byId[item] or 0) + count
@@ -28566,6 +28754,13 @@ local function onMessage(message)
         for index = 1, #message.l - 2, 3 do
             local c, state, by = message.l[index], message.l[index + 1], message.l[index + 2]
             if state == 255 then
+                local spec = Grid.S and Grid.S.spec[c]
+                if spec and spec.kind == "chest" and Dig.hitAt[c] and not Chest.opened[c] then
+                    Chest.opened[c] = true
+                    Chest.broken = Chest.broken + 1
+                    Log.add(string.format("chest broken on floor %d (ring %d) by %s, %d chests so far", Grid.S.f,
+                        Grid.ring(c), by == Player.UserId and "us" or tostring(by), Chest.broken))
+                end
                 Loot.brokeAt[c] = by
                 if by == Player.UserId then
                     Loot.blocks = Loot.blocks + 1
@@ -28600,7 +28795,7 @@ Plan.together = Loot.sharing
 -- ONE STEP IN THE MINE
 --==============================================================--
 
-local Cave = { leaving = nil, floorAskedAt = -math.huge, tries = 0, checkedAt = 0, seconds = {}, liftFull = false }
+Cave = { leaving = nil, floorAskedAt = -math.huge, tries = 0, checkedAt = 0, seconds = {}, liftFull = false }
 
 local function floorName(floor) return string.format("floor %d (%s)", floor, MC.name(floor, "en")) end
 
@@ -28725,12 +28920,15 @@ function Cave.dig(stairs)
         end
     end
 
+    if not stairs and CONFIG.CHEST and S.f == CONFIG.CHEST_FLOOR and Chest.step() then return end
+
     local plan = Plan.current
-    if plan and (plan.S ~= S or plan.shared or plan.stairs ~= stairs or Grid.isOpen(plan.target)) then plan = nil end
+    if plan and (plan.chest or plan.S ~= S or plan.shared or plan.stairs ~= stairs or Grid.isOpen(plan.target)) then plan = nil end
     if not plan then
         local needs = Pick.needs()
         local weights = Plan.weights(needs)
-        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = Plan.ringWorth(S.f, weights, stairs) })
+        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = Plan.ringWorth(S.f, weights, stairs),
+            chests = CONFIG.CHEST and S.f == CONFIG.CHEST_FLOOR and not stairs })
         Plan.current = plan
         if not plan then
             Dig.path = nil
@@ -29050,6 +29248,8 @@ local function report()
         floor = S and S.f or nil, resetIn = S and S.endsAt and math.max(0, math.floor(S.endsAt - workspace:GetServerTimeNow())) or nil,
         deep = S and S.deep or Cave.deep, goal = running and Plan.goal or nil,
         seals = seals, ores = ores, history = Pick.history, pets = #Pets.list(),
+        chest = { on = CONFIG.CHEST, broken = Chest.broken, cores = Chest.cores,
+            left = Grid.S and Grid.S.f == CONFIG.CHEST_FLOOR and Chest.seen and #Chest.seen or nil },
         got = { items = Loot.items, blocks = Loot.blocks, bands = Loot.bands, blasts = Dig.blasts, shared = Loot.sharing(), both = Loot.both,
             perHour = math.floor(Loot.perHour()), seconds = Loot.startedAt and math.floor(os.clock() - Loot.startedAt) or 0 },
     }
@@ -29090,7 +29290,7 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 254 + 4 * 42 + 4
+local WINDOW_HEIGHT = HEADER_HEIGHT + 254 + 5 * 42 + 4
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -29279,9 +29479,10 @@ do
     switch(5, "Blast rocks", "Light them, run away", "BLAST")
     switch(6, "Digger pets", "Free dig in the Mine", "PETS")
     switch(7, "Speed re-roll", "Tier 10, Silver + gold", "SPEED")
+    switch(8, "Chest focus", "Floor 7 chests, Divine Core", "CHEST")
     UI.showSwitches = function() for _, show in ipairs(shows) do show() end end
 
-    UI.start = makeButton(Body, "Start", 18 + half, 254 + 3 * 42, half, 36, THEME.gold, THEME.goldText)
+    UI.start = makeButton(Body, "Start", 10, 254 + 4 * 42, WINDOW_WIDTH - 20, 36, THEME.gold, THEME.goldText)
 end
 UI.start.MouseButton1Click:Connect(function()
     if running then
@@ -29366,7 +29567,8 @@ local function updateDisplay()
     for band = 5, 1, -1 do
         if Loot.bands[band] > 0 then table.insert(parts, Loot.bands[band] .. " " .. BAND_NAMES[band]) end
     end
-    UI.bands.Text = #parts > 0 and table.concat(parts, ", ") or "No ore yet"
+    UI.bands.Text = (#parts > 0 and table.concat(parts, ", ") or "No ore yet")
+        .. ((CONFIG.CHEST or Chest.broken > 0) and string.format("  |  Chests %d, cores: %s", Chest.broken, Chest.coreText()) or "")
     UI.last.Text = Loot.last and ("Last: " .. Loot.last) or ""
 end
 
@@ -29396,7 +29598,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.2 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.3 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -32616,4 +32818,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.3" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.4" or "Auto Raid + Tower V1.3") .. " loaded")
