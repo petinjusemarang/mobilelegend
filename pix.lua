@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.9
+-- PIXEL EMPIRE | ALL IN ONE V5.10
+-- V5.10: phone: the pages scroll with a finger again (the moved-in windows no longer swallow the touch),
+-- thicker scroll bar on touch screens.
 -- V5.9: the build for the website page Build also carries the free passive and ascendancy points
 -- (the page draws the tree and suggests where to move points).
 -- V5.8: the build (worn items split into lines by the game's ItemUtil, tree + upgrades + runes,
@@ -111,7 +113,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.9"
+    local VERSION = "All in One V5.10"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -32668,10 +32670,11 @@ UIx.pane = make("ScrollingFrame", UIx.full, {
     Size = UDim2.fromOffset(W + 12, UIx.PANE_H),
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
-    ScrollBarThickness = 6,
+    ScrollBarThickness = UIS.TouchEnabled and 12 or 6, -- V5.10: a bar a finger can hold on a phone
     ScrollBarImageColor3 = THEME.line,
     CanvasSize = UDim2.fromOffset(0, 0),
     ScrollingDirection = Enum.ScrollingDirection.Y,
+    ElasticBehavior = Enum.ElasticBehavior.Always,
     ClipsDescendants = true,
 })
 
@@ -32927,6 +32930,12 @@ local function embed(name, module)
     page.Size = UDim2.fromOffset(W, UIx.pages[name].height)
     frame.BackgroundTransparency = 1
     frame.AnchorPoint = Vector2.zero
+    -- V5.10: its own window kept clicks away from the game (Active). Inside the page that
+    -- swallowed a finger on a phone, so the page did not scroll. Buttons and boxes stay as they are.
+    frame.Active = false
+    for _, child in ipairs(frame:GetDescendants()) do
+        if child:IsA("Frame") or child:IsA("TextLabel") or child:IsA("ImageLabel") then child.Active = false end
+    end
     make("UIScale", frame, { Scale = scale })
     local spot = UDim2.fromOffset(math.floor(10 - 10 * scale), -math.floor(cut * scale))
     frame.Position = spot
@@ -33354,4 +33363,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.9" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.10" or "Auto Raid + Tower V1.3") .. " loaded")
