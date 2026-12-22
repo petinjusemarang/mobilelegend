@@ -1,5 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.6
+-- PIXEL EMPIRE | ALL IN ONE V5.8
+-- V5.8: the build (worn items split into lines by the game's ItemUtil, tree + upgrades + runes,
+-- ascendancy, race, active pets, final stats) goes to the website page Build (body.build), when
+-- it changes and at least every 15 minutes.
+-- V5.7: Auto Mine V1.6, Mine page "Pick rocks" STONE 3-2-1: Bond Stone III rocks first, none up =
+-- Stone II, none = Stone I, no stone rock = the best ore.
 -- V5.6: AFK Farm V2.7, AFK spot MAP: pick a map on the AFK page ("Farm map" < name >, switch
 -- Bosses / No boss) and press Start: it walks there and kills every monster on that map,
 -- the nearest first; nothing in sight = it walks the map to find more. No sea trips then.
@@ -24,7 +29,7 @@
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
 --             (V15.1: Raid / Auto started on any map first goes back to Town and gate 1)
 --   AFK     : AFK Farm V2.7          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
---   Mine    : Auto Mine V1.5         Forge   : Auto Reforge V1.0
+--   Mine    : Auto Mine V1.6         Forge   : Auto Reforge V1.0
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
 --              of the whole map; Outer Port/Sunken/sea only with "Dangerous areas")
 --   Tree    : Auto Passive V1.1      Craft   : Auto Craft V1.5 (Bond Forge to a target, Retune with kept elements, King's Seal -> Hero Seal)
@@ -104,7 +109,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.6"
+    local VERSION = "All in One V5.8"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -19121,7 +19126,7 @@ end)()
 
 local MineMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE V1.5
+-- PIXEL EMPIRE | AUTO MINE V1.6
 -- Mines ore rocks in Tidegrave Caverns (zone CV1).
 --
 -- Travel: Town -> fountain (wsReturn to the cave, or rpGo to the Roman Port)
@@ -19151,6 +19156,9 @@ local MineMod = (function()
 -- Stone I first (V1.2): Bond Stone I (NyxBond1_*) can be dropped to another
 -- player, cave ore and stone II/III cannot. Pick "STONE I" goes to a stone I
 -- rock whenever one is up (even far away) and mines the best ore in between.
+--
+-- Stone III > II > I (V1.6): pick "STONE 3-2-1" only looks at Bond Stone III rocks while one
+-- is up; none: Bond Stone II rocks; none: Bond Stone I; no stone rock at all: the best ore.
 --
 -- Statlock bosses (V1.3, All in One only): switch "Statlock bosses". When the
 -- bosses of Gilded Glass, Mossbound and Duskhollow (V1.4) should all be up,
@@ -19200,7 +19208,7 @@ local CONFIG = {
     PERFECT_TARGET = 0.90,     -- share of perfect answers (window: - / +)
     PERFECT_MIN = 0.70,
     PERFECT_MAX = 0.95,        -- the server flags above 0.98
-    PICK = "stone1",           -- "stone1": Bond Stone I first, "best": value of the ore, "nearest": closest rock
+    PICK = "stone1",           -- "stone321": Bond Stone III, else II, else I (V1.6), "stone1": Bond Stone I first, "best": value of the ore, "nearest": closest rock
     STONE1_BOOST = 100,        -- stone I rocks count this many times their value
 
     CAVE = "CV1",
@@ -19260,7 +19268,7 @@ function Settings.load()
             CONFIG.PERFECT_TARGET = math.clamp(tonumber(saved.perfect), CONFIG.PERFECT_MIN, CONFIG.PERFECT_MAX)
         end
         -- Before V1.2 "best" was the default: it moves to "stone1" once (saved.v).
-        if saved.pick == "stone1" or saved.pick == "nearest" or (saved.pick == "best" and saved.v == 2) then
+        if saved.pick == "stone1" or saved.pick == "stone321" or saved.pick == "nearest" or (saved.pick == "best" and saved.v == 2) then
             CONFIG.PICK = saved.pick
         end
         if tonumber(saved.saveEvery) then CONFIG.SAVE_EVERY = math.max(0, tonumber(saved.saveEvery)) end
@@ -20080,7 +20088,7 @@ local Mine = {
     target = nil,      -- rock we walk to: { id, since }
     skip = {},         -- [rock id] = skipped until
     spotSeen = {},     -- [spot id] = last visited
-    rocks = 0, ores = 0, byRarity = {}, lastOre = nil, combo = 0, stone1 = 0,
+    rocks = 0, ores = 0, byRarity = {}, lastOre = nil, combo = 0, stone1 = 0, stones = {},
     startedAt = nil,
 }
 
@@ -20094,6 +20102,12 @@ end
 
 local function isStone1(item)
     return type(item) == "string" and string.sub(item, 1, 9) == "NyxBond1_"
+end
+
+-- Bond Stone tier of a rock's ore: 3, 2, 1, or 0 for any other ore.
+local function stoneTier(item)
+    if type(item) ~= "string" then return 0 end
+    return tonumber(string.match(item, "^NyxBond(%d)_")) or 0
 end
 
 local function oreName(item)
@@ -20133,8 +20147,17 @@ end
 
 function Mine.pickRock()
     local now, best, bestScore = os.clock(), nil, -math.huge
-    for id, view in pairs(rocks()) do
-        if (Mine.skip[id] or 0) <= now then
+    local all = rocks()
+    -- STONE 3-2-1: only the highest Bond Stone tier that is up right now (0 = no stone rock).
+    local wantTier
+    if CONFIG.PICK == "stone321" then
+        wantTier = 0
+        for id, view in pairs(all) do
+            if (Mine.skip[id] or 0) <= now then wantTier = math.max(wantTier, stoneTier(view.item)) end
+        end
+    end
+    for id, view in pairs(all) do
+        if (Mine.skip[id] or 0) <= now and (wantTier == nil or wantTier == 0 or stoneTier(view.item) == wantTier) then
             local distance = distanceTo(view.x, view.y)
             local score
             if CONFIG.PICK == "nearest" then
@@ -20242,6 +20265,8 @@ function Mine.onMessage(message)
             Mine.ores = Mine.ores + count
             Mine.byRarity[rarity] = (Mine.byRarity[rarity] or 0) + count
             if isStone1(item) then Mine.stone1 = Mine.stone1 + count end
+            local tier = stoneTier(item)
+            if tier >= 2 then Mine.stones[tier] = (Mine.stones[tier] or 0) + count end
             Mine.lastOre = count .. "x " .. oreName(item)
             Log.add("got " .. Mine.lastOre .. " (" .. rarity .. ")")
         end
@@ -20713,12 +20738,15 @@ do
     makeText(card, "Pick rocks", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 196, 5, 102, 24, THEME.gold, THEME.goldText)
     local function show()
-        switch.Text = CONFIG.PICK == "stone1" and "STONE I" or CONFIG.PICK == "best" and "BEST ORE" or "NEAREST"
+        switch.Text = CONFIG.PICK == "stone321" and "STONE 3-2-1" or CONFIG.PICK == "stone1" and "STONE I"
+            or CONFIG.PICK == "best" and "BEST ORE" or "NEAREST"
         switch.BackgroundColor3 = CONFIG.PICK == "nearest" and THEME.green or THEME.gold
     end
     show()
     switch.MouseButton1Click:Connect(function()
-        CONFIG.PICK = CONFIG.PICK == "stone1" and "best" or CONFIG.PICK == "best" and "nearest" or "stone1"
+        -- STONE 3-2-1 -> STONE I -> BEST ORE -> NEAREST -> STONE 3-2-1
+        CONFIG.PICK = CONFIG.PICK == "stone321" and "stone1" or CONFIG.PICK == "stone1" and "best"
+            or CONFIG.PICK == "best" and "nearest" or "stone321"
         Mine.target = nil
         show()
         Settings.save()
@@ -20882,6 +20910,8 @@ local function updateDisplay()
         end
     end
     if Mine.stone1 > 0 then table.insert(parts, 1, Mine.stone1 .. " Stone I") end
+    if (Mine.stones[2] or 0) > 0 then table.insert(parts, 1, Mine.stones[2] .. " Stone II") end
+    if (Mine.stones[3] or 0) > 0 then table.insert(parts, 1, Mine.stones[3] .. " Stone III") end
     UI.rarity.Text = #parts > 0 and table.concat(parts, ", ") or "No ore yet"
 
     local graded = Timing.perf + Timing.good + Timing.miss
@@ -20930,7 +20960,7 @@ task.spawn(function()
 end)
 
 Hooks.statDanger = function() return CONFIG.STATLOCK and CONFIG.STAT_DANGER end
-print("[Pixel Empire] Auto Mine V1.5 module loaded")
+print("[Pixel Empire] Auto Mine V1.6 module loaded")
 
 return {
     ores = function() return Mine.ores end,
@@ -30854,6 +30884,106 @@ function Web.petList(data)
     return list
 end
 
+-- Build for the website page Build (V5.8): every worn item split into its lines by the game's
+-- own ItemUtil (base at +0, fixed/orange, raid fixed, affix = the rerollable lines), the tree,
+-- its upgrades and runes, ascendancy, race, active pets and the server's final stats.
+-- Sent when it changes (gear, enhance, tree, runes) and at least every 15 minutes.
+local function buildLines(IU, it)
+    local lines = {}
+    local function push(k, v, src)
+        if type(k) == "string" and type(v) == "number" and v == v and math.abs(v) > 1e-9 then
+            table.insert(lines, { k, math.floor(v * 1000 + 0.5) / 1000, src })
+        end
+    end
+    local bare = table.clone(it)
+    bare.enh, bare.ru, bare.ench, bare.pr, bare.a = 0, {}, nil, nil, {}
+    local okB, base = pcall(IU.baseStats, bare, 0)
+    if okB and type(base) == "table" then for k, v in pairs(base) do push(k, v, "base") end end
+    if it.u then
+        local okO, ol = pcall(IU.orangeLines, it)
+        for _, line in ipairs(okO and type(ol) == "table" and ol or {}) do
+            local okV, v = pcall(IU.lineValue, it, line[1], line[2])
+            push(line[1], okV and v or line[2], "fixed")
+        end
+        local okR, rl = pcall(IU.raidFixed, it)
+        for _, line in ipairs(okR and type(rl) == "table" and rl or {}) do push(line[1], line[2], "rfix") end
+    end
+    local okS0, s0 = pcall(IU.stats, bare)
+    s0 = okS0 and type(s0) == "table" and s0 or {}
+    for index, affix in ipairs(type(it.a) == "table" and it.a or {}) do
+        local one = table.clone(bare)
+        one.a = { affix }
+        local okS, st = pcall(IU.stats, one)
+        for k, v in pairs(okS and type(st) == "table" and st or {}) do
+            if type(v) == "number" then push(k, v - (tonumber(s0[k]) or 0), "affix" .. index) end
+        end
+    end
+    return lines
+end
+
+function Web.build(data)
+    local IU = Web.ItemUtil
+    if not IU or type(data) ~= "table" then return nil end
+    local worn = {}
+    for slot, uid in pairs(type(data.equip) == "table" and data.equip or {}) do
+        local it = type(data.items) == "table" and data.items[uid]
+        if type(it) == "table" then
+            local entry = { slot = tostring(slot), id = it.u, enh = tonumber(it.enh) or 0, ench = it.ench }
+            local okN, name = pcall(IU.displayName, it, "en")
+            if okN and type(name) == "string" then entry.name = name end
+            local okS, st = pcall(IU.stats, it)
+            if okS and type(st) == "table" then
+                entry.stats = {}
+                for k, v in pairs(st) do if type(v) == "number" then entry.stats[k] = v end end
+            end
+            local okL, lines = pcall(buildLines, IU, it)
+            if okL then entry.lines = lines end
+            entry.ru = {}
+            for _, rune in ipairs(Web.itemRunes(it)) do table.insert(entry.ru, rune) end
+            table.insert(worn, entry)
+        end
+    end
+    local tree = {}
+    for id, on in pairs(type(data.passive) == "table" and data.passive or {}) do
+        if on then table.insert(tree, tostring(id)) end
+    end
+    local pets = {}
+    for _, uid in ipairs(type(data.activePets) == "table" and data.activePets or {}) do
+        local pet = type(data.pets) == "table" and data.pets[uid]
+        if type(pet) == "table" then
+            local name
+            pcall(function() name = englishName(Web.Monsters[pet.def].name) end)
+            table.insert(pets, { def = pet.def, name = name, trait = pet.trait, tv = pet.tv, lv = pet.lv,
+                stars = pet.stars, mode = pet.mode })
+        end
+    end
+    local races = type(data.races) == "table" and data.races or {}
+    local race = type(races.slots) == "table" and races.slots[tonumber(races.active) or 1] or nil
+    return {
+        v = 1, class = data.class, level = data.level, attrs = data.attrs, derived = data.derived,
+        worn = worn, tree = tree, treeLv = data.treeLv, treeRunes = data.treeRunes,
+        asc = data.asc, race = race, aura = data.aura, auraWorn = data.auraWorn, pets = pets,
+        skStones = data.skStones,
+    }
+end
+
+function Web.buildSignature(data)
+    local parts = {}
+    for slot, uid in pairs(type(data.equip) == "table" and data.equip or {}) do
+        local it = type(data.items) == "table" and data.items[uid]
+        table.insert(parts, tostring(slot) .. "=" .. tostring(uid) .. ":" .. tostring(type(it) == "table" and it.enh or ""))
+    end
+    local count = 0
+    for _, on in pairs(type(data.passive) == "table" and data.passive or {}) do if on then count = count + 1 end end
+    table.insert(parts, "tree=" .. count)
+    for sock, rune in pairs(type(data.treeRunes) == "table" and data.treeRunes or {}) do
+        table.insert(parts, tostring(sock) .. ">" .. tostring(rune))
+    end
+    for _, uid in ipairs(type(data.activePets) == "table" and data.activePets or {}) do table.insert(parts, "p" .. tostring(uid)) end
+    table.sort(parts)
+    return table.concat(parts, ";")
+end
+
 function Web.itemList(data)
     local worn, list = {}, {}
     for _, uid in pairs(type(data.equip) == "table" and data.equip or {}) do worn[tostring(uid)] = true end
@@ -31568,6 +31698,18 @@ function Web.step()
     body.pets = Web.petList(data)
     local okGod, god = pcall(Web.godSets, data)
     if okGod and god then body.godset = god end
+    -- V5.8: the build for the website page Build, when it changed or every 15 minutes.
+    local okSig, buildSig = pcall(Web.buildSignature, data)
+    if okSig and (buildSig ~= Web.buildSig or now - (Web.buildAt or -math.huge) >= 900) then
+        local okBuild, build = pcall(Web.build, data)
+        if okBuild and build then
+            body.build = build
+            Web.buildSig, Web.buildAt = buildSig, now
+        elseif not okBuild and not Web.buildWarned then
+            Web.buildWarned = true
+            log("build report error: " .. tostring(build))
+        end
+    end
     if ExtraMods.shop and ExtraMods.shop.config then
         local ok, config = pcall(ExtraMods.shop.config)
         if ok and type(config) == "table" then body.shop = config end
@@ -33209,4 +33351,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.6" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.8" or "Auto Raid + Tower V1.3") .. " loaded")
