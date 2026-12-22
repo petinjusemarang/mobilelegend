@@ -28582,10 +28582,16 @@ function Chest.step()
     if Chest.done[S.epoch] then return false end
     local chests, sparks = Chest.finds()
     local goal, what
-    for _, c in ipairs(chests) do
+    -- Keep the chest or sparkle we are already digging to until it is open or skipped: switching
+    -- back and forth would restart the no-progress timer and could stall forever.
+    local held = Plan.current
+    if held and held.chest and held.S == S and not Grid.isOpen(held.target) and (Plan.skip[held.target] or 0) <= os.clock() then
+        goal, what = held.target, held.what
+    end
+    for _, c in ipairs(goal and {} or chests) do
         if cellsAway(c) <= CONFIG.CHEST_HELP and (not goal or cellsAway(c) < cellsAway(goal)) then goal = c end
     end
-    what = goal and "chest" or nil
+    what = what or (goal and "chest" or nil)
     if not goal then
         for _, c in ipairs(sparks) do
             if cellsAway(c) <= 8 and (not goal or cellsAway(c) < cellsAway(goal)) then goal = c end
