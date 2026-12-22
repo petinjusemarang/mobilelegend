@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.4
+-- PIXEL EMPIRE | ALL IN ONE V5.5
+-- V5.5: Mine cave V1.4, focus sets: on the website page Mine choose GOD outfits; the pickaxe
+-- then keeps what each still needs (its ores + the forge ores of the missing Divine Cores),
+-- only the extra above that may be used. None chosen = uses everything as before.
 -- V5.4: Mine cave V1.3, switch "Chest focus": floor 7 chests first (the only place Divine Cores
 -- drop). Sweeps the outer rings so no chest is missed, breaks every chest it sees, counts the
 -- cores. Website page Mine: the switch, chests broken, Divine and Galaxy Cores found.
@@ -45,7 +48,7 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
---   Cave    : Auto Mine Cave V1.3 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
+--   Cave    : Auto Mine Cave V1.4 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
 --             upgrades the pickaxe by itself (switch), digs with your other accounts on the
 --             server, lights blast rocks and runs. Bond Stones are never used; the element
 --             ores CVE1_* (tier 2) and CVE2_* (tier 3) only with their switch. Log:
@@ -97,7 +100,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.4"
+    local VERSION = "All in One V5.5"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -26556,7 +26559,13 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.3
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.4
+-- V1.4: Focus sets (chosen on the website, page Mine; none = the pickaxe uses everything as
+--       before). For each chosen outfit of Flint's Forge the pickaxe keeps what the outfit
+--       still needs: its own ores plus the forge ores of the cores still missing (a GOD outfit
+--       = 10 Divine Cores), counted like Web.godSets. Before an upgrade the script plays the
+--       server's plan (biggest stack first); when it would dip into what is kept, it is not
+--       pressed ("Kept for focus set").
 -- V1.3: Switch "Chest focus" (Divine Core). Cores only come from Mine chests (CaveForge.CHEST:
 --       floor 7 = 60% a core, of those 30% Divine, the rest Galaxy; after 2 empty chests the
 --       next one always holds a core). Where chests lie is not known before (the game places
@@ -26646,6 +26655,7 @@ local CONFIG = {
     FLOOR = 0,                 -- 0 = AUTO, 1-7 = always this floor
     USE_RARE = false,          -- permission: element ore CVE1_* (ore tier 2)
     USE_EPIC = false,          -- permission: element ore CVE2_* (ore tier 3)
+    FOCUS = {},                -- focus sets (website): outfit set ids whose ores the pickaxe keeps
     BLAST = true,              -- light blast rocks
     SPEED = false,             -- re-roll the swing speed of a tier 10 pickaxe (Silver + gold)
     PETS = true,               -- digger pets: free dig mode while in the Mine
@@ -26694,6 +26704,19 @@ local Settings = { file = "pe_minecave_" .. Player.UserId .. ".json",
     keys = { auto = "AUTO", rare = "USE_RARE", epic = "USE_EPIC", blast = "BLAST", speed = "SPEED", pets = "PETS",
         chest = "CHEST" } }
 
+-- A list of outfit set ids ("D06", ...) from a saved file or the website: only short names.
+function Settings.focusList(value)
+    if type(value) ~= "table" then return nil end
+    local out, seen = {}, {}
+    for _, id in ipairs(value) do
+        if type(id) == "string" and #id <= 12 and string.match(id, "^[%w_]+$") and not seen[id] and #out < 10 then
+            seen[id] = true
+            table.insert(out, id)
+        end
+    end
+    return out
+end
+
 function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
@@ -26702,11 +26725,12 @@ function Settings.load()
             if type(saved[key]) == "boolean" then CONFIG[name] = saved[key] end
         end
         if tonumber(saved.floor) then CONFIG.FLOOR = math.clamp(math.floor(tonumber(saved.floor)), 0, MC.FLOORS) end
+        CONFIG.FOCUS = Settings.focusList(saved.focus) or CONFIG.FOCUS
     end)
 end
 
 function Settings.table()
-    local out = { floor = CONFIG.FLOOR }
+    local out = { floor = CONFIG.FLOOR, focus = CONFIG.FOCUS }
     for key, name in pairs(Settings.keys) do out[key] = CONFIG[name] end
     return out
 end
@@ -27397,6 +27421,41 @@ end
 
 -- May the pickaxe use this material? Only a list of known names is free; everything else
 -- (Bond Stones too) never.
+-- FOCUS SETS (V1.4): what the chosen outfits still need, { [id] = n }. The outfit's own items
+-- plus, for every core still missing, that core's forge list (CaveForge.needsSet / core).
+local Forge
+pcall(function() Forge = require(Shared.Config:FindFirstChild("CaveForge")) end)
+local Keep = { at = nil, list = {} }
+
+function Keep.amounts()
+    local key = table.concat(CONFIG.FOCUS, ",") .. Pick.stock()
+    if Keep.at == key then return Keep.list end
+    local want = {}
+    if type(Forge) == "table" then
+        for _, setId in ipairs(CONFIG.FOCUS) do
+            pcall(function()
+                local set = Forge.set(setId)
+                if not set or (tonumber(Forge.owned(Store.data, set)) or 0) > 0 then return end -- owned: nothing to keep
+                local needs = Forge.needsSet(set)
+                local coreNeed = 0
+                for _, entry in ipairs(needs or {}) do
+                    if entry[1] == set.core then coreNeed = entry[2]
+                    else want[entry[1]] = (want[entry[1]] or 0) + entry[2] end
+                end
+                local missing = math.max(0, coreNeed - Pick.have(set.core))
+                local core = set.core and Forge.core(set.core)
+                if core and missing > 0 then
+                    for _, entry in ipairs(core.forge or {}) do
+                        want[entry[1]] = (want[entry[1]] or 0) + entry[2] * missing
+                    end
+                end
+            end)
+        end
+    end
+    Keep.at, Keep.list = key, want
+    return want
+end
+
 function Pick.allowed(id)
     if string.match(id, "^CVE1_") then return CONFIG.USE_RARE, "rare" end
     if string.match(id, "^CVE2_") then return CONFIG.USE_EPIC, "epic" end
@@ -27409,12 +27468,25 @@ end
 
 -- What the server would take for `cost` from `mats`, what is missing, and which of the
 -- taken ores need permission.
-function Pick.plan(mats, cost)
+-- Focus sets: an ore the step takes below what the outfits keep is locked too ("focus").
+-- free = true: `mats` already has the kept part taken off (Pick.ahead), do not count it again.
+function Pick.plan(mats, cost, free)
     local taken, missing = Enh.plan(mats, cost)
-    local locked = {}
+    local locked, sum = {}, {}
     for _, entry in ipairs(taken) do
-        local free, why = Pick.allowed(entry[1])
-        if not free then table.insert(locked, { id = entry[1], n = entry[2], why = why }) end
+        local ok, why = Pick.allowed(entry[1])
+        if not ok then table.insert(locked, { id = entry[1], n = entry[2], why = why }) end
+        sum[entry[1]] = (sum[entry[1]] or 0) + entry[2]
+    end
+    if not free and #CONFIG.FOCUS > 0 then
+        local keep = Keep.amounts()
+        for id, n in pairs(sum) do
+            local kept = keep[id] or 0
+            local have = math.max(0, math.floor(tonumber(mats[id]) or 0))
+            if kept > 0 and have - n < kept and Pick.allowed(id) then
+                table.insert(locked, { id = id, n = math.min(n, kept - (have - n)), why = "focus" })
+            end
+        end
     end
     return taken, missing, locked
 end
@@ -27443,14 +27515,21 @@ function Pick.ahead()
     for id, n in pairs(Pick.mats()) do mats[id] = n end
     local now, steps, carry = { id = rec.id, p = rec.p or 0, f = rec.f or 0 }, 0, 0
     local times -- how often this enhance still has to be paid
+    local kept -- true once what the focus sets keep is taken off `mats`
     local stopped, tier, needs, order = false, false, {}, {}
     for _ = 1, 60 do
         local kind, cost = Pick.nextStep(now)
         if not kind then break end
-        local taken, missing, locked = Pick.plan(mats, cost)
-        if #locked > 0 then -- not allowed: as if we did not have them
+        local taken, missing, locked = Pick.plan(mats, cost, kept)
+        if #locked > 0 then -- not allowed or kept for a focus set: as if we did not have them
             stopped = true
             for id in pairs(mats) do if not Pick.allowed(id) then mats[id] = nil end end
+            if not kept then
+                kept = true
+                for id, n in pairs(#CONFIG.FOCUS > 0 and Keep.amounts() or {}) do
+                    if mats[id] then mats[id] = math.max(0, mats[id] - n) end
+                end
+            end
             taken, missing = Enh.plan(mats, cost)
         end
         if #missing > 0 then stopped = true end
@@ -27492,11 +27571,11 @@ end
 function Pick.stock()
     local sum = 0
     for id, n in pairs(Pick.mats()) do
-        if string.match(id, "^[MC][CV][OE]%d") or id == Enh.F3 or id == Enh.G1 then
+        if string.match(id, "^[MC][CV][OE]%d") or id == Enh.F3 or id == Enh.G1 or string.match(id, "^MCCore") then
             sum = sum + (tonumber(n) or 0) * (string.byte(id, 3) + string.byte(id, #id) * 31 + string.byte(id, #id - 1) * 7)
         end
     end
-    return "|" .. sum .. tostring(CONFIG.USE_RARE) .. tostring(CONFIG.USE_EPIC)
+    return "|" .. sum .. tostring(CONFIG.USE_RARE) .. tostring(CONFIG.USE_EPIC) .. table.concat(CONFIG.FOCUS, ",")
 end
 
 function Pick.needs()
@@ -27608,7 +27687,10 @@ function Pick.step()
         return false, "the pickaxe is at its maximum"
     end
     local taken, missing, locked = Pick.plan(Pick.mats(), cost)
-    if #locked > 0 then return false, "needs your permission for " .. itemName(locked[1].id) end
+    if #locked > 0 then
+        if locked[1].why == "focus" then return false, "would use " .. itemName(locked[1].id) .. " (kept for focus set)" end
+        return false, "needs your permission for " .. itemName(locked[1].id)
+    end
     if #missing > 0 then return false, "materials missing" end
 
     local plus, watch = rec.p or 0, taken[1] and taken[1][1]
@@ -29272,6 +29354,11 @@ local function apply(wanted)
             table.insert(changed, key .. " " .. (wanted[key] and "on" or "off"))
         end
     end
+    local focus = Settings.focusList(wanted.focus)
+    if focus and table.concat(focus, ",") ~= table.concat(CONFIG.FOCUS, ",") then
+        CONFIG.FOCUS = focus
+        table.insert(changed, "focus sets " .. (#focus > 0 and table.concat(focus, " ") or "none"))
+    end
     local floor = tonumber(wanted.floor)
     if floor and floor >= 0 and floor <= MC.FLOORS and math.floor(floor) ~= CONFIG.FLOOR then
         CONFIG.FLOOR = math.floor(floor)
@@ -29565,7 +29652,9 @@ local function updateDisplay()
             table.insert(parts, string.format("%s %d/%d", need.name, need.have, need.need))
         end
         UI.need.Text = table.concat(parts, ",  ")
-        UI.lock.Text = view.locked[1] and string.format("Needs your permission: %dx %s", view.locked[1].n, view.locked[1].name) or ""
+        local first = view.locked[1]
+        UI.lock.Text = first and string.format(first.why == "focus" and "Kept for focus set: %dx %s" or "Needs your permission: %dx %s",
+            first.n, first.name) or ""
     end
 
     UI.totals.Text = string.format("%d blocks  |  %d ores  |  %.0f / hour", Loot.blocks, Loot.items, Loot.perHour())
@@ -29604,7 +29693,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.3 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.4 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -32824,4 +32913,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.4" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.5" or "Auto Raid + Tower V1.3") .. " loaded")
