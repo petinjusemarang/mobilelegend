@@ -1,5 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.11
+-- PIXEL EMPIRE | ALL IN ONE V5.13
+-- V5.13: Reconnect. Website page Control, button Reconnect (one character or a whole group): the
+-- account leaves and joins the same server again. Home switch "Disconnect" REJOIN (default): kicked
+-- or the connection lost = it joins again by itself, every 15 s until it works. The script runs again
+-- after the join from the executor's autoexec folder, or from pe_autorun.lua in the workspace folder
+-- (queue_on_teleport); Resume then starts what ran.
+-- V5.12: Town redraw (B2 layout) fix: Blacksmith (web salvage / sell trip) and the Town fountain are now
+-- read from the game's own Town map at start (fallback Blacksmith 834,938 / fountain 736,726).
 -- V5.11: web trade: the website page Trade sends ticked items of many characters to one target, one
 -- character after the other, through the Swap Dome (Auto Trade V2.2 remote mode). The target places a
 -- filler (a material with an Auto discard rule, else the lowest rarity). Short of Silver FAAN Seals
@@ -106,210 +113,6 @@
 -- Walking (mining, sea, AFK travel, Town) uses the dash skill + Space on long straight paths.
 -- SECRET: obfuscate this script before uploading it (Discord links inside).
 --==============================================================--
-
---==============================================================--
--- KEY CHECK (PE Keys site)
--- Before anything else: asks for a key (saved in pe_key.txt after the first good check) and
--- asks the key site whether this key may run on this PC (HWID). Refused = nothing else runs.
--- After that it checks in every 2 minutes (account, map, what runs); a key or PC blocked on the
--- site stops every window of the script. Site down: it runs on for up to 24 h after the last
--- good check (pe_key_ok.txt), else it does not start.
--- KEY_URL empty = no check (filled in by build.py).
---==============================================================--
-do
-    local KEY_URL = ""
-    local VERSION = "All in One V5.11"
-    local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
-    local GRACE = 24 * 3600
-
-    if KEY_URL ~= "" then
-        local HttpService = game:GetService("HttpService")
-        local CoreGui = game:GetService("CoreGui")
-        local Player = game:GetService("Players").LocalPlayer
-        local send = request or http_request or (type(http) == "table" and http.request)
-            or (type(syn) == "table" and syn.request)
-
-        local function readText(name)
-            local ok, text = pcall(function() return isfile(name) and readfile(name) or "" end)
-            return ok and type(text) == "string" and (string.gsub(text, "^%s*(.-)%s*$", "%1")) or ""
-        end
-
-        -- The PC's id: the executor's HWID, else Roblox's device id, else one made once and kept in a file.
-        local function deviceId()
-            local ok, id = pcall(function() return gethwid and gethwid() end)
-            if ok and type(id) == "string" and #id >= 8 then return "hw:" .. id end
-            ok, id = pcall(function() return game:GetService("RbxAnalyticsService"):GetClientId() end)
-            if ok and type(id) == "string" and #id >= 8 then return "cid:" .. id end
-            id = readText(ID_FILE)
-            if #id < 8 then
-                id = HttpService:GenerateGUID(false)
-                pcall(writefile, ID_FILE, id)
-            end
-            return "file:" .. id
-        end
-        local HWID = deviceId()
-
-        local function zone()
-            local ok, value = pcall(function()
-                return require(Player:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Me", 5)).zone
-            end)
-            return ok and value and string.match(tostring(value), "^[^#]+") or nil
-        end
-
-        -- true = allowed, false = refused (reason, message), nil = the site could not be reached.
-        local function check(key, first)
-            if type(send) ~= "function" then return nil end
-            local body = HttpService:JSONEncode({
-                key = key, hwid = HWID, userId = Player.UserId, name = Player.Name, display = Player.DisplayName,
-                zone = zone(), activity = type(shared) == "table" and shared.PE_KeyActivity or nil,
-                version = VERSION, first = first,
-            })
-            local ok, res = pcall(send, {
-                Url = KEY_URL .. "/api/check", Method = "POST",
-                Headers = { ["Content-Type"] = "application/json" }, Body = body,
-            })
-            if not ok or type(res) ~= "table" then return nil end
-            local code = tonumber(res.StatusCode) or 0
-            local fine, data = pcall(HttpService.JSONDecode, HttpService, tostring(res.Body or ""))
-            if not fine or type(data) ~= "table" or code >= 500 then return nil end
-            if data.ok == true then return true end
-            return false, tostring(data.reason), tostring(data.message or "Refused.")
-        end
-
-        -- The key window --------------------------------------------
-        pcall(function()
-            for _, name in ipairs({ "PE_KeyGate", "PE_KeyNotice" }) do
-                local old = CoreGui:FindFirstChild(name)
-                if old then old:Destroy() end
-            end
-        end)
-        local function frame(name, height)
-            local gui = Instance.new("ScreenGui")
-            gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = name, false, 1000
-            local card = Instance.new("Frame")
-            card.AnchorPoint, card.Position = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
-            card.Size, card.BorderSizePixel = UDim2.fromOffset(320, height), 0
-            card.BackgroundColor3 = Color3.fromRGB(20, 17, 26)
-            Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
-            local stroke = Instance.new("UIStroke", card)
-            stroke.Color = Color3.fromRGB(62, 53, 78)
-            card.Parent = gui
-            gui.Parent = CoreGui
-            return gui, card
-        end
-        local function label(parent, text, y, height, size, color, bold)
-            local l = Instance.new("TextLabel")
-            l.BackgroundTransparency, l.Position, l.Size = 1, UDim2.fromOffset(16, y), UDim2.fromOffset(288, height)
-            l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
-            l.Text, l.TextSize, l.TextColor3, l.TextWrapped = text, size, color, true
-            l.TextXAlignment, l.Parent = Enum.TextXAlignment.Left, parent
-            return l
-        end
-        local TEXT, MUTED = Color3.fromRGB(238, 233, 244), Color3.fromRGB(160, 151, 175)
-        local RED, GOLD = Color3.fromRGB(222, 84, 88), Color3.fromRGB(232, 184, 92)
-
-        local gateGui, gateStatus, gateBox, gateButton
-        local function ask(message)
-            if not gateGui then
-                local card
-                gateGui, card = frame("PE_KeyGate", 170)
-                label(card, "Pixel Empire: key", 12, 20, 15, TEXT, true)
-                gateStatus = label(card, "", 34, 32, 12, MUTED)
-                gateBox = Instance.new("TextBox")
-                gateBox.Position, gateBox.Size = UDim2.fromOffset(16, 72), UDim2.fromOffset(288, 32)
-                gateBox.BackgroundColor3, gateBox.BorderSizePixel = Color3.fromRGB(31, 27, 40), 0
-                gateBox.Font, gateBox.TextSize, gateBox.TextColor3 = Enum.Font.Code, 14, TEXT
-                gateBox.PlaceholderText, gateBox.Text, gateBox.ClearTextOnFocus = "PE-XXXX-XXXX-XXXX", "", false
-                Instance.new("UICorner", gateBox).CornerRadius = UDim.new(0, 8)
-                gateBox.Parent = card
-                gateButton = Instance.new("TextButton")
-                gateButton.Position, gateButton.Size = UDim2.fromOffset(16, 118), UDim2.fromOffset(288, 36)
-                gateButton.BackgroundColor3, gateButton.BorderSizePixel = GOLD, 0
-                gateButton.Font, gateButton.TextSize = Enum.Font.GothamBold, 14
-                gateButton.Text, gateButton.TextColor3 = "Check key", Color3.fromRGB(34, 25, 10)
-                Instance.new("UICorner", gateButton).CornerRadius = UDim.new(0, 8)
-                gateButton.Parent = card
-            end
-            gateStatus.Text = message
-            gateStatus.TextColor3 = message:find("^Enter") and MUTED or RED
-            gateButton.Active, gateButton.AutoButtonColor = true, true
-            local pressed = Instance.new("BindableEvent")
-            local conns = {
-                gateButton.MouseButton1Click:Connect(function() pressed:Fire() end),
-                gateBox.FocusLost:Connect(function(enter) if enter then pressed:Fire() end end),
-            }
-            local key
-            repeat
-                pressed.Event:Wait()
-                key = string.upper((string.gsub(gateBox.Text, "%s+", "")))
-            until key ~= ""
-            for _, c in ipairs(conns) do c:Disconnect() end
-            gateStatus.Text, gateStatus.TextColor3 = "Checking...", MUTED
-            return key
-        end
-
-        local function notice(text)
-            local _, card = frame("PE_KeyNotice", 90)
-            label(card, "Pixel Empire stopped", 12, 20, 15, RED, true)
-            label(card, text, 36, 44, 12, TEXT)
-            warn("[PE KEY] " .. text)
-        end
-
-        -- First check ------------------------------------------------
-        local key = string.upper(readText(KEY_FILE))
-        local passed, message, misses = false, "Enter your key.", 0
-        while true do
-            if key == "" then key = ask(message) end
-            local ok, reason, why = check(key, true)
-            if ok then
-                pcall(writefile, KEY_FILE, key)
-                pcall(writefile, OK_FILE, tostring(os.time()))
-                passed = true
-                break
-            elseif ok == false then
-                if reason == "hwid_blocked" then
-                    notice(why)
-                    break
-                end
-                message, key = why .. " Enter another key.", ""
-                pcall(writefile, KEY_FILE, "")
-            else
-                misses = misses + 1
-                if misses >= 3 then
-                    local last = tonumber(readText(OK_FILE)) or 0
-                    if readText(KEY_FILE) == key and os.time() - last < GRACE then
-                        warn("[PE KEY] key site not reachable, running on the last good check")
-                        passed = true
-                    else
-                        notice("The key site cannot be reached. Try again later.")
-                    end
-                    break
-                end
-                task.wait(3)
-            end
-        end
-        if gateGui then gateGui:Destroy() end
-        if not passed then return end -- nothing else of the script runs
-
-        -- Every 2 minutes: still allowed? -------------------------------
-        task.spawn(function()
-            while true do
-                task.wait(120)
-                local ok, _, why = check(key, false)
-                if ok then
-                    pcall(writefile, OK_FILE, tostring(os.time()))
-                elseif ok == false then
-                    -- Closing the windows stops what runs (each window stops its script).
-                    for _, gui in ipairs(CoreGui:GetChildren()) do
-                        if string.sub(gui.Name, 1, 3) == "PE_" then pcall(gui.Destroy, gui) end
-                    end
-                    notice(why)
-                    break
-                end
-            end
-        end)
-    end
-end
 
 local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, stopMovers = nil, junk = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
 
@@ -6947,7 +6750,15 @@ local CONFIG = {
     ARENA_RADIUS = 220,        -- stay this close to the middle of the fight
 }
 
-local FOUNTAIN = { x = 640, y = 630, reach = 80 } -- in Town; the game allows 92
+local FOUNTAIN = { x = 736, y = 726, reach = 80 } -- in Town; the game allows 92
+
+-- The Town fountain comes from the game's TownLayout (the Town was redrawn: B2 layout moved it
+-- from 640,630 to 736,726). The numbers above are only the fallback.
+pcall(function()
+    local layout = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("TownLayout", 5))
+    local f = type(layout) == "table" and type(layout.P) == "table" and layout.P.fountain
+    if type(f) == "table" and tonumber(f[1]) and tonumber(f[2]) then FOUNTAIN.x, FOUNTAIN.y = tonumber(f[1]), tonumber(f[2]) end
+end)
 local FARM = { "O4", "O6", "O7", "RP1", "RP2" }
 local OUTWARD = { "O4", "O6", "O7" }
 local HARD = { RP1 = true, RP2 = true } -- bosses EASY leaves alone
@@ -10332,7 +10143,7 @@ local CONFIG = {
 
     MIN_LEVEL = 800,
     NERIO = { id = "CaveGuide", x = 1170, y = 660, reach = 50 },   -- Roman Port
-    FOUNTAIN = { x = 640, y = 630, reach = 80 },                   -- Town
+    FOUNTAIN = { x = 736, y = 726, reach = 80 },                   -- Town
     GATE_REACH = 40,           -- the game allows 52 from a confirm gate
 
     EVENT_SAMPLES = 40,        -- Combat events written per kind (seaboss_events.txt)
@@ -10424,6 +10235,14 @@ local CONFIG = {
     STUCK_TIME = 1.5,
     SPRINT = true,             -- dash (skill + Space) on long straight walks
 }
+
+-- The Town fountain comes from the game's TownLayout (the Town was redrawn: B2 layout moved it
+-- from 640,630 to 736,726). The numbers above are only the fallback.
+pcall(function()
+    local layout = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("TownLayout", 5))
+    local f = type(layout) == "table" and type(layout.P) == "table" and layout.P.fountain
+    if type(f) == "table" and tonumber(f[1]) and tonumber(f[2]) then CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y = tonumber(f[1]), tonumber(f[2]) end
+end)
 
 local SEA = { CV1 = true, UW1 = true }
 local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
@@ -14832,7 +14651,7 @@ local CONFIG = {
 
     MIN_LEVEL = 800,
     NERIO = { id = "CaveGuide", x = 1170, y = 660, reach = 50 },   -- Roman Port
-    FOUNTAIN = { x = 640, y = 630, reach = 80 },                   -- Town
+    FOUNTAIN = { x = 736, y = 726, reach = 80 },                   -- Town
     GATE_REACH = 40,           -- the game allows 52 from a confirm gate
 
     EVENT_SAMPLES = 40,        -- Combat events written per kind (seaboss_events.txt)
@@ -14924,6 +14743,14 @@ local CONFIG = {
     STUCK_TIME = 1.5,
     SPRINT = true,             -- dash (skill + Space) on long straight walks
 }
+
+-- The Town fountain comes from the game's TownLayout (the Town was redrawn: B2 layout moved it
+-- from 640,630 to 736,726). The numbers above are only the fallback.
+pcall(function()
+    local layout = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("TownLayout", 5))
+    local f = type(layout) == "table" and type(layout.P) == "table" and layout.P.fountain
+    if type(f) == "table" and tonumber(f[1]) and tonumber(f[2]) then CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y = tonumber(f[1]), tonumber(f[2]) end
+end)
 
 local SEA = { CV1 = true, UW1 = true }
 local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
@@ -19223,7 +19050,7 @@ local CONFIG = {
     CAVE = "CV1",
     MIN_LEVEL = 800,           -- Nerio refuses below this
     NERIO = { id = "CaveGuide", x = 1170, y = 660, reach = 50 },   -- Roman Port
-    FOUNTAIN = { x = 640, y = 630, reach = 80 },                   -- Town
+    FOUNTAIN = { x = 736, y = 726, reach = 80 },                   -- Town
 
     STAND = 24,                -- walk this close to a rock
     START_RANGE = 36,          -- start mining within this (the game allows 40)
@@ -19253,6 +19080,14 @@ local CONFIG = {
     STATLOCK = false,          -- All in One: trips to every boss and mini-boss (Stat Lock Stones)
     STAT_DANGER = false,       -- the same trips also to Outer Port, Sunken, Tidegrave and Aurelian
 }
+
+-- The Town fountain comes from the game's TownLayout (the Town was redrawn: B2 layout moved it
+-- from 640,630 to 736,726). The numbers above are only the fallback.
+pcall(function()
+    local layout = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("TownLayout", 5))
+    local f = type(layout) == "table" and type(layout.P) == "table" and layout.P.fountain
+    if type(f) == "table" and tonumber(f[1]) and tonumber(f[2]) then CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y = tonumber(f[1]), tonumber(f[2]) end
+end)
 
 -- All in One only: { status } of the statlock trip (AFK Farm). Filled in by the
 -- build; the window then shows the switch "Statlock bosses".
@@ -30237,6 +30072,7 @@ local CFG = {
     BAG_REARM = 0.85,          -- emptied below this: the next reminder can go out
     BAG_REPEAT_MIN = 30,       -- still full after this many minutes: remind again
     AUTO_RESPAWN = true,       -- dead while a script runs: Respawn at the last save point at once
+    RECONNECT = true,          -- disconnected (kicked, lost connection): join the game again by itself
 }
 
 local D = {
@@ -30283,7 +30119,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -30313,6 +30149,7 @@ local function loadSettings()
         end
         if tonumber(saved.lastRaid) then D.lastRaidAt = tonumber(saved.lastRaid) end
         if type(saved.resumeOn) == "boolean" then CFG.RESUME = saved.resumeOn end
+        if type(saved.reconnect) == "boolean" then CFG.RECONNECT = saved.reconnect end
         local resume = saved.resume
         if resume == "director" or resume == "raid" or resume == "tower"
             or ((resume == "afk" or resume == "sea" or resume == "mine" or resume == "rahu"
@@ -30860,6 +30697,7 @@ end
 -- WEB_URL and WEB_KEY live in the raid CONFIG; both empty = nothing is sent.
 --==============================================================--
 
+local Rejoin -- V5.13, filled in further down (RECONNECT)
 local Web = { busy = false, sentAt = -math.huge, itemsAt = -math.huge, itemsSig = nil,
     known = {}, failures = 0, EVERY = 30, ITEMS_EVERY = 600,
     iconQueue = {}, iconDone = {}, iconAt = 0, ICON_EVERY = 4, ICON_BATCH = 15 }
@@ -31601,7 +31439,18 @@ end
 -- Never salvages a locked or equipped item, a pet or a capsule.
 --------------------------------------------------------------------
 
-local SMITH = { zone = "Town", x = 445.8, y = 856.0, reach = 10, batch = 40, walkFor = 60 }
+local SMITH = { zone = "Town", x = 834, y = 938, reach = 10, batch = 40, walkFor = 60 }
+-- The Blacksmith's spot comes from the game's own Town map (the Town was redrawn: B2 layout,
+-- the Blacksmith moved from 446,856 to 834,938). The numbers above are only the fallback.
+pcall(function()
+    local maps = game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Maps", 5)
+    local town = maps and require(maps:WaitForChild("Town", 5))
+    for _, npc in ipairs(type(town) == "table" and type(town.npcs) == "table" and town.npcs or {}) do
+        if type(npc) == "table" and npc.id == "Blacksmith" and tonumber(npc.x) and tonumber(npc.y) then
+            SMITH.x, SMITH.y = tonumber(npc.x), tonumber(npc.y)
+        end
+    end
+end)
 Web.salvage, Web.salvageIds = {}, {}
 Web.salvageWalk = false    -- the game wants us at the Blacksmith
 Web.salvageBusy = false
@@ -32291,7 +32140,9 @@ function Web.step()
             if read and type(reply) == "table" and type(reply.commands) == "table" then
                 for _, command in ipairs(reply.commands) do
                     local cid = type(command) == "table" and tonumber(command.id)
-                    if cid and type(command.uid) == "string" and type(command.kind) == "string" then
+                    if cid and command.kind == "rejoin" then
+                        pcall(Rejoin.command, cid)
+                    elseif cid and type(command.uid) == "string" and type(command.kind) == "string" then
                         local queued = false
                         for _, other in ipairs(Web.commands) do
                             if other.id == cid then queued = true break end
@@ -32799,6 +32650,109 @@ function Respawn.step()
             .. (ok and done and "" or (" (" .. tostring(ok and answer or done) .. ")")))
     end)
 end
+
+--==============================================================--
+-- RECONNECT (V5.13)
+-- Website button Reconnect (command "rejoin"): the result goes to the site first, then this
+-- account leaves and joins the same server again (another one when that one is gone).
+-- Home switch "Disconnect" REJOIN: kicked or the connection lost (the game's error window)
+-- = it joins again by itself, every 15 s until it works.
+-- After the join the script must run again: put it in the executor's autoexec folder, or
+-- save it as pe_autorun.lua in the workspace folder (it is queued with queue_on_teleport).
+-- What ran (Resume) is kept, so it goes on by itself.
+--==============================================================--
+
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+Rejoin = { busy = false, file = "pe_rejoin_" .. Player.UserId .. ".txt", tries = 0, down = false }
+
+function Rejoin.lastId()
+    local ok, text = pcall(function() return isfile(Rejoin.file) and readfile(Rejoin.file) or "" end)
+    return ok and tonumber(text) or 0
+end
+
+-- The script runs again after the join (pe_autorun.lua), unless the executor has autoexec.
+function Rejoin.queue()
+    local queue = queue_on_teleport or (type(syn) == "table" and syn.queue_on_teleport)
+        or (type(fluxus) == "table" and fluxus.queue_on_teleport)
+    local file = false
+    pcall(function() file = isfile("pe_autorun.lua") end)
+    if type(queue) == "function" and file then
+        pcall(queue, [[pcall(function() if isfile("pe_autorun.lua") then loadstring(readfile("pe_autorun.lua"))() end end)]])
+        return true
+    end
+    return false
+end
+
+-- Leaves and joins again. sameServer: the server we are on now first.
+function Rejoin.go(why, sameServer)
+    if Rejoin.busy then return end
+    Rejoin.busy = true
+    task.spawn(function()
+        log("reconnect: " .. why .. (Rejoin.queue() and " (pe_autorun.lua queued)" or ""))
+        saveSettings()
+        saveLog(true)
+        while true do
+            Rejoin.tries = Rejoin.tries + 1
+            local placeId, jobId = game.PlaceId, game.JobId
+            if sameServer and Rejoin.tries <= 2 and jobId ~= "" then
+                pcall(TeleportService.TeleportToPlaceInstance, TeleportService, placeId, jobId, Player)
+            else
+                pcall(TeleportService.Teleport, TeleportService, placeId, Player)
+            end
+            task.wait(15)
+            Rejoin.queue()
+        end
+    end)
+end
+
+-- A "rejoin" command from the website (handled at once, not behind other commands).
+function Rejoin.command(cid)
+    if Web.doneIds[cid] or cid <= Rejoin.lastId() then -- already done before this join
+        local answer = Web.doneIds[cid] or { id = cid, ok = true, why = "reconnected" }
+        Web.doneIds[cid] = answer
+        table.insert(Web.results, answer)
+        return
+    end
+    if Rejoin.busy then return end
+    pcall(function() writefile(Rejoin.file, tostring(cid)) end)
+    local answer = { id = cid, ok = true, why = "reconnecting" }
+    Web.doneIds[cid] = answer
+    table.insert(Web.results, answer)
+    Web.sentAt = -math.huge -- tell the site now
+    task.spawn(function()
+        local wait = os.clock() + 20
+        repeat task.wait(0.5) until os.clock() > wait or (not Web.busy and #Web.results == 0)
+        Rejoin.go("asked by the website", true)
+    end)
+end
+
+-- The game's error window: kicked, connection lost, server shut down.
+function Rejoin.watch()
+    local function hit(text)
+        if not CFG.RECONNECT or Rejoin.down then return end
+        Rejoin.down = true
+        task.wait(2)
+        Rejoin.go("disconnected (" .. tostring(text) .. ")", false)
+    end
+    pcall(function()
+        GuiService.ErrorMessageChanged:Connect(function(text)
+            if type(text) == "string" and text ~= "" then task.spawn(hit, text) end
+        end)
+    end)
+    pcall(function()
+        local overlay = CoreGui:WaitForChild("RobloxPromptGui", 10):WaitForChild("promptOverlay", 10)
+        overlay.ChildAdded:Connect(function(child)
+            if child.Name == "ErrorPrompt" then
+                task.wait(0.5)
+                local text = "error"
+                pcall(function() text = child:FindFirstChild("ErrorMessage", true).Text end)
+                task.spawn(hit, text)
+            end
+        end)
+    end)
+end
+task.spawn(Rejoin.watch)
 
 local function tick(dt)
     track()
@@ -33498,7 +33452,7 @@ do
     local bottom = 70 + math.ceil(count / 2) * 50 + 2
 
     -- Settings that count for every mode.
-    local quarter = math.floor((W - 20 - 16 - 24) / 4)
+    local quarter = math.floor((W - 20 - 16 - 32) / 5)
     local set = makeCard(Home, 10, bottom, W - 20, 56)
     local function setting(index, title, getText, onClick)
         local x = 8 + (index - 1) * (quarter + 8)
@@ -33514,19 +33468,22 @@ do
     setting(1, "Mode", function()
         return CFG.MODE == "party" and "PARTY" or "SOLO", CFG.MODE == "party" and THEME.green
     end, function() CFG.MODE = CFG.MODE == "party" and "solo" or "party" end)
-    setting(2, "Role in party", function()
+    setting(2, "Party role", function()
         return CFG.ROLE == "guardian" and "GUARDIAN" or "RAIDER",
             CFG.MODE == "party" and (CFG.ROLE == "guardian" and THEME.blue or THEME.gold)
     end, function() CFG.ROLE = CFG.ROLE == "guardian" and "raider" or "guardian" end)
     setting(3, "Efficiency", function()
         return CFG.EFFICIENCY and "ON" or "OFF", CFG.EFFICIENCY and CFG.MODE == "party" and THEME.green
     end, function() CFG.EFFICIENCY = not CFG.EFFICIENCY end)
-    setting(4, "After a reload", function()
+    setting(4, "After reload", function()
         return CFG.RESUME and "RESUME" or "WAIT", CFG.RESUME and THEME.green
     end, function()
         CFG.RESUME = not CFG.RESUME
         if not CFG.RESUME then D.resumeAt = nil end
     end)
+    setting(5, "Disconnect", function()
+        return CFG.RECONNECT and "REJOIN" or "OFF", CFG.RECONNECT and THEME.green
+    end, function() CFG.RECONNECT = not CFG.RECONNECT end)
     bottom = bottom + 64
 
     -- What this session brought in.
@@ -33857,4 +33814,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.11" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.13" or "Auto Raid + Tower V1.3") .. " loaded")
