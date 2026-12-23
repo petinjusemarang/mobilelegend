@@ -1,5 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.10
+-- PIXEL EMPIRE | ALL IN ONE V5.11
+-- V5.11: web trade: the website page Trade sends ticked items of many characters to one target, one
+-- character after the other, through the Swap Dome (Auto Trade V2.2 remote mode). The target places a
+-- filler (a material with an Auto discard rule, else the lowest rarity). Short of Silver FAAN Seals
+-- (2 a swap): a character with many walks to the dome sign and drops what is missing. Trade limit
+-- (15 swaps a pair a day) = that character stops, the site shows "on trade limit", the next one goes.
 -- V5.10: phone: the pages scroll with a finger again (the moved-in windows no longer swallow the touch),
 -- thicker scroll bar on touch screens.
 -- V5.9: the build for the website page Build also carries the free passive and ascendancy points
@@ -45,7 +50,7 @@
 --             ticked materials (never Stat Lock Stone, Radiance Core, Soulmend, Memory Shard /
 --             Splinter), and Rune Fragment -> Rune I -> upgrade every loose rune up to V.
 --             The window is 420 wide (was 380) so 13 tabs fit.
---   Trade   : Auto Trade V2.1 (V4.3): move items between accounts through the Swap Dome
+--   Trade   : Auto Trade V2.2 (V4.3, web trade V5.11): move items between accounts through the Swap Dome
 --             in Town. Both accounts tick what they give and press Start: walk to the dome
 --             (names decide red / blue), enter, place, Ready, Confirm, leave, again for the
 --             next item. One item / stack per side per swap; a side with nothing left places
@@ -113,7 +118,7 @@
 --==============================================================--
 do
     local KEY_URL = ""
-    local VERSION = "All in One V5.10"
+    local VERSION = "All in One V5.11"
     local KEY_FILE, OK_FILE, ID_FILE = "pe_key.txt", "pe_key_ok.txt", "pe_device_id.txt"
     local GRACE = 24 * 3600
 
@@ -306,7 +311,7 @@ do
     end
 end
 
-local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, stopMovers = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
+local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnly = false, holdDoor = nil, acceptInvite = nil, stopMovers = nil, junk = nil, placePanel = nil, claim = nil, userStop = nil, timerRows = nil, fromDirector = false, director = false }
 
 local RaidMod = (function()
 --==============================================================--
@@ -23660,7 +23665,7 @@ end)()
 
 local TradeMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TRADE V2.1  (Swap Dome)
+-- PIXEL EMPIRE | AUTO TRADE V2.2  (Swap Dome)
 -- Moves items between two accounts through the game's Swap Dome in Town
 -- (the two domes north of the fountain, red x1048 y393 and blue x1190 y392).
 -- Same requests as the game's own dome panel:
@@ -23688,6 +23693,12 @@ local TradeMod = (function()
 -- dome by hand (Auto Trade not running) a small window opens beside that panel: type a
 -- name, click the item, type the amount (12000, 12k, 1.5k), Add to dome. Ready and Confirm
 -- stay in the game's panel. X hides it until the next time you enter a dome.
+-- Web trade (V2.2, All in One): the website's Trade page can run this page by itself
+-- (remote mode): a list of items to give (sender) or only fillers (target), the partner
+-- and the dome side come from the site; each item given and the reason it ended
+-- (done, trade limit, no fee, partner gone) go back to the site.
+-- Filler (V2.2): 1 piece of a material that has an Auto discard rule (useless), else the
+-- lowest rarity material, else the lowest rarity gear (not worn, not locked).
 -- What happened is saved in trade_log.txt (the executor's workspace folder).
 --==============================================================--
 
@@ -23748,6 +23759,8 @@ local state = {
     search = "",
     view = nil,                -- the dome state the server sent last
     viewAt = 0,
+    remote = nil,              -- V2.2 web trade: { sender, queue = { { line, kind, uid/id, n, done } }, onLine, onEnd, partnerWait }
+    endKey = nil,              -- the dome's answer key that ended the last run (sd_quota = trade limit)
 }
 
 --==============================================================--
@@ -23884,9 +23897,58 @@ local function bagRows()
     return rows
 end
 
--- The next ticked thing to give, or nil.
+-- V2.2 web trade: the key ("g:<uid>" / "m:<id>") of a queue entry.
+local function entryKey(entry)
+    return entry.kind == "gear" and ("g:" .. tostring(entry.uid)) or ("m:" .. tostring(entry.id))
+end
+
+-- Is this key wanted (ticked, or in the website's list)?
+local function wanted(key)
+    if state.remote then
+        for _, entry in ipairs(state.remote.queue) do
+            if not entry.done and entryKey(entry) == key then return true end
+        end
+        return false
+    end
+    return state.picked[key] == true
+end
+
+-- A queue entry is finished: tell the website (once).
+local function lineResult(entry, ok, why)
+    if entry.done then return end
+    entry.done = true
+    local remote = state.remote
+    if remote and remote.onLine then pcall(remote.onLine, entry.line, ok, why) end
+end
+
+-- The next thing to give, or nil. Remote: the website's list in its order; an entry that
+-- is not in the bag (any more) fails and the next one is taken.
 local function nextRow()
-    for _, row in ipairs(bagRows()) do
+    local rows = bagRows()
+    if state.remote then
+        local byKey = {}
+        for _, row in ipairs(rows) do byKey[row.key] = row end
+        for _, entry in ipairs(state.remote.queue) do
+            if not entry.done then
+                local key = entryKey(entry)
+                local row = byKey[key]
+                if state.bad[key] then
+                    lineResult(entry, false, errText(state.bad[key]))
+                elseif not row then
+                    lineResult(entry, false, "not in the bag (worn, locked, bound or gone)")
+                else
+                    local copy = table.clone(row)
+                    copy.entry = entry
+                    if copy.kind == "mat" and tonumber(entry.n) and entry.n > 0 then
+                        copy.count = math.min(copy.count, math.floor(entry.n))
+                    end
+                    return copy
+                end
+            end
+        end
+        return nil
+    end
+    for _, row in ipairs(rows) do
         if state.picked[row.key] and not state.bad[row.key] then return row end
     end
     return nil
@@ -23894,18 +23956,36 @@ end
 
 local function queueLeft()
     local count = 0
+    if state.remote then
+        for _, entry in ipairs(state.remote.queue) do
+            if not entry.done then count = count + 1 end
+        end
+        return count
+    end
     for _, row in ipairs(bagRows()) do
         if state.picked[row.key] and not state.bad[row.key] then count = count + 1 end
     end
     return count
 end
 
--- The filler: 1 piece of the least useful material (never ticked, never the fee seal).
+-- The filler (V2.2): 1 piece of a material with an Auto discard rule (useless), else the lowest
+-- rarity material, else the lowest rarity gear. Never something to give, never the fee seal.
 local function fillerRow()
     local best, bestScore
     for _, row in ipairs(bagRows()) do
-        if row.kind == "mat" and row.id ~= FEE_ITEM and not state.picked[row.key] and not state.bad[row.key] then
-            local score = (RARITY_ORDER[row.rarity] or 1) * 10 - math.min(row.count, 9999) / 10000
+        if row.id ~= FEE_ITEM and not wanted(row.key) and not state.bad[row.key] then
+            local rank = RARITY_ORDER[row.rarity] or 1
+            local score
+            if row.kind == "mat" then
+                local junk = false
+                if Hooks and Hooks.junk then
+                    local ok, yes = pcall(Hooks.junk, row.id)
+                    junk = ok and yes == true
+                end
+                score = (junk and 0 or 100) + rank * 10 - math.min(row.count, 9999) / 10000
+            else
+                score = 1000 + rank * 10 + math.min(row.enh or 0, 99) / 100
+            end
             if not bestScore or score < bestScore then best, bestScore = row, score end
         end
     end
@@ -23989,7 +24069,7 @@ local function setView(view)
         for id, reason in pairs(view.bad) do
             if type(reason) == "string" then
                 for _, key in ipairs({ "g:" .. tostring(id), "m:" .. tostring(id) }) do
-                    if state.picked[key] and not state.bad[key] then
+                    if wanted(key) and not state.bad[key] then
                         state.bad[key] = reason
                         log("the dome refuses " .. key .. ": " .. errText(reason))
                     end
@@ -24078,12 +24158,31 @@ end
 -- THE TRADE
 --==============================================================--
 
+-- V2.2: why a run ended, for the website: done | limit | fee | gone | stopped | error.
+local function endReason(stage)
+    local key = state.endKey
+    if key == "sd_quota" then return "limit" end
+    if key == "sd_need_fee" then return "fee" end
+    if stage == "Done" then return "done" end
+    if stage == "Partner gone" then return "gone" end
+    if stage == "Stopped" and key == nil and state.stopAsked then return "stopped" end
+    return "error"
+end
+
+local function tellEnd(stage, text)
+    local remote = state.remote
+    if not remote or remote.told then return end
+    remote.told = true
+    if remote.onEnd then pcall(remote.onEnd, endReason(stage), tostring(text), state.endKey) end
+end
+
 local function finish(stage, text)
     state.running = false
     state.session = state.session + 1
     releaseKeys()
     setStatus(stage, text)
     log(stage .. ": " .. text)
+    tellEnd(stage, text)
 end
 
 -- Leaves the dome (an item still placed is taken back first, so nothing is lost).
@@ -24140,7 +24239,7 @@ local function enterDome(mySession)
             log("swapEnter " .. side .. ": " .. errText(answer))
             if key == "sd_quota" or key == "sd_need_level" or key == "sd_need_age" or key == "sd_need_fee"
                 or key == "sd_off" or key == "sd_barred" or key == "sd_bag_full" then
-                return false, errText(answer)
+                return false, errText(answer), key
             end
             if key == "sd_taken" and CONFIG.SIDE == "auto" and partnerName() == "" then
                 side = side == "red" and "blue" or "red"
@@ -24172,9 +24271,11 @@ local function placeNext(partnerPlaced)
     if not ok then
         local key = keyOf(answer)
         log("swapDrop " .. row.name .. ": " .. errText(answer))
+        if key == "sd_quota" then state.endKey = key end
         if kind == "real" and (key == "sd_cant_swap" or key == "err_no_item" or key == "sd_my_bag_full"
             or key == "sd_other_bag_full") then
             state.bad[row.key] = key
+            if row.entry then lineResult(row.entry, false, errText(answer)) end
         end
         return false, errText(answer)
     end
@@ -24211,7 +24312,7 @@ local function oneRound(mySession)
         elseif not them then
             aloneSince = aloneSince or now
             nobodySince = nil
-            local left = CONFIG.PARTNER_WAIT - (now - aloneSince)
+            local left = ((state.remote and state.remote.partnerWait) or CONFIG.PARTNER_WAIT) - (now - aloneSince)
             if left <= 0 then return "gone" end
             setStatus("Waiting for partner", string.format("Nobody in the other dome yet (%ds).", math.ceil(left)))
         elseif not isPartner(them) then
@@ -24265,9 +24366,15 @@ local function run(mySession)
     state.rounds, state.gave, state.fillers, state.bad = 0, 0, 0, {}
     local failures = 0
     while alive(mySession) do
-        local ok, why = enterDome(mySession)
+        -- V2.2 web trade: the sender stops as soon as its list is done (no extra empty round).
+        if state.remote and state.remote.sender and queueLeft() == 0 then
+            leaveDome()
+            return finish("Done", string.format("List done. %d swaps, %d items given.", state.rounds, state.gave))
+        end
+        local ok, why, key = enterDome(mySession)
         if not alive(mySession) then break end
         if not ok then
+            state.endKey = key
             leaveDome()
             return finish("Stopped", why or "Could not enter the dome.")
         end
@@ -24281,8 +24388,12 @@ local function run(mySession)
                 state.fillers = state.fillers + 1
             elseif placed then
                 state.gave = state.gave + 1
-                state.picked[placed.row.key] = nil
-                saveSettings()
+                if placed.row.entry then
+                    lineResult(placed.row.entry, true, placed.row.kind == "mat" and ("x" .. placed.row.count) or nil)
+                else
+                    state.picked[placed.row.key] = nil
+                    saveSettings()
+                end
             end
             log(string.format("swap %d done (%s)", state.rounds, placed and placed.row.name or "?"))
             setStatus("Swapped", string.format("Swap %d done. Going again.", state.rounds))
@@ -24303,6 +24414,9 @@ local function run(mySession)
             log("round failed: " .. tostring(text))
             setStatus("Retrying", tostring(text))
             leaveDome()
+            if state.endKey == "sd_quota" then
+                return finish("Stopped", "Trade limit for today: " .. tostring(text))
+            end
             if failures >= 3 then
                 return finish("Stopped", "Failed 3 times in a row: " .. tostring(text))
             end
@@ -24315,9 +24429,11 @@ local function stop(text)
     if not state.running then return end
     state.running = false
     state.session = state.session + 1
+    state.stopAsked = true
     releaseKeys()
     setStatus("Stopped", text or "Stopped.")
     log("stopped: " .. tostring(text))
+    tellEnd("Stopped", text or "Stopped.")
     task.spawn(function() pcall(leaveDome) end)
 end
 
@@ -24329,6 +24445,7 @@ local function start()
     end
     -- All in One: nothing else may walk while trading.
     if Hooks and Hooks.stopMovers then pcall(Hooks.stopMovers, "Trade started.") end
+    state.remote, state.endKey, state.stopAsked = nil, nil, false
     state.running = true
     state.session = state.session + 1
     local mySession = state.session
@@ -24343,6 +24460,47 @@ local function start()
             end
         end
     end)
+end
+
+-- V2.2 web trade (All in One Director): run one trade the website asked for.
+-- opts = { partner = Roblox name, side = "red"/"blue", sender = true/false,
+--          queue = { { line, kind = "gear"/"mat", uid or id, n } }, partnerWait = seconds,
+--          onLine(line, ok, why), onEnd(reason, text, key) }
+-- The Director has already stopped what walks, so nothing else is stopped here.
+local function remoteStart(opts)
+    if state.running then return false, "a trade is already running" end
+    if type(opts) ~= "table" or type(opts.partner) ~= "string" or opts.partner == "" then return false, "no partner" end
+    local queue = {}
+    for _, entry in ipairs(type(opts.queue) == "table" and opts.queue or {}) do
+        if type(entry) == "table" and (entry.kind == "gear" or entry.kind == "mat") then
+            table.insert(queue, { line = entry.line, kind = entry.kind, uid = entry.uid, id = entry.id,
+                n = tonumber(entry.n), done = false })
+        end
+    end
+    CONFIG.PARTNER = opts.partner
+    CONFIG.SIDE = (opts.side == "red" or opts.side == "blue") and opts.side or "auto"
+    CONFIG.FILLER = true
+    state.remote = { sender = opts.sender == true, queue = queue, onLine = opts.onLine, onEnd = opts.onEnd,
+        partnerWait = tonumber(opts.partnerWait) or 180, told = false }
+    state.endKey, state.stopAsked = nil, false
+    state.running = true
+    state.session = state.session + 1
+    local mySession = state.session
+    log(string.format("web trade: %s, partner %s, %s dome, %d to give", opts.sender and "sender" or "target",
+        opts.partner, mySide(), #queue))
+    task.spawn(function()
+        local ok, problem = pcall(run, mySession)
+        if not ok then
+            log("error: " .. tostring(problem))
+            if state.session == mySession then
+                finish("Error", tostring(problem))
+                pcall(leaveDome)
+            end
+        end
+        -- run() may end by a Stop without finish(): the website still hears about it.
+        tellEnd(state.stage, state.status)
+    end)
+    return true
 end
 
 --==============================================================--
@@ -24966,10 +25124,14 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Trade V2.1 module loaded")
+print("[Pixel Empire] Auto Trade V2.2 module loaded")
 
 return {
     running = function() return state.running end,
+    -- V5.11 web trade (website page Trade): the Director runs one trade the site asked for.
+    remote = remoteStart,
+    remoteStop = function(text) stop(text or "Stopped by the website.") end,
+    status = function() return state.stage, state.status end,
     -- V5.5: started by the page's Start at the top (its own Start sits below the list).
     start = function()
         CONFIG.PARTNER = UI.partner.Text:gsub("^%s+", ""):gsub("%s+$", "")
@@ -30702,6 +30864,9 @@ local Web = { busy = false, sentAt = -math.huge, itemsAt = -math.huge, itemsSig 
     known = {}, failures = 0, EVERY = 30, ITEMS_EVERY = 600,
     iconQueue = {}, iconDone = {}, iconAt = 0, ICON_EVERY = 4, ICON_BATCH = 15 }
 Web.sentAt = os.clock() - Web.EVERY + 6 -- first report a few seconds after loading
+-- V5.11 web trade (see WEB TRADE below); declared here so the salvage and discard steps can see it.
+local Trade = { wanted = false, at = -math.huge, busy = false, key = nil, worker = false, was = nil,
+    results = {}, ends = {}, status = "", failures = 0, FAST = 3, SLOW = 10 }
 do
     local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
     pcall(function() Web.ItemUtil = require(Shared:WaitForChild("ItemUtil", 5)) end)
@@ -31395,7 +31560,7 @@ end
 function Web.discardStep()
     local now = os.clock()
     if Web.discardBusy or D.dry or now - Web.discardAt < 60 or not Web.discard or Web.discard.count == 0 then return end
-    if isRunning(ExtraMods.trade) then return end
+    if isRunning(ExtraMods.trade) or Trade.key then return end
     Web.discardAt = now
     local list = Web.discardList()
     if #list == 0 then return end
@@ -31630,7 +31795,7 @@ end
 
 -- Called from tick.
 function Web.salvageStep()
-    if Web.salvageBusy or #Web.salvage == 0 or D.dry then return end
+    if Web.salvageBusy or #Web.salvage == 0 or D.dry or Trade.key then return end
     local now = os.clock()
     if Web.salvageWalk then
         if baseZone() ~= SMITH.zone or Me.dead or gateOpen() or now - Web.salvageAt < 20 then return end
@@ -31658,6 +31823,328 @@ function Web.salvageStep()
             log("website: salvage error: " .. tostring(problem))
         end
         Web.salvageBusy = false
+    end)
+end
+
+--------------------------------------------------------------------
+-- WEB TRADE (V5.11, website page Trade, supabase/015_trade.sql)
+-- The site keeps the plan (which characters give which items to one target, in order) and
+-- hands each character its part on WEB_URL/api/trade:
+--   sender : walk to its dome in Town, Auto Trade remote mode with the list, partner = target
+--   target : the same with an empty list (fillers only), partner = the sender of now
+--   give   : walk to the dome sign, wait for the partner, drop n Silver FAAN Seals at its feet
+--   take   : walk to the dome sign, wait until n more Silver FAAN Seals are in the bag
+--   wait   : stand at the dome sign (the trade needs us soon)
+--   none   : what walked before the trade starts again
+-- A report answer with trade = true makes the script ask every 10 s; with a part every 3 s.
+-- Each item given (results) and how a part ended (ends) go back with the next ask.
+--------------------------------------------------------------------
+
+do
+    local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+    pcall(function() Trade.Dome = require(Shared.Config.SwapDome) end)
+    pcall(function() Trade.Entities = require(Client:WaitForChild("Entities", 5)) end)
+end
+Trade.FEE = (Trade.Dome and Trade.Dome.FEE_ITEM) or "FaanF3"
+
+-- Auto Trade's filler: a material with an Auto discard rule counts as useless.
+Hooks.junk = function(id)
+    return Web.discard ~= nil and Web.discard.mat[id] ~= nil
+end
+
+function Trade.seals()
+    local data = Store.data
+    return math.floor(tonumber(type(data) == "table" and type(data.mats) == "table" and data.mats[Trade.FEE]) or 0)
+end
+
+function Trade.alive(role) return Trade.key ~= nil and Trade.key == role.key end
+
+function Trade.say(text)
+    Trade.status = text
+    D.paused = "Web trade: " .. text
+end
+
+-- How a part ended; sent with the next ask (soon).
+function Trade.finish(role, reason, text)
+    table.insert(Trade.ends, { key = role.key, reason = reason, text = text and tostring(text):sub(1, 200) or nil })
+    log(string.format("web trade: %s part ended: %s%s", tostring(role.kind), reason, text and (" (" .. tostring(text) .. ")") or ""))
+    Trade.at = -math.huge
+end
+
+-- Where a player view stands (the newest movement sample, else its spot).
+function Trade.viewAt(view)
+    local sample = view.samples and view.samples[#view.samples]
+    if sample then return tonumber(sample[2]), tonumber(sample[3]) end
+    return tonumber(view.x), tonumber(view.y)
+end
+
+function Trade.findPlayer(userId)
+    local entities = Trade.Entities
+    if not entities then return nil end
+    for id, view in pairs(entities.views or {}) do
+        if type(view) == "table" and view.kind == "player" and not view.isLocal and id ~= entities.localId
+            and tonumber(view.uid) == tonumber(userId) then
+            return view
+        end
+    end
+    return nil
+end
+
+-- To (x, y) in Town from any map (the Sea page's errand: fountain, gates, Waystone).
+function Trade.goTown(role, x, y, reach)
+    local sea = ExtraMods.sea
+    local deadline = os.clock() + 300
+    local why = "too long on the way"
+    while os.clock() < deadline do
+        if not Trade.alive(role) then why = "cancelled" break end
+        if Me.dead then
+            Trade.say("dead, waiting for the respawn")
+            task.wait(1)
+        elseif sea and sea.goTo then
+            local ok, there, problem = pcall(sea.goTo, "Town", x, y, reach)
+            if not ok then why = tostring(there) break end
+            if there == nil then why = tostring(problem) break end
+            if there then
+                pcall(sea.halt)
+                return true
+            end
+        elseif baseZone() == "Town" then
+            local ok, there = pcall(TowerMod.walk, x, y, reach)
+            if not ok then why = tostring(there) break end
+            if there then
+                pcall(TowerMod.halt)
+                return true
+            end
+        else
+            why = "not in Town and no Sea page to travel"
+            break
+        end
+        task.wait(0.05)
+    end
+    if sea and sea.halt then pcall(sea.halt) end
+    pcall(TowerMod.halt)
+    return false, why
+end
+
+function Trade.signSpot()
+    local dome = Trade.Dome
+    if dome and dome.SIGN then return dome.SIGN.x, dome.SIGN.y + 18 end
+    return 1119, 420
+end
+
+-- One part, in its own thread.
+function Trade.run(role)
+    if not Trade.was then
+        Trade.was = pauseMovers("Web trade", "Trading from the website.")
+        log("web trade: joined (what ran stops until the trade no longer needs us)")
+    end
+    local kind = role.kind
+    local partner = type(role.partner) == "table" and role.partner or {}
+    local partnerName = tostring(partner.display or partner.name or "?")
+    local dome = Trade.Dome
+    if not dome then return Trade.finish(role, "error", "no Swap Dome config in the game") end
+
+    local x, y, reach
+    if kind == "sender" or kind == "target" then
+        local side = (role.side == "red" or role.side == "blue") and role.side or "red"
+        x, y, reach = dome.DOMES[side].x, dome.DOMES[side].y + (dome.EXIT_DY or 25), 20
+    else
+        x, y = Trade.signSpot()
+        reach = 8
+    end
+    Trade.say(kind == "wait" and "going to Town (the trade needs us soon)" or ("going to Town for the " .. kind .. " part"))
+    local there, why = Trade.goTown(role, x, y, reach)
+    if not Trade.alive(role) then return end
+    if not there then return Trade.finish(role, "error", "could not reach the Swap Dome: " .. tostring(why)) end
+
+    if kind == "wait" then
+        while Trade.alive(role) do
+            Trade.say(role.text or "waiting for its turn")
+            task.wait(0.5)
+        end
+        return
+    end
+
+    if kind == "sender" or kind == "target" then
+        local trade = ExtraMods.trade
+        if not trade or not trade.remote then return Trade.finish(role, "error", "no Trade page in this script") end
+        local queue = {}
+        for _, line in ipairs(type(role.lines) == "table" and role.lines or {}) do
+            if type(line) == "table" and (line.kind == "gear" or line.kind == "mat") then
+                table.insert(queue, { line = line.id, kind = line.kind, uid = line.kind == "gear" and line.uid or nil,
+                    id = line.kind == "mat" and line.uid or nil, n = tonumber(line.n) })
+            end
+        end
+        local ended
+        local ok, problem = trade.remote({
+            partner = tostring(partner.name or ""), side = role.side, sender = kind == "sender", queue = queue,
+            partnerWait = tonumber(role.wait) or 240,
+            onLine = function(line, good, text)
+                table.insert(Trade.results, { line = line, ok = good == true, why = text and tostring(text):sub(1, 200) or nil })
+                Trade.at = math.min(Trade.at, os.clock() - Trade.FAST + 0.5)
+            end,
+            onEnd = function(reason, text) ended = { reason, text } end,
+        })
+        if not ok then return Trade.finish(role, "error", problem) end
+        while Trade.alive(role) and not ended do
+            local _, text = pcall(trade.status)
+            Trade.say(string.format("%s %s: %s", kind == "sender" and "giving to" or "taking from", partnerName, tostring(text or "")))
+            task.wait(0.3)
+        end
+        if not Trade.alive(role) then
+            if not ended then pcall(trade.remoteStop, "The website changed the plan.") end
+            return
+        end
+        return Trade.finish(role, ended[1], ended[2])
+    end
+
+    if kind == "give" then
+        local n = math.floor(tonumber(role.n) or 0)
+        if n <= 0 then return Trade.finish(role, "done", "nothing to give") end
+        local deadline, view = os.clock() + 240, nil
+        while Trade.alive(role) and os.clock() < deadline do
+            view = Trade.findPlayer(partner.id)
+            local px, py = tonumber(Me.x), tonumber(Me.y)
+            local vx, vy
+            if view then vx, vy = Trade.viewAt(view) end
+            if px and vx and (vx - px) ^ 2 + (vy - py) ^ 2 <= 12 * 12 then break end
+            view = nil
+            Trade.say(string.format("waiting for %s at the dome sign to give %d Silver FAAN", partnerName, n))
+            task.wait(0.3)
+        end
+        if not Trade.alive(role) then return end
+        if not view then return Trade.finish(role, "error", partnerName .. " did not come to the dome sign") end
+        if Trade.seals() < n then return Trade.finish(role, "error", "only " .. Trade.seals() .. " Silver FAAN left") end
+        Trade.say(string.format("dropping %d Silver FAAN for %s", n, partnerName))
+        local before = Trade.seals()
+        local vx, vy = Trade.viewAt(view)
+        pcall(Store.act, "tossItem", { id = Trade.FEE, n = n, tx = vx, ty = vy })
+        local wait = os.clock() + 2
+        while os.clock() < wait and before - Trade.seals() < n do task.wait(0.1) end
+        -- The game may drop only one piece per request: the rest one by one.
+        local tries = 0
+        while Trade.alive(role) and before - Trade.seals() < n and tries < n + 5 do
+            tries = tries + 1
+            view = Trade.findPlayer(partner.id) or view
+            vx, vy = Trade.viewAt(view)
+            pcall(Store.act, "tossItem", { id = Trade.FEE, n = 1, tx = vx, ty = vy })
+            task.wait(0.45)
+        end
+        local dropped = before - Trade.seals()
+        log(string.format("web trade: dropped %d Silver FAAN for %s", dropped, partnerName))
+        return Trade.finish(role, dropped >= n and "done" or "error", string.format("dropped %d of %d", dropped, n))
+    end
+
+    if kind == "take" then
+        local n = math.floor(tonumber(role.n) or 0)
+        local start = Trade.seals()
+        local deadline = os.clock() + 300
+        while Trade.alive(role) and os.clock() < deadline do
+            local got = Trade.seals() - start
+            if got >= n then return Trade.finish(role, "done", "got " .. got) end
+            -- Stay on the spot: the drops land at our feet and are picked up by walking near.
+            local sx, sy = Trade.signSpot()
+            if (tonumber(Me.x) or sx) and ((tonumber(Me.x) or sx) - sx) ^ 2 + ((tonumber(Me.y) or sy) - sy) ^ 2 > 10 * 10 then
+                pcall(TowerMod.walk, sx, sy, 6)
+            else
+                pcall(TowerMod.halt)
+            end
+            Trade.say(string.format("at the dome sign, waiting for %d Silver FAAN from %s (got %d)", n, partnerName, got))
+            task.wait(0.3)
+        end
+        pcall(TowerMod.halt)
+        if not Trade.alive(role) then return end
+        return Trade.finish(role, "error", string.format("got %d of %d Silver FAAN", Trade.seals() - start, n))
+    end
+
+    return Trade.finish(role, "error", "unknown part " .. tostring(kind))
+end
+
+-- Back to what ran before the trade (once nothing is asked of us any more).
+function Trade.release()
+    local wait = os.clock() + 30
+    while Trade.worker and os.clock() < wait do task.wait(0.2) end
+    if Trade.key or not Trade.was then return end
+    local was = Trade.was
+    Trade.was, Trade.status = nil, ""
+    log("web trade: our part is over, starting again what ran before")
+    resumeMovers(was)
+end
+
+function Trade.work(role)
+    local wait = os.clock() + 30
+    while Trade.worker and os.clock() < wait do task.wait(0.2) end
+    if not Trade.alive(role) then return end
+    Trade.worker = true
+    local ok, problem = pcall(Trade.run, role)
+    if not ok then
+        log("web trade error: " .. tostring(problem))
+        if Trade.alive(role) then Trade.finish(role, "error", tostring(problem)) end
+    end
+    Trade.worker = false
+end
+
+-- A new part from the site (role.key changes) stops the old one first.
+function Trade.apply(role)
+    local key = type(role) == "table" and type(role.key) == "string" and role.key ~= "" and role.key or nil
+    if key == Trade.key then return end
+    local old = Trade.key
+    Trade.key = key
+    if old and isRunning(ExtraMods.trade) then pcall(ExtraMods.trade.remoteStop, "The website changed the plan.") end
+    if key then
+        log(string.format("web trade: part %s (%s)", tostring(role.kind), key))
+        task.spawn(Trade.work, role)
+    else
+        task.spawn(Trade.release)
+    end
+end
+
+function Trade.step()
+    if Trade.busy then return end
+    local pending = #Trade.results > 0 or #Trade.ends > 0
+    if not (Trade.wanted or Trade.key or pending or Trade.was) then return end
+    local now = os.clock()
+    if now - Trade.at < ((Trade.key or pending) and Trade.FAST or Trade.SLOW) then return end
+    local url, key = Web.link()
+    local send = request or http_request or (type(http) == "table" and http.request)
+    if not url or type(send) ~= "function" then return end
+    Trade.at = now
+    local body = {
+        player = { id = Player.UserId, name = Player.Name, display = Player.DisplayName },
+        seals = Trade.seals(), zone = baseZone(), key = Trade.key, working = Trade.worker, status = Trade.status,
+        results = table.clone(Trade.results), ends = table.clone(Trade.ends),
+    }
+    local ok, json = pcall(HttpService.JSONEncode, HttpService, body)
+    if not ok then return end
+    Trade.busy = true
+    task.spawn(function()
+        local fine, answer = pcall(send, {
+            Url = url .. "/api/trade", Method = "POST",
+            Headers = { ["Content-Type"] = "application/json", ["x-agent-key"] = key },
+            Body = json,
+        })
+        local code = fine and type(answer) == "table" and tonumber(answer.StatusCode) or 0
+        if code >= 200 and code < 300 then
+            Trade.failures = 0
+            local sent = {}
+            for _, entry in ipairs(body.results) do sent[entry] = true end
+            for _, entry in ipairs(body.ends) do sent[entry] = true end
+            for index = #Trade.results, 1, -1 do if sent[Trade.results[index]] then table.remove(Trade.results, index) end end
+            for index = #Trade.ends, 1, -1 do if sent[Trade.ends[index]] then table.remove(Trade.ends, index) end end
+            local read, reply = pcall(HttpService.JSONDecode, HttpService, tostring(answer.Body or ""))
+            if read and type(reply) == "table" then
+                Trade.wanted = reply.active == true
+                local applied, problem = pcall(Trade.apply, reply.role)
+                if not applied then log("web trade apply error: " .. tostring(problem)) end
+            end
+        else
+            Trade.failures = Trade.failures + 1
+            if Trade.failures == 1 or Trade.failures % 20 == 0 then
+                log(string.format("web trade: ask refused (code %d)%s", code,
+                    code == 404 and ", the site has no /api/trade yet (deploy it)" or ""))
+            end
+        end
+        Trade.busy = false
     end)
 end
 
@@ -31818,6 +32305,8 @@ function Web.step()
             if read and type(reply) == "table" and type(reply.discard) == "table" then
                 Web.setDiscard(reply.discard)
             end
+            -- V5.11: a web trade runs on the site: ask /api/trade for this character's part.
+            if read and type(reply) == "table" then Trade.wanted = reply.trade == true end
             if read and type(reply) == "table" and type(reply.needIcons) == "table" then
                 for _, name in ipairs(reply.needIcons) do
                     if type(name) == "string" and not Web.iconDone[name] then Web.iconQueue[name] = true end
@@ -32351,6 +32840,11 @@ local function tick(dt)
     if not cut and not D.iconWarned then
         D.iconWarned = true
         log("website icon error: " .. tostring(problem2))
+    end
+    local traded, problem9 = pcall(Trade.step)
+    if not traded and not D.tradeWarned then
+        D.tradeWarned = true
+        log("web trade error: " .. tostring(problem9))
     end
     local shopped, problem7 = pcall(Shop.step)
     if not shopped and not D.shopWarned then
@@ -33363,4 +33857,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.10" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.11" or "Auto Raid + Tower V1.3") .. " loaded")
