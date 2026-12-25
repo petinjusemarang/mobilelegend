@@ -25953,7 +25953,7 @@ local CONFIG = {
     RELEASE = { "Common", "Uncommon", "Rare", "Epic" },
     JACKPOT = { PetChronicleGriffin = true, PetPatchworkPaintedBunting = true }, -- + every GOD pet
     HATCH_GAP = 0.6,
-    BUY = false,               -- V1.1: buy eggs at the Egg Vendor up to the daily limit
+    BUY = true,                -- V1.1: buy eggs at the Egg Vendor up to the daily limit (on by default)
     BUY_POOLS = { EG02 = true, EG06 = true, DG01 = true },
     KEEP_GOLD = 0,
     KEEP_STEP = 1000000,
