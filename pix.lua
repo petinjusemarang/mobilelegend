@@ -1,5 +1,11 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.13
+-- PIXEL EMPIRE | ALL IN ONE V5.15
+-- V5.15: Auto Shop V1.1, Shop page switch "Buy" (also on the website, Control page): walks to the
+-- Egg Vendor in Roman Port and buys + hatches the ticked eggs up to the daily limit (5 each, 15
+-- with VIP): Starlight 10k gold, Feather 200k gold, Thousand Sky 5 Silver FAAN. Keep gold is kept.
+-- V5.14: AFK Farm V2.8, AFK page switch "Statlock bosses": while AFK farming (spot SUNKEN or MAP)
+-- it also kills every boss and mini-boss of the whole map once 2+ are up, then farms on. Outer Port
+-- and Sunken only with Auto boss ON or PORT. The Mine tab's switch is unchanged.
 -- V5.13: Reconnect. Website page Control, button Reconnect (one character or a whole group): the
 -- account leaves and joins the same server again. Home switch "Disconnect" REJOIN (default): kicked
 -- or the connection lost = it joins again by itself, every 15 s until it works. The script runs again
@@ -21,7 +27,7 @@
 -- it changes and at least every 15 minutes.
 -- V5.7: Auto Mine V1.6, Mine page "Pick rocks" STONE 3-2-1: Bond Stone III rocks first, none up =
 -- Stone II, none = Stone I, no stone rock = the best ore.
--- V5.6: AFK Farm V2.7, AFK spot MAP: pick a map on the AFK page ("Farm map" < name >, switch
+-- V5.6: AFK Farm V2.8, AFK spot MAP: pick a map on the AFK page ("Farm map" < name >, switch
 -- Bosses / No boss) and press Start: it walks there and kills every monster on that map,
 -- the nearest first; nothing in sight = it walks the map to find more. No sea trips then.
 -- V5.5: Mine cave V1.4, focus sets: on the website page Mine choose GOD outfits; the pickaxe
@@ -44,7 +50,7 @@
 --   Raid    : Auto Raid V15.1        Tower   : Auto Tower V1.3
 --             (V15.0: Raid tab switches "Join splinters" + "Open gates": Memory Shards)
 --             (V15.1: Raid / Auto started on any map first goes back to Town and gate 1)
---   AFK     : AFK Farm V2.7          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
+--   AFK     : AFK Farm V2.8          Sea     : Sea Boss Farm V2.4 (+ ritual, mining, dodge, Safe Zones, Rahu)
 --   Mine    : Auto Mine V1.6         Forge   : Auto Reforge V1.0
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
 --              of the whole map; Outer Port/Sunken/sea only with "Dangerous areas")
@@ -6608,7 +6614,7 @@ end)()
 
 local AfkMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.7
+-- PIXEL EMPIRE | AFK FARM + BOSS ROUTE V2.8
 -- Farms monsters at one spot in Sunken Ruins and walks the boss route when
 -- enough maps have a living boss.
 --
@@ -6676,6 +6682,13 @@ local AfkMod = (function()
 -- too with the switch "Bosses" ON (fought from range with dodging, like the boss route);
 -- one that kills you is left alone for 20 minutes. No boss timers, no tours in this mode.
 --
+-- V2.8: switch "Statlock bosses" on this window. ON: while AFK farming (spot SUNKEN or MAP) it
+-- also makes the statlock trip of the Mine tab: once 2+ bosses/mini-bosses of the whole map are
+-- up (or 1 and nothing else due soon), it reads the timers at Leefaan, kills them all, and goes
+-- back to farming. Outer Port and Sunken are on these trips when Auto boss is ON or PORT (this
+-- character fights there anyway); with OFF or EASY they are left out. Not at spot AURELIAN,
+-- not during a boss tour or a fight. The Mine tab's own switch is unchanged.
+--
 -- What happened is saved in farm_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid script: both press the walk keys.
 --==============================================================--
@@ -6710,6 +6723,7 @@ local CONFIG = {
     SPOT = "sunken",
     FARM_MAP = "W1",           -- AFK spot MAP (V2.7): the map whose monsters are killed
     MAP_BOSSES = true,         -- AFK spot MAP: bosses and mini-bosses too
+    STATLOCK = false,          -- V2.8: statlock trips while AFK farming (switch "Statlock bosses")
     MOB_RANGE = 45,            -- AFK spot MAP: stand this close to a monster
     MOB_STALL = 20,            -- AFK spot MAP: monster loses no health this long: skip it
     MOB_SKIP = 120,            -- for this many seconds
@@ -6812,11 +6826,17 @@ local STAT_RISKY = { RP1 = true, RP2 = true }
 local StatOpts = {
     danger = function() return Hooks.statDanger ~= nil and Hooks.statDanger() == true end,
 }
-local function statDanger() return StatOpts ~= nil and StatOpts.danger() == true end
+local Stat -- below
+-- V2.8: a trip started by the AFK Farm itself takes Outer Port and Sunken along when this
+-- character already fights there (Auto boss ON or PORT); one from the Mine tab asks the Mine tab.
+local function statDanger()
+    if Stat.afk then return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY end
+    return StatOpts ~= nil and StatOpts.danger() == true
+end
 local STAT = setmetatable({}, { __index = function(_, zone)
     return STAT_SAFE[zone] or (statDanger() and STAT_RISKY[zone]) or nil
 end })
-local Stat = { trip = false, done = false, why = "", checkAt = 0, startedAt = 0, phase = nil, info = "" }
+Stat = { trip = false, done = false, why = "", checkAt = 0, startedAt = 0, phase = nil, info = "", afk = false }
 -- All in One only: { get, set } for the trips to the sea bosses (Tidegrave
 -- Caverns, Aurelian Reef). Filled in by the build; the window then shows a switch.
 local SeaLink = {
@@ -6853,6 +6873,7 @@ function Settings.load()
         if saved.spot == "sunken" or saved.spot == "aurelian" or saved.spot == "map" then CONFIG.SPOT = saved.spot end
         if type(saved.farmMap) == "string" and MAP_NAMES[saved.farmMap] then CONFIG.FARM_MAP = saved.farmMap end
         if type(saved.mapBosses) == "boolean" then CONFIG.MAP_BOSSES = saved.mapBosses end
+        if type(saved.statlock) == "boolean" then CONFIG.STATLOCK = saved.statlock end
         if tonumber(saved.minMaps) then
             CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
         end
@@ -6863,7 +6884,8 @@ function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
             autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, portOnly = CONFIG.PORT_ONLY, minMaps = CONFIG.MIN_MAPS,
-            spot = CONFIG.SPOT, farmMap = CONFIG.FARM_MAP, mapBosses = CONFIG.MAP_BOSSES }))
+            spot = CONFIG.SPOT, farmMap = CONFIG.FARM_MAP, mapBosses = CONFIG.MAP_BOSSES,
+            statlock = CONFIG.STATLOCK }))
     end)
 end
 
@@ -8873,6 +8895,12 @@ function Stat.finish(why)
     Dodge.clear()
     Dodge.enabled = false
     releaseKeys()
+    if Stat.afk then -- V2.8: started by the AFK Farm: back to farming, the loop goes on
+        Stat.afk = false
+        Hunt.atSpot = false
+        setStatus("Statlock trip done", why .. " Back to farming.")
+        return
+    end
     -- The loop stops here; the Director starts the mining again.
     running, touring = false, false
     session = session + 1
@@ -9338,6 +9366,19 @@ local function step()
         return
     end
 
+    -- V2.8: switch "Statlock bosses": a statlock trip between fights, not during a boss tour.
+    if CONFIG.STATLOCK and not touring and not Hunt.target and not Hunt.lootUntil
+        and not (CONFIG.SPOT == "map" and MapFarm.target) then
+        Stat.afk = true -- Stat.wants counts Outer Port / Sunken by the AFK rule
+        local want, why = Stat.wants()
+        if want then
+            Log.add("statlock (AFK switch): " .. tostring(why))
+            Stat.start()
+            return
+        end
+        Stat.afk = false
+    end
+
     if CONFIG.SPOT == "map" then
         MapFarm.step(zone)
         return
@@ -9422,6 +9463,7 @@ local function stopFarm()
         Stat.trip, Stat.phase = false, nil
         Stat.checkAt = math.max(Stat.checkAt, os.clock() + STAT_RECHECK)
     end
+    Stat.afk = false
     running, touring = false, false
     session = session + 1
     Dodge.enabled = false
@@ -9434,6 +9476,7 @@ local function startFarm(trip)
     if running then return end
     if Hooks.claim then Hooks.claim("afk") end
     -- "statlock" (All in One, from the Director while mining): only the statlock trip.
+    Stat.afk = false
     if trip == "statlock" then Stat.start() else Stat.trip = false end
     -- Spot AURELIAN: the Sea page stands at the reef spot and fights the sea bosses.
     if aurelian() and not Stat.trip then
@@ -9506,7 +9549,8 @@ local HEADER_HEIGHT = 40
 local SEA_ROW = SeaLink and 42 or 0 -- the switch for the sea bosses
 local SPOT_ROW = 42 -- the switch SUNKEN / MAP (/ AURELIAN with the Sea page)
 local MAP_ROW = 42 -- V2.7: the map for spot MAP + its Bosses switch
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + MAP_ROW + 42 + 10
+local STAT_ROW = 42 -- V2.8: the switch "Statlock bosses"
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -9801,7 +9845,39 @@ do
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- V2.8: statlock trips (every boss and mini-boss of the whole map) while AFK farming.
+do
+    local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW, WINDOW_WIDTH - 20, 34)
+    makeText(card, "Statlock bosses", 12, 2, 186, 16, 12, THEME.text)
+    UI.statInfo = makeText(card, "", 12, 17, 180, 14, 10, THEME.muted)
+    UI.statInfo.TextTruncate = Enum.TextTruncate.AtEnd
+    local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
+    local function show()
+        switch.Text = CONFIG.STATLOCK and "ON" or "OFF"
+        switch.BackgroundColor3 = CONFIG.STATLOCK and THEME.green or THEME.line
+        switch.TextColor3 = CONFIG.STATLOCK and THEME.goldText or THEME.text
+    end
+    show()
+    switch.MouseButton1Click:Connect(function()
+        CONFIG.STATLOCK = not CONFIG.STATLOCK
+        Log.add("statlock bosses (AFK) " .. (CONFIG.STATLOCK and "on" or "off"))
+        show()
+        Settings.save()
+    end)
+    task.spawn(function()
+        while UI.statInfo and UI.statInfo.Parent do
+            local text = "Every boss + mini, then farms on"
+            if CONFIG.STATLOCK then
+                local ok, info = pcall(Stat.status)
+                if ok and info then text = info end
+            end
+            UI.statInfo.Text = text
+            task.wait(1)
+        end
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running or seaAfkOn() then
         if Hooks.userStop then Hooks.userStop("afk") end
@@ -9958,7 +10034,7 @@ Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
 -- The Mine tab shows the statlock timers under its switch.
 Hooks.statStatus = function() return Stat.status() end
 Hooks.statNeedRead = function() return Timer.updatedAt == nil end
-print("[Pixel Empire] AFK Farm V2.7 module loaded")
+print("[Pixel Empire] AFK Farm V2.8 module loaded")
 
 return {
     start = startFarm,
@@ -25813,7 +25889,7 @@ end)()
 
 local ShopMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO SHOP V1.0  (Pearl -> FAAN, Wayfarer, Eggs)
+-- PIXEL EMPIRE | AUTO SHOP V1.1  (Pearl -> FAAN, Wayfarer, Eggs, Egg buying)
 -- PEARL: Nymphaeum Moon Pearl (17 smelt points) is smelted at the Smelter in Roman Port
 --   (x 372 y 676) as soon as you hold PEARL_TRIGGER (5000) of them, then again and again
 --   until less than one full smelt is left. One smelt = 211 pearls = 3587 points = 49.8 %,
@@ -25830,6 +25906,13 @@ local ShopMod = (function()
 --   is set so Common, Uncommon, Rare and Epic are released by the game at once; Legendary
 --   and God are always kept. GOD pets, Chronicle Griffin and Patchwork Painted Bunting are
 --   "jackpots" (the website shows them).
+-- BUY EGGS (V1.1, switch "Buy"): walks to the Egg Vendor (Roman Port x 380 y 946) and buys the
+--   ticked eggs up to the game's daily limit (5 of each a day, 15 with VIP): Starlight 10,000
+--   gold, Feather 200,000 gold, Thousand Sky 5 Silver FAAN each. Same request as the game's
+--   "Buy & Hatch" buttons (eggBuyMany 10 at a time, eggBuy for the rest): they hatch at once,
+--   the release filter above applies. Default ticked: all three. Not while eggs of
+--   that kind are still in the bag (the game would open those first), nor with a full stable.
+--   "Keep gold" is never spent.
 -- In the All in One script the Director walks there (Sea page path finder) while AFK Farm,
 -- Sea bosses, Mining or nothing runs, and starts again what ran. Never during Auto (raid /
 -- Tower), Raid, Tower, Rahu or Trade. Alone this script only works where you stand.
@@ -25870,11 +25953,14 @@ local CONFIG = {
     RELEASE = { "Common", "Uncommon", "Rare", "Epic" },
     JACKPOT = { PetChronicleGriffin = true, PetPatchworkPaintedBunting = true }, -- + every GOD pet
     HATCH_GAP = 0.6,
+    BUY = false,               -- V1.1: buy eggs at the Egg Vendor up to the daily limit
+    BUY_POOLS = { EG02 = true, EG06 = true, DG01 = true },
     KEEP_GOLD = 0,
     KEEP_STEP = 1000000,
     KEEP_MAX = 500000000,
     SMELTER = { zone = "RPT", x = 372, y = 676, reach = 70 },
     WAYFARER = { zone = "RPT", x = 290, y = 600, reach = 70 },
+    EGG_VENDOR = { zone = "RPT", x = 380, y = 946, reach = 70 },
 }
 
 --==============================================================--
@@ -25936,7 +26022,7 @@ function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
         local saved = HttpService:JSONDecode(readfile(Settings.file))
-        for _, key in ipairs({ "PEARL", "SHOP", "EGGS" }) do
+        for _, key in ipairs({ "PEARL", "SHOP", "EGGS", "BUY" }) do
             if type(saved[key]) == "boolean" then CONFIG[key] = saved[key] end
         end
         for _, key in ipairs({ "PEARL_TRIGGER", "PEARL_GOLD", "PEARL_SILVER" }) do
@@ -25951,6 +26037,11 @@ function Settings.load()
         end
         if type(saved.pools) == "table" then
             for id in pairs(CONFIG.EGG_POOLS) do CONFIG.EGG_POOLS[id] = saved.pools[id] ~= false end
+        end
+        if type(saved.buyPools) == "table" then
+            for id in pairs(CONFIG.BUY_POOLS) do
+                if type(saved.buyPools[id]) == "boolean" then CONFIG.BUY_POOLS[id] = saved.buyPools[id] end
+            end
         end
         if tonumber(saved.keepGold) then CONFIG.KEEP_GOLD = math.clamp(tonumber(saved.keepGold), 0, CONFIG.KEEP_MAX) end
         if type(saved.mark) == "table" then
@@ -25971,7 +26062,7 @@ function Settings.save()
         local mark = {}
         for id, on in pairs(CONFIG.MARK) do if on then mark[id] = true end end
         writefile(Settings.file, HttpService:JSONEncode({ v = 1, PEARL = CONFIG.PEARL, SHOP = CONFIG.SHOP,
-            EGGS = CONFIG.EGGS, keepGold = CONFIG.KEEP_GOLD, mark = mark, pearlActive = Pearl.active,
+            EGGS = CONFIG.EGGS, BUY = CONFIG.BUY, buyPools = CONFIG.BUY_POOLS, keepGold = CONFIG.KEEP_GOLD, mark = mark, pearlActive = Pearl.active,
             PEARL_TRIGGER = CONFIG.PEARL_TRIGGER, PEARL_GOLD = CONFIG.PEARL_GOLD, PEARL_SILVER = CONFIG.PEARL_SILVER,
             release = CONFIG.RELEASE, pools = CONFIG.EGG_POOLS,
             gWins = Pearl.gWins, sWins = Pearl.sWins,
@@ -26360,6 +26451,114 @@ function Hatch.step()
 end
 
 --==============================================================--
+-- BUY EGGS (V1.1): Egg Vendor in Roman Port, up to the daily limit
+--==============================================================--
+
+local Buy = { bought = 0, gold = 0, f3 = 0, text = "Off.", pauseUntil = 0, refused = 0 }
+
+-- Eggs of this kind we may still buy today (the game's own count, Store.data.daily).
+function Buy.left(pool)
+    local def = Eggs.POOLS[pool.id]
+    if not def then return 0 end
+    local vip = type(Store.data) == "table" and Store.data.vip == true
+    local ok, cap = pcall(Eggs.dailyCap, vip, pool.id)
+    cap = ok and tonumber(cap) or (vip and def.dailyVip or def.daily) or 0
+    local daily = type(Store.data) == "table" and Store.data.daily or nil
+    local used = 0
+    if type(daily) == "table" and daily.day == math.floor(os.time() / 86400) then used = tonumber(daily[def.key]) or 0 end
+    return math.max(0, cap - used)
+end
+
+-- What one egg costs: "gold", price or the item id, count.
+function Buy.price(pool)
+    local def = Eggs.POOLS[pool.id] or {}
+    if type(def.cost) == "table" then return def.cost.item, tonumber(def.cost.n) or math.huge end
+    return "gold", tonumber(def.price) or math.huge
+end
+
+-- How many of this egg we would buy now: the daily rest, as far as we can pay.
+function Buy.count(pool)
+    local left = Buy.left(pool)
+    if left <= 0 then return 0 end
+    local cur, each = Buy.price(pool)
+    local wallet = cur == "gold" and spare() or have(cur)
+    return math.min(left, math.floor(wallet / each))
+end
+
+function Buy.wants()
+    if not CONFIG.BUY then return false end
+    local now = os.clock()
+    if now < Buy.pauseUntil or now < Hatch.pauseUntil then return false end
+    for _, pool in ipairs(POOLS) do
+        if CONFIG.BUY_POOLS[pool.id] and have(pool.item) == 0 then
+            local n = Buy.count(pool)
+            if n > 0 then return true, string.format("buy %d %s", n, pool.name) end
+        end
+    end
+    return false
+end
+
+function Buy.work()
+    if not near(CONFIG.EGG_VENDOR) then return "not at the Egg Vendor" end
+    Hatch.filterAt = -math.huge
+    Hatch.filter() -- the release choice is set before anything hatches
+    local parts = {}
+    for _, pool in ipairs(POOLS) do
+        if CONFIG.BUY_POOLS[pool.id] and have(pool.item) == 0 then
+            local n, got = Buy.count(pool), 0
+            local cur, each = Buy.price(pool)
+            while n > 0 do
+                if have(pool.item) > 0 then break end -- an egg came in: the game would open that one
+                local many = n >= 10
+                local ok, answer
+                if many then
+                    ok, answer = call("request", "eggBuyMany", { n = 10, egg = pool.id })
+                else
+                    ok, answer = call("request", "eggBuy", { egg = pool.id })
+                end
+                if not ok then
+                    Log.add("buy " .. pool.id .. " refused: " .. tostring(answer))
+                    if answer == "egg_no_room" then
+                        Hatch.pauseUntil = os.clock() + 600
+                        Hatch.text = "Pet party and stable are full: waiting 10 min."
+                        table.insert(parts, pool.name .. ": stable full")
+                        Buy.text = table.concat(parts, ", ")
+                        return Buy.text
+                    elseif answer ~= "egg_daily_cap" then
+                        Buy.refused = Buy.refused + 1
+                        if Buy.refused >= 3 then
+                            Buy.refused = 0
+                            Buy.pauseUntil = os.clock() + 600
+                        end
+                    end
+                    table.insert(parts, pool.name .. ": " .. tostring(answer))
+                    break
+                end
+                Buy.refused = 0
+                local k = 1
+                if many and type(answer) == "table" and type(answer.list) == "table" then
+                    k = #answer.list
+                    for _, result in ipairs(answer.list) do Hatch.record(result, pool) end
+                else
+                    Hatch.record(answer, pool)
+                end
+                if k <= 0 then break end
+                got, n = got + k, n - k
+                Buy.bought = Buy.bought + k
+                if cur == "gold" then Buy.gold = Buy.gold + k * each else Buy.f3 = Buy.f3 + k * each end
+                task.wait(CONFIG.HATCH_GAP)
+            end
+            if got > 0 then
+                Log.add(string.format("bought and hatched %d %s", got, pool.name))
+                table.insert(parts, string.format("%d %s", got, pool.name))
+            end
+        end
+    end
+    Buy.text = #parts > 0 and ("Bought: " .. table.concat(parts, ", ")) or "Nothing to buy."
+    return Buy.text
+end
+
+--==============================================================--
 -- WEBSITE: what the site shows and changes
 --==============================================================--
 
@@ -26375,12 +26574,14 @@ function Web.config()
             limit = row.limit and 1 or nil })
     end
     for _, pool in ipairs(POOLS) do
-        table.insert(pools, { id = pool.id, name = pool.name, on = CONFIG.EGG_POOLS[pool.id] == true, have = have(pool.item) })
+        local cur, each = Buy.price(pool)
+        table.insert(pools, { id = pool.id, name = pool.name, on = CONFIG.EGG_POOLS[pool.id] == true, have = have(pool.item),
+            buy = CONFIG.BUY_POOLS[pool.id] == true, left = Buy.left(pool), price = each, cur = cur == "gold" and "gold" or cur })
     end
     local stock = {}
     for _, slot in ipairs(Shop.slots()) do table.insert(stock, { id = slot.id, open = slotOpen(slot) }) end
     return {
-        pearl = CONFIG.PEARL, shop = CONFIG.SHOP, eggs = CONFIG.EGGS,
+        pearl = CONFIG.PEARL, shop = CONFIG.SHOP, eggs = CONFIG.EGGS, buy = CONFIG.BUY,
         trigger = CONFIG.PEARL_TRIGGER, gold = CONFIG.PEARL_GOLD, silver = CONFIG.PEARL_SILVER,
         keepGold = CONFIG.KEEP_GOLD, pearls = have(CONFIG.PEARL_ID), active = Pearl.active,
         mark = mark, rows = rows, release = table.clone(CONFIG.RELEASE), pools = pools,
@@ -26393,7 +26594,7 @@ end
 function Web.apply(wanted)
     if type(wanted) ~= "table" then return false, "no settings" end
     local changed = {}
-    for key, field in pairs({ pearl = "PEARL", shop = "SHOP", eggs = "EGGS" }) do
+    for key, field in pairs({ pearl = "PEARL", shop = "SHOP", eggs = "EGGS", buy = "BUY" }) do
         if type(wanted[key]) == "boolean" and CONFIG[field] ~= wanted[key] then
             CONFIG[field] = wanted[key]
             table.insert(changed, key .. " " .. (wanted[key] and "on" or "off"))
@@ -26435,6 +26636,12 @@ function Web.apply(wanted)
         Hatch.filterAt = -math.huge
         table.insert(changed, "eggs")
     end
+    if type(wanted.buyPools) == "table" then
+        for id in pairs(CONFIG.BUY_POOLS) do
+            if type(wanted.buyPools[id]) == "boolean" then CONFIG.BUY_POOLS[id] = wanted.buyPools[id] end
+        end
+        table.insert(changed, "eggs to buy")
+    end
     Settings.save()
     Log.add("website settings: " .. (#changed > 0 and table.concat(changed, ", ") or "nothing changed"))
     return true, #changed > 0 and table.concat(changed, ", ") or "nothing changed"
@@ -26454,6 +26661,11 @@ function Trip.wanted()
         local s = CONFIG.WAYFARER
         table.insert(list, { key = "wayfarer", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = shopWhy })
     end
+    local buy, buyWhy = Buy.wants()
+    if buy then
+        local s = CONFIG.EGG_VENDOR
+        table.insert(list, { key = "egg vendor", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = buyWhy })
+    end
     local pearl, pearlWhy = Pearl.wants()
     if pearl then
         local s = CONFIG.SMELTER
@@ -26466,6 +26678,8 @@ function Trip.work(key)
     if key == "wayfarer" then
         Shop.text = Shop.work()
         return Shop.text
+    elseif key == "egg vendor" then
+        return Buy.work()
     elseif key == "smelter" then
         Pearl.text = Pearl.work()
         return Pearl.text
@@ -26482,7 +26696,7 @@ local UI = { connections = {}, minimized = false, rows = {} }
 local WINDOW_WIDTH = 400
 local HEADER_HEIGHT = 40
 local LIST_H = 190
-local WINDOW_HEIGHT = HEADER_HEIGHT + 52 + 8 + 100 + 8 + 80 + 8 + (58 + LIST_H + 6) + 8 + 34 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 52 + 8 + 100 + 8 + 112 + 8 + (58 + LIST_H + 6) + 8 + 34 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -26639,13 +26853,27 @@ end
 
 -- eggs
 do
-    local card = makeCard(Body, 10, y, CW, 80)
+    local card = makeCard(Body, 10, y, CW, 112)
     UI.eggs = makeButton(card, "", 10, 8, 110, 26, THEME.line, THEME.text)
     UI.eggs.MouseButton1Click:Connect(function() CONFIG.EGGS = not CONFIG.EGGS; Settings.save() end)
     UI.eggInfo = makeText(card, "", 130, 8, CW - 142, 26, 11, THEME.text, true)
     UI.eggStatus = makeText(card, "", 12, 38, CW - 24, 18, 11, THEME.text)
     UI.eggTotals = makeText(card, "", 12, 56, CW - 24, 18, 11, THEME.muted)
-    y = y + 80 + 8
+    -- V1.1: buy at the Egg Vendor, and which eggs
+    UI.buy = makeButton(card, "", 10, 80, 110, 24, THEME.line, THEME.text)
+    UI.buy.MouseButton1Click:Connect(function() CONFIG.BUY = not CONFIG.BUY; Settings.save() end)
+    UI.buyPools = {}
+    local width = math.floor((CW - 130 - 10 - 2 * 6) / math.max(1, #POOLS))
+    for i, pool in ipairs(POOLS) do
+        local button = makeButton(card, "", 130 + (i - 1) * (width + 6), 80, width, 24, THEME.line, THEME.text)
+        button.TextSize = 10
+        button.MouseButton1Click:Connect(function()
+            CONFIG.BUY_POOLS[pool.id] = not CONFIG.BUY_POOLS[pool.id]
+            Settings.save()
+        end)
+        UI.buyPools[pool.id] = button
+    end
+    y = y + 112 + 8
 end
 
 -- wayfarer
@@ -26753,7 +26981,7 @@ local State = { busy = false }
 
 local function updateDisplay()
     local ok, why = allowed()
-    UI.light.BackgroundColor3 = State.busy and THEME.green or ((CONFIG.PEARL or CONFIG.SHOP or CONFIG.EGGS) and ok
+    UI.light.BackgroundColor3 = State.busy and THEME.green or ((CONFIG.PEARL or CONFIG.SHOP or CONFIG.EGGS or CONFIG.BUY) and ok
         and THEME.gold or THEME.muted)
     local stops = Trip.wanted()
     local names = {}
@@ -26788,6 +27016,17 @@ local function updateDisplay()
     UI.eggStatus.Text = Hatch.text
     UI.eggTotals.Text = string.format("Hatched %d: released %d, kept %d, jackpots %d%s", Hatch.opened, Hatch.released,
         Hatch.kept, Hatch.jackpots, Hatch.last and (" (last: " .. Hatch.last .. ")") or "")
+    if Buy.bought > 0 then
+        UI.eggTotals.Text = UI.eggTotals.Text .. string.format("  |  bought %d", Buy.bought)
+    end
+    paintToggle(UI.buy, CONFIG.BUY, "Buy: ON", "Buy: OFF")
+    for _, pool in ipairs(POOLS) do
+        local button = UI.buyPools[pool.id]
+        local on = CONFIG.BUY_POOLS[pool.id] == true
+        button.Text = string.format("%s %d left", (pool.name:gsub(" Egg$", "")), Buy.left(pool))
+        button.BackgroundColor3 = on and THEME.gold or THEME.line
+        button.TextColor3 = on and THEME.goldText or THEME.muted
+    end
 
     -- wayfarer
     paintToggle(UI.shop, CONFIG.SHOP, "Wayfarer: ON", "Wayfarer: OFF")
@@ -26835,7 +27074,9 @@ task.spawn(function()
             end
             if not Link then
                 for _, stop in ipairs(Trip.wanted()) do
-                    if near(stop.key == "wayfarer" and CONFIG.WAYFARER or CONFIG.SMELTER) then
+                    local spot = stop.key == "wayfarer" and CONFIG.WAYFARER
+                        or stop.key == "egg vendor" and CONFIG.EGG_VENDOR or CONFIG.SMELTER
+                    if near(spot) then
                         Trip.text = "Working: " .. stop.key
                         pcall(Trip.work, stop.key)
                         Trip.text = ""
@@ -26863,7 +27104,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Shop V1.0 module loaded")
+print("[Pixel Empire] Auto Shop V1.1 module loaded")
 
 return {
     -- Stops wanted now (Director walks): { key, zone, x, y, reach, why }.
@@ -33814,4 +34055,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.13" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.15" or "Auto Raid + Tower V1.3") .. " loaded")
