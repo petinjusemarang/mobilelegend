@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.15
+-- PIXEL EMPIRE | ALL IN ONE V5.16
+-- V5.16: Auto Shop V1.2, eggs are bought at the Egg Vendor in Town (no Roman Port fountain warp
+-- needed). Egg trips also run during Auto (Raid + Tower) and Raid only, when in Town with the
+-- raid gate closed; the Roman Port stops (Wayfarer, Smelter) still never do.
 -- V5.15: Auto Shop V1.1, Shop page switch "Buy" (also on the website, Control page): walks to the
 -- Egg Vendor in Roman Port and buys + hatches the ticked eggs up to the daily limit (5 each, 15
 -- with VIP): Starlight 10k gold, Feather 200k gold, Thousand Sky 5 Silver FAAN. Keep gold is kept.
@@ -25889,7 +25892,7 @@ end)()
 
 local ShopMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO SHOP V1.1  (Pearl -> FAAN, Wayfarer, Eggs, Egg buying)
+-- PIXEL EMPIRE | AUTO SHOP V1.2  (Pearl -> FAAN, Wayfarer, Eggs, Egg buying)
 -- PEARL: Nymphaeum Moon Pearl (17 smelt points) is smelted at the Smelter in Roman Port
 --   (x 372 y 676) as soon as you hold PEARL_TRIGGER (5000) of them, then again and again
 --   until less than one full smelt is left. One smelt = 211 pearls = 3587 points = 49.8 %,
@@ -25906,7 +25909,7 @@ local ShopMod = (function()
 --   is set so Common, Uncommon, Rare and Epic are released by the game at once; Legendary
 --   and God are always kept. GOD pets, Chronicle Griffin and Patchwork Painted Bunting are
 --   "jackpots" (the website shows them).
--- BUY EGGS (V1.1, switch "Buy"): walks to the Egg Vendor (Roman Port x 380 y 946) and buys the
+-- BUY EGGS (V1.1, switch "Buy"): walks to the Egg Vendor (V1.2: the one in Town, 398 1146) and buys the
 --   ticked eggs up to the game's daily limit (5 of each a day, 15 with VIP): Starlight 10,000
 --   gold, Feather 200,000 gold, Thousand Sky 5 Silver FAAN each. Same request as the game's
 --   "Buy & Hatch" buttons (eggBuyMany 10 at a time, eggBuy for the rest): they hatch at once,
@@ -25960,8 +25963,19 @@ local CONFIG = {
     KEEP_MAX = 500000000,
     SMELTER = { zone = "RPT", x = 372, y = 676, reach = 70 },
     WAYFARER = { zone = "RPT", x = 290, y = 600, reach = 70 },
-    EGG_VENDOR = { zone = "RPT", x = 380, y = 946, reach = 70 },
+    EGG_VENDOR = { zone = "Town", x = 398, y = 1146, reach = 70 }, -- V1.2: the one in Town (no fountain warp)
 }
+
+-- V1.2: the Egg Vendor's spot comes from the game's own Town map (fallback above).
+pcall(function()
+    local maps = game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Maps", 5)
+    local town = maps and require(maps:WaitForChild("Town", 5))
+    for _, npc in ipairs(type(town) == "table" and type(town.npcs) == "table" and town.npcs or {}) do
+        if type(npc) == "table" and npc.id == "EggVendor" and tonumber(npc.x) and tonumber(npc.y) then
+            CONFIG.EGG_VENDOR.x, CONFIG.EGG_VENDOR.y = tonumber(npc.x), tonumber(npc.y)
+        end
+    end
+end)
 
 --==============================================================--
 -- LOG AND SETTINGS
@@ -26451,7 +26465,7 @@ function Hatch.step()
 end
 
 --==============================================================--
--- BUY EGGS (V1.1): Egg Vendor in Roman Port, up to the daily limit
+-- BUY EGGS (V1.1): Egg Vendor in Town (V1.2), up to the daily limit
 --==============================================================--
 
 local Buy = { bought = 0, gold = 0, f3 = 0, text = "Off.", pauseUntil = 0, refused = 0 }
@@ -26656,15 +26670,15 @@ local Trip = { text = "", stops = {} }
 -- Stops needed now, in walking order: { key, zone, x, y, reach, why }.
 function Trip.wanted()
     local list = {}
-    local shop, shopWhy = Shop.wants()
-    if shop then
-        local s = CONFIG.WAYFARER
-        table.insert(list, { key = "wayfarer", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = shopWhy })
-    end
     local buy, buyWhy = Buy.wants()
     if buy then
         local s = CONFIG.EGG_VENDOR
         table.insert(list, { key = "egg vendor", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = buyWhy })
+    end
+    local shop, shopWhy = Shop.wants()
+    if shop then
+        local s = CONFIG.WAYFARER
+        table.insert(list, { key = "wayfarer", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = shopWhy })
     end
     local pearl, pearlWhy = Pearl.wants()
     if pearl then
@@ -26987,7 +27001,7 @@ local function updateDisplay()
     local names = {}
     for _, stop in ipairs(stops) do table.insert(names, stop.key .. " (" .. tostring(stop.why) .. ")") end
     UI.stage.Text = Trip.text ~= "" and Trip.text or (#names > 0 and ("Trip wanted: " .. table.concat(names, ", "))
-        or "Nothing to do in Roman Port now.")
+        or "Nothing to do on a shop trip now.")
     UI.status.Text = string.format("Silver FAAN %d  |  Gold FAAN %d  |  Diamonds %s", have("FaanF3"), have("FaanG1"),
         short(diamonds()))
     UI.allowed.Text = ok and "Allowed now." or ("Waiting: " .. tostring(why or "not allowed now"))
@@ -27104,7 +27118,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Shop V1.1 module loaded")
+print("[Pixel Empire] Auto Shop V1.2 module loaded")
 
 return {
     -- Stops wanted now (Director walks): { key, zone, x, y, reach, why }.
@@ -32702,10 +32716,16 @@ end
 local Shop = { busy = false, checkAt = 0, failAt = -math.huge, WALK_FOR = 240, RETRY = 300,
     visited = {}, AGAIN = 300 } -- V4.8: a stop is visited at most once per AGAIN seconds
 
-Hooks.shopAllowed = function()
-    if D.on then return false, "Auto (raid / Tower) is on" end
-    if isRunning(RaidMod) then return false, "Raid runs" end
-    if isRunning(TowerMod) then return false, "Tower runs" end
+-- townStop (V5.16): a stop in Town (the Egg Vendor). Allowed in Auto / Raid too, when we are
+-- in Town and the raid gate is closed (like the salvage trip); the Roman Port stops are not.
+Hooks.shopAllowed = function(townStop)
+    if D.on or isRunning(RaidMod) or isRunning(TowerMod) then
+        if not townStop then
+            return false, D.on and "Auto (raid / Tower) is on" or (isRunning(RaidMod) and "Raid runs" or "Tower runs")
+        end
+        if baseZone() ~= "Town" then return false, "Raid / Tower: egg trips only from Town" end
+        if gateOpen() then return false, "the raid gate is open" end
+    end
     if isRunning(ExtraMods.rahu) then return false, "Auto Rahu runs" end
     if isRunning(ExtraMods.trade) then return false, "Trade runs" end
     local zone = baseZone()
@@ -32739,7 +32759,7 @@ function Shop.trip(stops)
     local names = {}
     for _, stop in ipairs(stops) do table.insert(names, stop.key .. " (" .. tostring(stop.why) .. ")") end
     log("shop trip: " .. table.concat(names, ", "))
-    local was = pauseMovers("Shop trip", "Shop trip to Roman Port.")
+    local was = pauseMovers("Shop trip", "Shop trip.")
     D.shopAbort = false
     local failed = false
     for _, stop in ipairs(stops) do
@@ -32750,7 +32770,7 @@ function Shop.trip(stops)
         while os.clock() < deadline do
             if D.shopAbort or D.tripStopped then why = "stopped by you" break end
             if Me.dead then why = "died" break end
-            local allowed, because = Hooks.shopAllowed()
+            local allowed, because = Hooks.shopAllowed(stop.zone == "Town")
             if not allowed then why = because break end
             local ok, there, problem = pcall(sea.goTo, stop.zone, stop.x, stop.y, stop.reach)
             if not ok then why = tostring(there) break end
@@ -32818,12 +32838,15 @@ function Shop.step()
     local now = os.clock()
     if now < Shop.checkAt or now - Shop.failAt < Shop.RETRY then return end
     Shop.checkAt = now + 10
-    if not Hooks.shopAllowed() or not Shop.calm() then return end
+    local all = Hooks.shopAllowed()
+    if not (all or Hooks.shopAllowed(true)) or not Shop.calm() then return end
     local ok, wanted = pcall(shop.wanted)
     if not ok or type(wanted) ~= "table" then return end
     local stops = {}
     for _, stop in ipairs(wanted) do
-        if now - (Shop.visited[stop.key] or -math.huge) >= Shop.AGAIN then table.insert(stops, stop) end
+        if now - (Shop.visited[stop.key] or -math.huge) >= Shop.AGAIN and (all or stop.zone == "Town") then
+            table.insert(stops, stop)
+        end
     end
     if #stops == 0 then return end
     Shop.busy = true
@@ -34055,4 +34078,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.15" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.16" or "Auto Raid + Tower V1.3") .. " loaded")
