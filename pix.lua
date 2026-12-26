@@ -1,5 +1,12 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.16
+-- PIXEL EMPIRE | ALL IN ONE V5.20
+-- V5.20: Raid V15.4, Reduce lag Black / Max: the map picture is destroyed and the camera layer taken
+-- out of the game instead of hidden; walls and positions stay, comes back when switched off.
+-- V5.19: Raid V15.3, Reduce lag Black / Max: FPS limit lifted (240), made for high FPS.
+-- V5.18: Raid V15.2, Reduce lag: Black also slows down the game's drawing code (before it only hid
+-- the picture), new step Max = Black + the game's bars and windows hidden. lag_log.txt.
+-- V5.17: Auto Shop V1.3, egg buying fixed: walks right up to the Egg Vendor (12 units, was 60; the
+-- game sells within 30 only) and walks closer and tries again when refused as too far.
 -- V5.16: Auto Shop V1.2, eggs are bought at the Egg Vendor in Town (no Roman Port fountain warp
 -- needed). Egg trips also run during Auto (Raid + Tower) and Raid only, when in Town with the
 -- raid gate closed; the Roman Port stops (Wayfarer, Smelter) still never do.
@@ -127,7 +134,12 @@ local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnl
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V15.1
+-- PIXEL EMPIRE | AUTO RAID V15.4
+-- V15.4: Reduce lag Black / Max: the map is destroyed and the picture layer taken out of the game
+-- (before: only hidden). Comes back when switched off.
+-- V15.3: Reduce lag is for HIGH FPS: Black and Max lift the FPS limit (240) instead of 30 / 15.
+-- V15.2: Reduce lag: Black now also slows down the game's drawing code (it only hid the picture
+-- before), new step Max = Black + the game's own bars and windows hidden. lag_log.txt.
 -- V15.1: Start works on any map: it first goes back to Town (a gate to Town or the
 --        map's Waystone), then on to gate 1. Also after a death far from Town.
 -- V15.0: Memory Shards. Switch "Join splinters": in Town it joins every 10 Memory
@@ -4156,15 +4168,16 @@ end
 -- REDUCE LAG
 -- Off  : normal picture
 -- Low  : other players, their pets, effects, drops and numbers are hidden
--- Black: nothing of the world is drawn
--- Nothing is deleted: the game keeps positions and health in the same objects,
--- and our script reads them. Everything comes back when it is switched off.
+-- Black: nothing of the world is drawn, the drawing code runs a few times a second (V15.2)
+-- Max  : Black + no game bars and windows
+-- Monsters and players are not deleted: the game keeps positions and health in the same
+-- objects, and our script reads them. The map picture is (V15.4). Everything comes back when it is switched off.
 --==============================================================--
 
 local Lag = {
     mode = 1,
-    names = { "Off", "Low", "Black" },
-    fps = 30,          -- limit in Black
+    names = { "Off", "Low", "Black", "Max" },
+    fps = 240,         -- limit in Black and Max (V15.3: as high as the device can)
     file = "pe_lag_" .. Player.UserId .. ".txt",
     hidden = {},       -- [object] = true, shown again when switched off
     was = {},          -- [game setting] = { value before us }
@@ -4176,7 +4189,7 @@ pcall(function()
 end)
 
 -- The game's own display settings, changed on this screen only.
-Lag.settings = { othersFx = 2, othersPets = 2, othersLoot = 2, numsOthers = 2, bossOthers = 2,
+Lag.settings = { othersAura = 2, othersFx = 2, othersPets = 2, othersLoot = 2, numsOthers = 2, bossOthers = 2,
     weather = 2, mineFx = 3, numsMine = 3 } -- [setting] = off from this mode on
 
 function Lag.hide(object)
@@ -4184,6 +4197,237 @@ function Lag.hide(object)
         Lag.hidden[object] = true
         object.Visible = false
     end
+end
+
+-- V15.2: hiding the picture did not stop the work behind it: the game (Client.Main) runs about
+-- 25 update functions every frame and most only draw. In Black and Max those run a few times a
+-- second with the time added up, so nothing piles up or breaks. Me, Entities, Status, UI (it
+-- casts the auto skills and drinks potions), Mining and MineCave are not slowed down; above 70 FPS
+-- Entities, Status and UI skip frames (still 35+ times a second), that makes room for more FPS.
+Lag.EVERY = { FX = 0.25, EastFx = 0.25, B21SetFx = 0.25, AvatarFx = 0.25, FeatFx = 0.25, SeaFx = 0.25,
+    GW03Fx = 0.25, World = 0.2, LootView = 0.25, ReviveMarks = 0.5, YardMeter = 0.5, RomanPort = 0.25,
+    Waystone = 0.25, Music = 1 }
+Lag.CLOCK = { ReviveMarks = true, Status = true } -- update(now), not update(seconds passed)
+Lag.FULL = { Me = 0, Mining = 0, MineCave = 0, Entities = 1 / 70, Status = 1 / 70, UI = 1 / 70 } -- 0: only timed, for the log
+-- Effect modules whose own "Combat" handler only draws: off in Black.
+Lag.DEAF = { EastFx = true, B21SetFx = true, AvatarFx = true, FeatFx = true, GW03Fx = true }
+-- Drawing modules with a frame loop of their own: one frame out of every half second.
+Lag.LOOPS = {}
+for _, name in ipairs({ "NyxFx", "PrismFx", "PrismAura", "MobTraitsFx", "MobAuraFx", "HatFxPlay", "RankBoards",
+    "NewsBoard", "CommunitySigns", "IconShine", "CosmicText", "PrismText", "AuraSpecial", "ChatBubbles", "VeilTag",
+    "EliteRuneFxB", "SsFx", "B21Fx", "BossFxPlay", "TowerHighFx", "TowerHighFx_matron", "TowerHighFx_prison",
+    "SeraphCrownFx", "BroochFx", "Seraph4", "Doll" }) do Lag.LOOPS[name] = true end
+Lag.wrapped, Lag.loops, Lag.deaf, Lag.guis = {}, {}, {}, {}
+Lag.cost, Lag.log, Lag.rescanAt, Lag.logAt, Lag.logFrames = {}, {}, 0, os.clock(), 0
+
+function Lag.module(name)
+    local object = Client:FindFirstChild(name)
+    if not object or not object:IsA("ModuleScript") then return nil end
+    local ok, module = pcall(require, object)
+    return ok and type(module) == "table" and module or nil
+end
+
+function Lag.replace(module, key, new)
+    if type(module) ~= "table" or type(module[key]) ~= "function" then return end
+    table.insert(Lag.wrapped, { module = module, key = key, old = module[key], new = new })
+    module[key] = new
+end
+
+function Lag.slow(name, every)
+    local module = Lag.module(name)
+    local old = module and module.update
+    if type(old) ~= "function" then return end
+    local cost = { time = 0, calls = 0, frames = 0 }
+    Lag.cost[name] = cost
+    local byClock, passed = Lag.CLOCK[name], math.random() * every -- not all in the same frame
+    Lag.replace(module, "update", function(value, ...)
+        cost.frames = cost.frames + 1
+        if every > 0 then
+            local now = os.clock()
+            passed = passed + (byClock and (now - (cost.last or now)) or (tonumber(value) or 0))
+            cost.last = now
+            if passed < every then return end
+            if not byClock then value = passed end
+            passed = 0
+        end
+        local start = os.clock()
+        cost.calls = cost.calls + 1
+        old(value, ...)
+        cost.time = cost.time + os.clock() - start
+    end)
+end
+
+-- The name of the game script a connection belongs to.
+function Lag.owner(connection)
+    local ok, name = pcall(function() return debug.info(connection.Function, "s") end)
+    return ok and type(name) == "string" and string.match(name, "([^%.]+)$") or nil
+end
+
+function Lag.connections(signal, names, list)
+    if type(getconnections) ~= "function" then return end
+    local ok, found = pcall(getconnections, signal)
+    if not ok or type(found) ~= "table" then return end
+    for _, connection in ipairs(found) do
+        local name = Lag.owner(connection)
+        if name and names[name] then table.insert(list, connection) end
+    end
+end
+
+function Lag.switch(list, on)
+    for _, connection in ipairs(list) do
+        pcall(function() if on then connection:Enable() else connection:Disable() end end)
+    end
+end
+
+-- Black, once.
+function Lag.quiet()
+    if #Lag.wrapped > 0 then return end
+    for name, every in pairs(Lag.EVERY) do Lag.slow(name, every) end
+    for name, every in pairs(Lag.FULL) do Lag.slow(name, every) end
+    local nothing = function() end
+    Lag.replace(Lag.module("Aura"), "update", nothing)
+    Lag.replace(Lag.module("NameFx"), "update", nothing)
+    local fx = Lag.module("FX")
+    Lag.replace(fx, "enchSpark", nothing)
+    Lag.replace(fx, "sparkle", nothing)
+    if Lag.World then
+        Lag.replace(Lag.World, "reseason", nothing) -- would put the winter pictures back
+        local load = Lag.World.loadZone
+        if type(load) == "function" then
+            Lag.replace(Lag.World, "loadZone", function(...)
+                Lag.cleared = nil -- a new map: thrown away once it is ready
+                return load(...)
+            end)
+        end
+    end
+    pcall(function() Lag.connections(Net.event("Combat").OnClientEvent, Lag.DEAF, Lag.deaf) end)
+    Lag.switch(Lag.deaf, false)
+end
+
+-- Black, twice a second: the frame loops get one frame, new ones are found.
+function Lag.pulse()
+    Lag.switch(Lag.loops, true)
+    task.wait()
+    if Lag.mode < 3 or Lag.closed then return end
+    if os.clock() >= Lag.rescanAt then
+        Lag.rescanAt = os.clock() + 5
+        Lag.loops = {}
+        local service = game:GetService("RunService")
+        Lag.connections(service.RenderStepped, Lag.LOOPS, Lag.loops)
+        Lag.connections(service.Heartbeat, Lag.LOOPS, Lag.loops)
+    end
+    Lag.switch(Lag.loops, false)
+end
+
+-- Max: the game's own windows and bars are not drawn either.
+function Lag.hideHud()
+    local screen = Player:FindFirstChildOfClass("PlayerGui")
+    for _, gui in ipairs(screen and screen:GetChildren() or {}) do
+        if gui:IsA("ScreenGui") and gui.Enabled and (Lag.guis[gui] or 0) < 3 then -- the game insists: leave it
+            Lag.guis[gui] = (Lag.guis[gui] or 0) + 1
+            gui.Enabled = false
+        end
+    end
+end
+
+-- V15.4: Black really throws the picture away instead of hiding it.
+-- * The map (ground, trees, houses, NPCs, signs) is destroyed with the game's own World.clear,
+--   the one it uses when you change maps. The walls (World.col) and World.map are kept.
+-- * The whole camera layer (monsters, players, effects) is taken out of the game's tree, so
+--   the engine neither draws nor lays out nor keeps pictures for it. The objects themselves
+--   stay: the game writes positions into them and the script reads those.
+function Lag.count()
+    local ok, count = pcall(function() return game:GetService("Stats").InstanceCount end)
+    return ok and tonumber(count) or 0
+end
+
+function Lag.purge()
+    local World = Lag.World
+    for _, layer in ipairs(World.view:GetChildren()) do
+        if layer.Name == "Cam" then
+            Lag.cam = layer
+            layer.Parent = nil
+        end
+    end
+    local screen = Player:FindFirstChildOfClass("PlayerGui")
+    local warm = screen and screen:FindFirstChild("WarmSheets") -- keeps effect pictures loaded
+    if warm then
+        Lag.warm = warm
+        warm.Parent = nil
+    end
+    if World.loading or type(World.clear) ~= "function" or not World.map then return end
+    if Lag.cleared and os.clock() < Lag.clearAt then return end
+    local first, before = not Lag.cleared, Lag.count()
+    Lag.cleared, Lag.clearAt = true, os.clock() + 10
+    World.clear()
+    if first then
+        table.insert(Lag.log, string.format("%s %s | map %s thrown away: %d -> %d objects", os.date("%H:%M:%S"),
+            Lag.names[Lag.mode], tostring(World.zone), before, Lag.count()))
+    end
+end
+
+-- Everything back. The map is built again by the game; its walls (open doors, mined rocks) stay.
+function Lag.rebuild()
+    local World = Lag.World
+    if Lag.cam and World and World.view then Lag.cam.Parent = World.view end
+    local screen = Player:FindFirstChildOfClass("PlayerGui")
+    if Lag.warm and screen then Lag.warm.Parent = screen end
+    Lag.cam, Lag.warm = nil, nil
+    if Lag.cleared and World and World.zone then
+        Lag.cleared = nil
+        local walls = World.col
+        World.loadZone(World.zone)
+        if walls then World.col = walls end
+    end
+end
+
+function Lag.loud()
+    for index = #Lag.wrapped, 1, -1 do
+        local entry = Lag.wrapped[index]
+        if entry.module[entry.key] == entry.new then entry.module[entry.key] = entry.old end
+    end
+    Lag.switch(Lag.loops, true)
+    Lag.switch(Lag.deaf, true)
+    for gui in pairs(Lag.guis) do if gui.Parent then gui.Enabled = true end end
+    Lag.wrapped, Lag.loops, Lag.deaf, Lag.guis, Lag.cost = {}, {}, {}, {}, {}
+    Lag.rescanAt = 0
+end
+
+-- lag_log.txt, every 30 s: FPS, memory, objects and what costs the most.
+function Lag.report(frames)
+    Lag.logFrames = Lag.logFrames + frames
+    local now = os.clock()
+    local seconds = now - Lag.logAt
+    if seconds < 30 then return end
+    local views, objects, memory = 0, "?", "?"
+    for _ in pairs(Entities.views or {}) do views = views + 1 end
+    pcall(function()
+        local stats = game:GetService("Stats")
+        memory = string.format("%.0f", stats:GetTotalMemoryUsageMb())
+        objects = tostring(stats.InstanceCount)
+    end)
+    local rows, total, saved = {}, 0, 0
+    for name, cost in pairs(Lag.cost) do
+        if cost.calls > 0 and cost.frames > 0 then
+            local ms = cost.time * 1000 / cost.frames
+            total = total + ms
+            saved = saved + cost.time * 1000 / cost.calls - ms
+            table.insert(rows, { name = name, ms = ms })
+        end
+        cost.time, cost.calls, cost.frames = 0, 0, 0
+    end
+    table.sort(rows, function(a, b) return a.ms > b.ms end)
+    local parts = {}
+    for index = 1, math.min(6, #rows) do
+        table.insert(parts, string.format("%s %.2f", rows[index].name, rows[index].ms))
+    end
+    table.insert(Lag.log, string.format("%s %s | %s | %.0f FPS | %s MB | %s objects | %d entities | loops off %d, events off %d%s",
+        os.date("%H:%M:%S"), Lag.names[Lag.mode], tostring(Lag.World and Lag.World.zone), Lag.logFrames / seconds,
+        memory, objects, views, #Lag.loops, #Lag.deaf, #parts > 0 and string.format(
+        " | game code %.2f ms a frame (about %.2f saved): %s", total, saved, table.concat(parts, ", ")) or ""))
+    if #Lag.log > 300 then table.remove(Lag.log, 1) end
+    pcall(writefile, "lag_log.txt", table.concat(Lag.log, "\n"))
+    Lag.logAt, Lag.logFrames = now, 0
 end
 
 -- Repeated twice a second: new players and maps arrive all the time.
@@ -4211,7 +4455,9 @@ function Lag.apply()
     end
     local World = Lag.World
     if Lag.mode < 3 or not World or not World.view then return end
-    for _, layer in ipairs(World.view:GetChildren()) do Lag.hide(layer) end
+    for _, layer in ipairs(World.view:GetChildren()) do
+        if layer.Name ~= "Cam" then Lag.hide(layer) end
+    end
     if not Lag.black then
         Lag.black = { color = World.view.BackgroundColor3, viewport = World.viewport }
         World.view.BackgroundColor3 = Color3.new(0, 0, 0)
@@ -4225,9 +4471,13 @@ function Lag.apply()
         end)
         pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(false) end)
     end
+    Lag.quiet()
+    Lag.purge()
+    if Lag.mode >= 4 then Lag.hideHud() end
 end
 
 function Lag.restore()
+    pcall(Lag.loud)
     local World = Lag.World
     if Lag.black then
         World.view.BackgroundColor3 = Lag.black.color
@@ -4240,6 +4490,7 @@ function Lag.restore()
         if object.Parent then object.Visible = true end
     end
     Lag.hidden = {}
+    Lag.run(Lag.rebuild)
     local settings = Store.data and Store.data.settings
     if type(settings) == "table" then
         for key, old in pairs(Lag.was) do settings[key] = old[1] end
@@ -4287,9 +4538,11 @@ do
         local since = os.clock()
         while Gui.Parent and not Lag.closed do
             if Lag.mode > 1 then Lag.run(Lag.apply) end
+            if Lag.mode > 2 then Lag.run(Lag.pulse) end
             local now = os.clock()
             if now - since >= 1 then
                 counter.Text = string.format("%.0f FPS", Lag.frames / (now - since))
+                pcall(Lag.report, Lag.frames)
                 Lag.frames, since = 0, now
             end
             task.wait(0.5)
@@ -4353,7 +4606,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V15.1 module loaded")
+print("[Pixel Empire] Auto Raid V15.4 module loaded")
 
 return {
     start = startRoute,
@@ -25892,7 +26145,7 @@ end)()
 
 local ShopMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO SHOP V1.2  (Pearl -> FAAN, Wayfarer, Eggs, Egg buying)
+-- PIXEL EMPIRE | AUTO SHOP V1.3  (Pearl -> FAAN, Wayfarer, Eggs, Egg buying)
 -- PEARL: Nymphaeum Moon Pearl (17 smelt points) is smelted at the Smelter in Roman Port
 --   (x 372 y 676) as soon as you hold PEARL_TRIGGER (5000) of them, then again and again
 --   until less than one full smelt is left. One smelt = 211 pearls = 3587 points = 49.8 %,
@@ -25916,6 +26169,9 @@ local ShopMod = (function()
 --   the release filter above applies. Default ticked: all three. Not while eggs of
 --   that kind are still in the bag (the game would open those first), nor with a full stable.
 --   "Keep gold" is never spent.
+-- V1.3: the Egg Vendor only sells within 30 units (Units.INTERACT_RADIUS; the Smelter and the
+--   Wayfarer allow 80). We stopped at 60, so every buy was refused (err_too_far). Now we walk
+--   up to 12 units, try again when the server still says too far, then walk closer once more.
 -- In the All in One script the Director walks there (Sea page path finder) while AFK Farm,
 -- Sea bosses, Mining or nothing runs, and starts again what ran. Never during Auto (raid /
 -- Tower), Raid, Tower, Rahu or Trade. Alone this script only works where you stand.
@@ -25963,7 +26219,7 @@ local CONFIG = {
     KEEP_MAX = 500000000,
     SMELTER = { zone = "RPT", x = 372, y = 676, reach = 70 },
     WAYFARER = { zone = "RPT", x = 290, y = 600, reach = 70 },
-    EGG_VENDOR = { zone = "Town", x = 398, y = 1146, reach = 70 }, -- V1.2: the one in Town (no fountain warp)
+    EGG_VENDOR = { zone = "Town", x = 398, y = 1146, reach = 36, stand = 12 }, -- V1.2: the one in Town; V1.3: sells within 30 only
 }
 
 -- V1.2: the Egg Vendor's spot comes from the game's own Town map (fallback above).
@@ -26512,18 +26768,21 @@ function Buy.wants()
     return false
 end
 
+-- Returns the text, and true when we stand too far away (the Director walks closer).
 function Buy.work()
-    if not near(CONFIG.EGG_VENDOR) then return "not at the Egg Vendor" end
+    if not near(CONFIG.EGG_VENDOR) then return "not at the Egg Vendor", true end
     Hatch.filterAt = -math.huge
     Hatch.filter() -- the release choice is set before anything hatches
-    local parts = {}
+    local parts, any = {}, false
+    local farTries = 0
     for _, pool in ipairs(POOLS) do
         if CONFIG.BUY_POOLS[pool.id] and have(pool.item) == 0 then
             local n, got = Buy.count(pool), 0
+            local single = false -- ten at once was refused: one by one
             local cur, each = Buy.price(pool)
             while n > 0 do
                 if have(pool.item) > 0 then break end -- an egg came in: the game would open that one
-                local many = n >= 10
+                local many = n >= 10 and not single
                 local ok, answer
                 if many then
                     ok, answer = call("request", "eggBuyMany", { n = 10, egg = pool.id })
@@ -26531,8 +26790,22 @@ function Buy.work()
                     ok, answer = call("request", "eggBuy", { egg = pool.id })
                 end
                 if not ok then
-                    Log.add("buy " .. pool.id .. " refused: " .. tostring(answer))
-                    if answer == "egg_no_room" then
+                    Log.add(string.format("buy %s%s refused: %s (at %.0f, %.0f)", pool.id, many and " x10" or "",
+                        tostring(answer), tonumber(Me.x) or 0, tonumber(Me.y) or 0))
+                    if answer == "err_too_far" then
+                        -- The server may not know our last steps yet: wait and ask again.
+                        farTries = farTries + 1
+                        if farTries >= 4 then
+                            Buy.text = "Too far from the Egg Vendor."
+                            return Buy.text, true
+                        end
+                        task.wait(1)
+                        continue
+                    elseif many and answer ~= "egg_daily_cap" then
+                        single = true
+                        task.wait(CONFIG.HATCH_GAP)
+                        continue
+                    elseif answer == "egg_no_room" then
                         Hatch.pauseUntil = os.clock() + 600
                         Hatch.text = "Pet party and stable are full: waiting 10 min."
                         table.insert(parts, pool.name .. ": stable full")
@@ -26548,7 +26821,7 @@ function Buy.work()
                     table.insert(parts, pool.name .. ": " .. tostring(answer))
                     break
                 end
-                Buy.refused = 0
+                Buy.refused, farTries, any = 0, 0, true
                 local k = 1
                 if many and type(answer) == "table" and type(answer.list) == "table" then
                     k = #answer.list
@@ -26568,7 +26841,7 @@ function Buy.work()
             end
         end
     end
-    Buy.text = #parts > 0 and ("Bought: " .. table.concat(parts, ", ")) or "Nothing to buy."
+    Buy.text = #parts > 0 and ((any and "Bought: " or "Not bought: ") .. table.concat(parts, ", ")) or "Nothing to buy."
     return Buy.text
 end
 
@@ -26673,7 +26946,7 @@ function Trip.wanted()
     local buy, buyWhy = Buy.wants()
     if buy then
         local s = CONFIG.EGG_VENDOR
-        table.insert(list, { key = "egg vendor", zone = s.zone, x = s.x, y = s.y, reach = s.reach - 10, why = buyWhy })
+        table.insert(list, { key = "egg vendor", zone = s.zone, x = s.x, y = s.y, reach = s.stand, why = buyWhy })
     end
     local shop, shopWhy = Shop.wants()
     if shop then
@@ -27118,7 +27391,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Shop V1.2 module loaded")
+print("[Pixel Empire] Auto Shop V1.3 module loaded")
 
 return {
     -- Stops wanted now (Director walks): { key, zone, x, y, reach, why }.
@@ -32788,7 +33061,23 @@ function Shop.trip(stops)
         task.wait(0.4)
         pcall(shop.setTrip, "Working at the " .. stop.key .. ".")
         D.paused = string.format("Shop trip: working at the %s (%s)", stop.key, tostring(stop.why))
-        local ok, text = pcall(shop.work, stop.key)
+        local ok, text, tooFar = pcall(shop.work, stop.key)
+        -- V5.17: refused as too far: walk right up to the NPC and work once more.
+        if ok and tooFar == true then
+            log("shop trip: " .. stop.key .. ": too far, walking closer")
+            local closer = os.clock() + 8
+            while os.clock() < closer and not (D.shopAbort or D.tripStopped or Me.dead)
+                and Hooks.shopAllowed(stop.zone == "Town") do
+                local fine, there = pcall(sea.goTo, stop.zone, stop.x, stop.y, 4)
+                if not fine or there == nil or there then break end
+                task.wait(0.05)
+            end
+            pcall(sea.halt)
+            if not (D.shopAbort or D.tripStopped or Me.dead) then
+                task.wait(1)
+                ok, text = pcall(shop.work, stop.key)
+            end
+        end
         log("shop trip: " .. stop.key .. ": " .. tostring(text))
     end
     pcall(shop.setTrip, "")
@@ -34078,4 +34367,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.16" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.20" or "Auto Raid + Tower V1.3") .. " loaded")
