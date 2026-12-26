@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.20
+-- PIXEL EMPIRE | ALL IN ONE V5.21
+-- V5.21: Raid V15.5, Reduce lag Black / Max measures itself: a step that lowers the FPS is undone;
+-- no FPS limit of 240 and no switching of the game's frame connections any more.
 -- V5.20: Raid V15.4, Reduce lag Black / Max: the map picture is destroyed and the camera layer taken
 -- out of the game instead of hidden; walls and positions stay, comes back when switched off.
 -- V5.19: Raid V15.3, Reduce lag Black / Max: FPS limit lifted (240), made for high FPS.
@@ -134,7 +136,11 @@ local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnl
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V15.4
+-- PIXEL EMPIRE | AUTO RAID V15.5
+-- V15.5: Black could make it slower: FPS limit 240 (now: never lowered, raised to 60 at most), the
+-- game's frame connections were searched and switched twice a second (removed), errors of the
+-- game's drawing code cost time every frame (that module is stopped now). Black goes in steps and
+-- measures the FPS after each: a step that makes it slower is undone (lag_log.txt).
 -- V15.4: Reduce lag Black / Max: the map is destroyed and the picture layer taken out of the game
 -- (before: only hidden). Comes back when switched off.
 -- V15.3: Reduce lag is for HIGH FPS: Black and Max lift the FPS limit (240) instead of 30 / 15.
@@ -4168,7 +4174,8 @@ end
 -- REDUCE LAG
 -- Off  : normal picture
 -- Low  : other players, their pets, effects, drops and numbers are hidden
--- Black: nothing of the world is drawn, the drawing code runs a few times a second (V15.2)
+-- Black: nothing of the world is drawn, the drawing code runs a few times a second (V15.2),
+--        the map is thrown away (V15.4)
 -- Max  : Black + no game bars and windows
 -- Monsters and players are not deleted: the game keeps positions and health in the same
 -- objects, and our script reads them. The map picture is (V15.4). Everything comes back when it is switched off.
@@ -4177,7 +4184,7 @@ end
 local Lag = {
     mode = 1,
     names = { "Off", "Low", "Black", "Max" },
-    fps = 240,         -- limit in Black and Max (V15.3: as high as the device can)
+    fps = 60,          -- Black and Max: a lower FPS limit is raised to this, a higher one stays
     file = "pe_lag_" .. Player.UserId .. ".txt",
     hidden = {},       -- [object] = true, shown again when switched off
     was = {},          -- [game setting] = { value before us }
@@ -4209,16 +4216,9 @@ Lag.EVERY = { FX = 0.25, EastFx = 0.25, B21SetFx = 0.25, AvatarFx = 0.25, FeatFx
     Waystone = 0.25, Music = 1 }
 Lag.CLOCK = { ReviveMarks = true, Status = true } -- update(now), not update(seconds passed)
 Lag.FULL = { Me = 0, Mining = 0, MineCave = 0, Entities = 1 / 70, Status = 1 / 70, UI = 1 / 70 } -- 0: only timed, for the log
--- Effect modules whose own "Combat" handler only draws: off in Black.
-Lag.DEAF = { EastFx = true, B21SetFx = true, AvatarFx = true, FeatFx = true, GW03Fx = true }
--- Drawing modules with a frame loop of their own: one frame out of every half second.
-Lag.LOOPS = {}
-for _, name in ipairs({ "NyxFx", "PrismFx", "PrismAura", "MobTraitsFx", "MobAuraFx", "HatFxPlay", "RankBoards",
-    "NewsBoard", "CommunitySigns", "IconShine", "CosmicText", "PrismText", "AuraSpecial", "ChatBubbles", "VeilTag",
-    "EliteRuneFxB", "SsFx", "B21Fx", "BossFxPlay", "TowerHighFx", "TowerHighFx_matron", "TowerHighFx_prison",
-    "SeraphCrownFx", "BroochFx", "Seraph4", "Doll" }) do Lag.LOOPS[name] = true end
-Lag.wrapped, Lag.loops, Lag.deaf, Lag.guis = {}, {}, {}, {}
-Lag.cost, Lag.log, Lag.rescanAt, Lag.logAt, Lag.logFrames = {}, {}, 0, os.clock(), 0
+Lag.wrapped, Lag.guis, Lag.bad = {}, {}, {}
+Lag.cost, Lag.log, Lag.logAt, Lag.logFrames, Lag.total = {}, {}, os.clock(), 0, 0
+Lag.step, Lag.stepAt = 0, 0
 
 function Lag.module(name)
     local object = Client:FindFirstChild(name)
@@ -4227,9 +4227,15 @@ function Lag.module(name)
     return ok and type(module) == "table" and module or nil
 end
 
-function Lag.replace(module, key, new)
+function Lag.write(text)
+    table.insert(Lag.log, string.format("%s %s | %s", os.date("%H:%M:%S"), Lag.names[Lag.mode], text))
+    if #Lag.log > 300 then table.remove(Lag.log, 1) end
+    pcall(writefile, "lag_log.txt", table.concat(Lag.log, "\n"))
+end
+
+function Lag.replace(module, key, new, tag)
     if type(module) ~= "table" or type(module[key]) ~= "function" then return end
-    table.insert(Lag.wrapped, { module = module, key = key, old = module[key], new = new })
+    table.insert(Lag.wrapped, { tag = tag or "code", module = module, key = key, old = module[key], new = new })
     module[key] = new
 end
 
@@ -4252,36 +4258,20 @@ function Lag.slow(name, every)
         end
         local start = os.clock()
         cost.calls = cost.calls + 1
-        old(value, ...)
+        if cost.stopped then return end
+        local ok, problem = pcall(old, value, ...)
         cost.time = cost.time + os.clock() - start
+        if not ok then
+            cost.errors = (cost.errors or 0) + 1
+            if cost.errors == 1 then Lag.write(name .. " error: " .. tostring(problem)) end
+            -- Only drawing code is stopped, never Me, Entities, UI, Mining ..
+            if Lag.EVERY[name] and cost.errors >= 5 then cost.stopped = true end
+        end
     end)
-end
-
--- The name of the game script a connection belongs to.
-function Lag.owner(connection)
-    local ok, name = pcall(function() return debug.info(connection.Function, "s") end)
-    return ok and type(name) == "string" and string.match(name, "([^%.]+)$") or nil
-end
-
-function Lag.connections(signal, names, list)
-    if type(getconnections) ~= "function" then return end
-    local ok, found = pcall(getconnections, signal)
-    if not ok or type(found) ~= "table" then return end
-    for _, connection in ipairs(found) do
-        local name = Lag.owner(connection)
-        if name and names[name] then table.insert(list, connection) end
-    end
-end
-
-function Lag.switch(list, on)
-    for _, connection in ipairs(list) do
-        pcall(function() if on then connection:Enable() else connection:Disable() end end)
-    end
 end
 
 -- Black, once.
 function Lag.quiet()
-    if #Lag.wrapped > 0 then return end
     for name, every in pairs(Lag.EVERY) do Lag.slow(name, every) end
     for name, every in pairs(Lag.FULL) do Lag.slow(name, every) end
     local nothing = function() end
@@ -4290,33 +4280,6 @@ function Lag.quiet()
     local fx = Lag.module("FX")
     Lag.replace(fx, "enchSpark", nothing)
     Lag.replace(fx, "sparkle", nothing)
-    if Lag.World then
-        Lag.replace(Lag.World, "reseason", nothing) -- would put the winter pictures back
-        local load = Lag.World.loadZone
-        if type(load) == "function" then
-            Lag.replace(Lag.World, "loadZone", function(...)
-                Lag.cleared = nil -- a new map: thrown away once it is ready
-                return load(...)
-            end)
-        end
-    end
-    pcall(function() Lag.connections(Net.event("Combat").OnClientEvent, Lag.DEAF, Lag.deaf) end)
-    Lag.switch(Lag.deaf, false)
-end
-
--- Black, twice a second: the frame loops get one frame, new ones are found.
-function Lag.pulse()
-    Lag.switch(Lag.loops, true)
-    task.wait()
-    if Lag.mode < 3 or Lag.closed then return end
-    if os.clock() >= Lag.rescanAt then
-        Lag.rescanAt = os.clock() + 5
-        Lag.loops = {}
-        local service = game:GetService("RunService")
-        Lag.connections(service.RenderStepped, Lag.LOOPS, Lag.loops)
-        Lag.connections(service.Heartbeat, Lag.LOOPS, Lag.loops)
-    end
-    Lag.switch(Lag.loops, false)
 end
 
 -- Max: the game's own windows and bars are not drawn either.
@@ -4343,6 +4306,15 @@ end
 
 function Lag.purge()
     local World = Lag.World
+    if not Lag.watching then
+        Lag.watching = true
+        Lag.replace(World, "reseason", function() end, "map") -- would put the winter pictures back
+        local load = World.loadZone
+        Lag.replace(World, "loadZone", function(...)
+            Lag.cleared = nil -- a new map: thrown away once it is ready
+            return load(...)
+        end, "map")
+    end
     for _, layer in ipairs(World.view:GetChildren()) do
         if layer.Name == "Cam" then
             Lag.cam = layer
@@ -4361,13 +4333,14 @@ function Lag.purge()
     Lag.cleared, Lag.clearAt = true, os.clock() + 10
     World.clear()
     if first then
-        table.insert(Lag.log, string.format("%s %s | map %s thrown away: %d -> %d objects", os.date("%H:%M:%S"),
-            Lag.names[Lag.mode], tostring(World.zone), before, Lag.count()))
+        Lag.write(string.format("map %s thrown away: %d -> %d objects", tostring(World.zone), before, Lag.count()))
     end
 end
 
 -- Everything back. The map is built again by the game; its walls (open doors, mined rocks) stay.
 function Lag.rebuild()
+    Lag.unwrap("map")
+    Lag.watching = nil
     local World = Lag.World
     if Lag.cam and World and World.view then Lag.cam.Parent = World.view end
     local screen = Player:FindFirstChildOfClass("PlayerGui")
@@ -4381,16 +4354,63 @@ function Lag.rebuild()
     end
 end
 
-function Lag.loud()
+function Lag.unwrap(tag)
     for index = #Lag.wrapped, 1, -1 do
         local entry = Lag.wrapped[index]
-        if entry.module[entry.key] == entry.new then entry.module[entry.key] = entry.old end
+        if entry.tag == tag then
+            if entry.module[entry.key] == entry.new then entry.module[entry.key] = entry.old end
+            table.remove(Lag.wrapped, index)
+        end
     end
-    Lag.switch(Lag.loops, true)
-    Lag.switch(Lag.deaf, true)
-    for gui in pairs(Lag.guis) do if gui.Parent then gui.Enabled = true end end
-    Lag.wrapped, Lag.loops, Lag.deaf, Lag.guis, Lag.cost = {}, {}, {}, {}, {}
-    Lag.rescanAt = 0
+end
+
+function Lag.loud()
+    Lag.unwrap("code")
+    Lag.cost = {}
+end
+
+-- Black goes in steps: 1 picture off, 2 drawing code slowed down, 3 map thrown away. Each is
+-- measured for 8 s; when the FPS is clearly lower than before, the step is undone.
+Lag.steps = {
+    { name = "picture off" },
+    { name = "drawing code slowed down", on = function() Lag.quiet() end, off = function() Lag.loud() end },
+    { name = "map thrown away", on = function() Lag.purge() end, off = function() Lag.rebuild() end },
+}
+
+function Lag.advance()
+    local now, zone = os.clock(), Lag.World.zone
+    if Lag.step == 0 then
+        Lag.step, Lag.stepAt, Lag.stepFrames, Lag.stepZone, Lag.best = 1, now + 3, nil, zone, nil
+        return
+    end
+    if Lag.step == 3 and not Lag.bad[3] then Lag.purge() end -- new maps
+    if Lag.step > 3 then
+        if not Lag.bad[3] then Lag.purge() end
+        return
+    end
+    if zone ~= Lag.stepZone or Lag.World.loading then -- another map: measure again
+        Lag.stepZone, Lag.stepAt, Lag.stepFrames = zone, now + 3, nil
+        return
+    end
+    if now < Lag.stepAt then return end
+    if not Lag.stepFrames then
+        Lag.stepFrames, Lag.stepFrom = Lag.total, now
+        return
+    end
+    if now - Lag.stepFrom < 8 then return end
+    local fps = (Lag.total - Lag.stepFrames) / (now - Lag.stepFrom)
+    local step = Lag.steps[Lag.step]
+    local worse = Lag.best and fps < Lag.best * 0.85
+    Lag.write(string.format("step %d, %s: %.1f FPS%s", Lag.step, step.name, fps, worse and " = slower, undone" or ""))
+    if worse then
+        Lag.bad[Lag.step] = true
+        if step.off then step.off() end
+    else
+        Lag.best = math.max(Lag.best or 0, fps)
+    end
+    Lag.step, Lag.stepAt, Lag.stepFrames = Lag.step + 1, now + 3, nil
+    local following = Lag.steps[Lag.step]
+    if following and following.on then following.on() end
 end
 
 -- lag_log.txt, every 30 s: FPS, memory, objects and what costs the most.
@@ -4421,12 +4441,10 @@ function Lag.report(frames)
     for index = 1, math.min(6, #rows) do
         table.insert(parts, string.format("%s %.2f", rows[index].name, rows[index].ms))
     end
-    table.insert(Lag.log, string.format("%s %s | %s | %.0f FPS | %s MB | %s objects | %d entities | loops off %d, events off %d%s",
-        os.date("%H:%M:%S"), Lag.names[Lag.mode], tostring(Lag.World and Lag.World.zone), Lag.logFrames / seconds,
-        memory, objects, views, #Lag.loops, #Lag.deaf, #parts > 0 and string.format(
-        " | game code %.2f ms a frame (about %.2f saved): %s", total, saved, table.concat(parts, ", ")) or ""))
-    if #Lag.log > 300 then table.remove(Lag.log, 1) end
-    pcall(writefile, "lag_log.txt", table.concat(Lag.log, "\n"))
+    Lag.write(string.format("%s | %.0f FPS | %s MB | %s objects | %d entities%s",
+        tostring(Lag.World and Lag.World.zone), Lag.logFrames / seconds, memory, objects, views,
+        #parts > 0 and string.format(" | game code %.2f ms a frame (about %.2f saved): %s", total, saved,
+        table.concat(parts, ", ")) or ""))
     Lag.logAt, Lag.logFrames = now, 0
 end
 
@@ -4466,24 +4484,29 @@ function Lag.apply()
         World.viewport = function() return Vector2.new(0, 0) end
         pcall(function()
             local ok, old = pcall(function() return getfpscap() end)
-            Lag.oldFps = ok and tonumber(old) or 60
-            setfpscap(Lag.fps)
+            old = ok and tonumber(old) or nil
+            if old and old > 0 and old < Lag.fps then -- 0 = no limit
+                Lag.oldFps = old
+                setfpscap(Lag.fps)
+            end
         end)
         pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(false) end)
     end
-    Lag.quiet()
-    Lag.purge()
+    Lag.advance()
     if Lag.mode >= 4 then Lag.hideHud() end
 end
 
 function Lag.restore()
     pcall(Lag.loud)
+    for gui in pairs(Lag.guis) do if gui.Parent then gui.Enabled = true end end
+    Lag.guis, Lag.bad, Lag.step = {}, {}, 0
     local World = Lag.World
     if Lag.black then
         World.view.BackgroundColor3 = Lag.black.color
         World.viewport = Lag.black.viewport
         Lag.black = nil
-        pcall(function() setfpscap(Lag.oldFps) end)
+        if Lag.oldFps then pcall(setfpscap, Lag.oldFps) end
+        Lag.oldFps = nil
         pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
     end
     for object in pairs(Lag.hidden) do
@@ -4527,6 +4550,7 @@ do
 
     table.insert(UI.connections, game:GetService("RunService").Heartbeat:Connect(function()
         Lag.frames = Lag.frames + 1
+        Lag.total = Lag.total + 1
     end))
     Gui.Destroying:Connect(function()
         Lag.closed = true
@@ -4538,7 +4562,6 @@ do
         local since = os.clock()
         while Gui.Parent and not Lag.closed do
             if Lag.mode > 1 then Lag.run(Lag.apply) end
-            if Lag.mode > 2 then Lag.run(Lag.pulse) end
             local now = os.clock()
             if now - since >= 1 then
                 counter.Text = string.format("%.0f FPS", Lag.frames / (now - since))
@@ -4606,7 +4629,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V15.4 module loaded")
+print("[Pixel Empire] Auto Raid V15.5 module loaded")
 
 return {
     start = startRoute,
@@ -34367,4 +34390,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.20" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.21" or "Auto Raid + Tower V1.3") .. " loaded")
