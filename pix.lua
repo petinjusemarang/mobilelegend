@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.32
+-- PIXEL EMPIRE | ALL IN ONE V5.33
+-- V5.33: Fixed: "attempt to index nil with key" a few seconds after the start: Resume did not start
+--        again what ran before. The same mistake in the New Year / Multiplier Stones trips.
 -- V5.32: FPS booster: only Max and Off, Max from the start. Max shows a dark dashboard on the whole
 --        screen: what this account does, FPS, latest drops, session numbers, log, start buttons.
 -- V5.31: Our accounts make one party, not two: two parties on a server join up. Tower in Mode PARTY:
@@ -33639,6 +33641,7 @@ end
 -- RESUME AFTER A RELOAD
 --==============================================================--
 
+local Trade, UIx -- filled in further down (WEB TRADE, WINDOW); used by functions above them
 local function resumeStep()
     if not D.resumeAt or os.clock() < D.resumeAt then return end
     if not Store.data or not (Me.zone or Store.zone) then
@@ -33690,7 +33693,7 @@ local Web = { busy = false, sentAt = -math.huge, itemsAt = -math.huge, itemsSig 
     iconQueue = {}, iconDone = {}, iconAt = 0, ICON_EVERY = 4, ICON_BATCH = 15 }
 Web.sentAt = os.clock() - Web.EVERY + 6 -- first report a few seconds after loading
 -- V5.11 web trade (see WEB TRADE below); declared here so the salvage and discard steps can see it.
-local Trade = { wanted = false, at = -math.huge, busy = false, key = nil, worker = false, was = nil,
+Trade = { wanted = false, at = -math.huge, busy = false, key = nil, worker = false, was = nil,
     results = {}, ends = {}, status = "", failures = 0, FAST = 3, SLOW = 10,
     TRAVEL = 900 } -- seconds a character may need to the dome
 do
@@ -37428,7 +37431,7 @@ local THEME = {
 
 local FULL = next(ExtraMods) ~= nil
 local W = 400               -- width of a page
-local UIx = { connections = {}, pages = {}, rows = {}, SIDE = 152, TOP = 58, FOOT = 46, HEIGHT = 600,
+UIx = { connections = {}, pages = {}, rows = {}, SIDE = 152, TOP = 58, FOOT = 46, HEIGHT = 600,
     BAR_W = 330, BAR_H = 44, SIZES = { 0.7, 0.85, 1, 1.15, 1.3 } }
 UIx.WIDTH = UIx.SIDE + W + 12
 UIx.PANE_H = UIx.HEIGHT - UIx.TOP - UIx.FOOT
@@ -38984,4 +38987,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.32" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.33" or "Auto Raid + Tower V1.3") .. " loaded")
