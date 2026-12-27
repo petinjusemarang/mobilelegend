@@ -1,5 +1,13 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.25
+-- PIXEL EMPIRE | ALL IN ONE V5.28
+-- V5.28: Our accounts (the characters of the website): revives them when it is safe (Home: Revive), a
+--        dead one waits up to 14 s for that before it respawns, and those on one map make a party
+--        by themselves (Home: Party).
+-- V5.27: Tower V1.7: in a party the floor chest is broken together: waits (30 s at most) for those still
+--        coming back from the Rift, stays until it is broken, then the door.
+-- V5.26: Archdemon form by itself (Home page: HARD BOSSES / EVERY BOSS / OFF). Only with a limit-broken
+--        Soul Chain Prison worn. Hard = Rift, Mine boss, raid floor 2, Rahu, sea map bosses; other
+--        bosses when the fight is long or HP is low. Tower floors 98-100 save it for the Rift.
 -- V5.25: Tower V1.6: Start floor HIGHEST / FLOOR 81 / FLOOR 41 / FLOOR 1. 81 and 41 are locked: it
 --       waits and says why instead of starting lower.
 -- V5.24: Tower V1.5: rift dodges fixed from a real fight (seven-cut sweep, live cables, safe slices
@@ -4019,7 +4027,15 @@ local function startRoute(startFloor)
             local worker = task.spawn(function()
                 while running and session == mySession and not ended do
                     beat = os.clock()
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     if not ok then
                         problem = tostring(message)
                         break
@@ -4675,7 +4691,9 @@ end)()
 
 local TowerMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TOWER V1.6
+-- PIXEL EMPIRE | AUTO TOWER V1.7
+-- V1.7: boss chest together: in a party it waits (30 s at most) until everybody of the party on this
+-- floor is in the room (back from the Rift), then breaks the chest, and stays until it is broken.
 -- Climbs the Tower by itself:
 --   Town: walks to the Tower keeper, starts a solo run from the highest floor
 --         the game lets you skip to (or floor 1), pays with gold.
@@ -4744,6 +4762,8 @@ local CONFIG = {
     CENTRE_Y = 352,
     CHEST_X = 500,             -- chest after a boss floor
     CHEST_Y = 178,
+    CHEST_PARTY_WAIT = 30,     -- party: seconds to wait for the others before the chest is hit
+    CHEST_BREAK = 20,          -- seconds to stay at a chest that does not break
 
     START = "highest",         -- start value: "highest", or a locked floor: 81, 41 or 1
     RIFT = "off",              -- start value: "off", "Fire", "Ice" or "Lightning" (floor 100)
@@ -6538,6 +6558,7 @@ function Rift.arena(info)
     Dodge.enabled = true
     CENTRE.x, CENTRE.y = info.arena.c[1], info.arena.c[2]
     CONFIG.ARENA_RADIUS = info.arena.r - 25
+    Run.noteMates()
     local target = Run.monsters()
     if target then
         Run.fight(target)
@@ -6589,10 +6610,61 @@ end
 function Run.newFloor(why)
     Log.add(string.format("floor %s (%s) at %s", tostring(Info.floor), why, place()))
     Run.quietSince, Run.doorAt, Run.pressed, Run.chestDone = nil, nil, false, false
+    Run.chestAt, Run.chestGo, Run.chestWait = nil, false, nil
+    Run.chestSeen, Run.chestOver, Run.chestPressed = false, false, false
     Run.spots, Run.bosses, Run.lootUntil = {}, {}, nil
     Info.wave, Info.waveMax = nil, nil
     Dodge.clear()
     Nav.reset()
+end
+
+-- The floor chest, or nil: 20 hits, by the game's own auto attack (reaches 160) once no monster is
+-- left. The door ends the floor for the whole party, so everybody has to be here for the chest.
+Run.chests = nil
+pcall(function() Run.chests = require(Shared.Config.TowerLoot).CHESTS end)
+function Run.chest()
+    for _, view in pairs(Entities.views or {}) do
+        if type(view) == "table" and view.kind == "chest" then return view end
+    end
+    return nil
+end
+
+-- Who fights the Rift with us: they come back one by one.
+function Run.noteMates()
+    if not (Rift.state and Rift.state.phase == "won") then
+        if not Run.riftMates or Run.riftWon then Run.riftMates, Run.riftWon = {}, nil end
+    elseif not Run.riftWon then
+        Run.riftWon = os.clock()
+    end
+    for _, view in pairs(Entities.views or {}) do
+        local id = type(view) == "table" and view.kind == "player" and (tonumber(view.uid) or tonumber(view.ownerId))
+        if id and Run.riftMates then Run.riftMates[id] = true end
+    end
+end
+
+-- Party members on this floor (in the Rift too) that are not in this room yet.
+function Run.missing()
+    local party = Store.party
+    if type(party) ~= "table" or type(party.members) ~= "table" then return 0 end
+    local here = {}
+    for _, view in pairs(Entities.views or {}) do
+        if type(view) == "table" and view.kind == "player" then
+            local id = tonumber(view.uid) or tonumber(view.ownerId)
+            if id then here[id] = true end
+        end
+    end
+    local mine, away = tonumber(Player:GetAttribute("TowerFloor")) or tonumber(Info.floor), 0
+    for _, member in pairs(party.members) do
+        local id = type(member) == "table" and tonumber(member.userId) or tonumber(member)
+        local other = id and id ~= Player.UserId and not here[id] and Players:GetPlayerByUserId(id)
+        local floor = other and tonumber(other:GetAttribute("TowerFloor"))
+        if floor == 0 then floor = nil end
+        -- Fought the Rift with us a moment ago and is not back yet.
+        local rift = other and not floor and Run.riftMates and Run.riftMates[id]
+            and Run.riftWon and os.clock() - Run.riftWon < 120
+        if other and (floor and floor == mine or rift) then away = away + 1 end
+    end
+    return away
 end
 
 -- After the last wave: drops of the bosses, the chest, then the door.
@@ -6609,14 +6681,42 @@ function Run.leaveFloor()
         return
     end
     if Info.bossFloor() and not Run.chestDone then
+        local chest = Run.chest()
+        if chest then Run.chestSeen = true end
+        if not chest and not Run.chestSeen and Run.chests and not Run.chests[Info.floor] then
+            Run.chestDone = true -- only a few boss floors have a chest
+            return
+        end
+        if not Run.chestGo then
+            local away = Run.missing()
+            Run.chestWait = Run.chestWait or now
+            if away > 0 and now - Run.chestWait < CONFIG.CHEST_PARTY_WAIT then
+                -- In the middle: out of reach of the chest, so it is not broken before they come.
+                setStatus("Boss chest", string.format("Waiting for %d of the party before the chest.", away))
+                if Nav.go(CENTRE.x, CENTRE.y + 40, 30) then releaseKeys() end
+                return
+            end
+            Run.chestGo = true
+            Log.add(string.format("chest: starting after %.0f s, %d of the party not here", now - Run.chestWait, away))
+        end
         setStatus("Boss chest", "Walking to the chest.")
         if Nav.go(CONFIG.CHEST_X, CONFIG.CHEST_Y, 14) then
             Run.chestAt = Run.chestAt or now
+            if chest and not Run.chestOver and now - Run.chestAt < CONFIG.CHEST_BREAK then
+                releaseKeys()
+                setStatus("Boss chest", "Breaking the chest.")
+                return
+            end
+            if Run.chestSeen and not Run.chestOver then
+                Run.chestOver = true
+                Log.add("chest: " .. (chest and "did not break" or "broken") .. string.format(" after %.0f s", now - Run.chestAt))
+                Run.chestAt = now -- a moment longer, for its loot and for the others
+            end
             if not Run.chestPressed and now - Run.chestAt > 1 then
                 Run.chestPressed = true
                 pressInteract()
             end
-            if now - Run.chestAt > 3 then
+            if now - Run.chestAt > (Store.party and 5 or 3) then
                 Run.chestDone, Run.chestAt, Run.chestPressed = true, nil, false
                 Nav.reset()
             end
@@ -6846,7 +6946,15 @@ local function startFarm()
             local worker = task.spawn(function()
                 while running and session == mySession and not ended do
                     beat = os.clock()
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     if not ok then
                         problem = tostring(message)
                         break
@@ -7195,13 +7303,14 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Tower V1.6 module loaded")
+print("[Pixel Empire] Auto Tower V1.7 module loaded")
 
 return {
     start = startFarm,
     stop = function(text) if running then stopFarm(text) end end,
     running = function() return running end,
     floor = function() return Info.floor end,
+    rift = function() return CONFIG.RIFT ~= nil and CONFIG.RIFT ~= "off" end,
     -- Path finding for the Director (salvage trip): true once there.
     walk = function(x, y, arrive) return Nav.go(x, y, arrive) end,
     halt = function() releaseKeys() Nav.reset() end,
@@ -10139,7 +10248,15 @@ local function startFarm(trip)
             local worker = task.spawn(function()
                 while running and session == mySession and not ended do
                     beat = os.clock()
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     if not ok then
                         problem = tostring(message)
                         break
@@ -15244,7 +15361,15 @@ local function startFarm(trip)
                 while running and session == mySession and not ended do
                     beat = os.clock()
                     Dig.active = false
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     -- Something else came first (a boss, the ritual, travel): stop mining.
                     if not Dig.active and Dig.current then pcall(Dig.stop, true) end
                     if not ok then
@@ -20261,7 +20386,15 @@ local function startFarm(trip)
                 while running and session == mySession and not ended do
                     beat = os.clock()
                     Dig.active = false
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     -- Something else came first (a boss, the ritual, travel): stop mining.
                     if not Dig.active and Dig.current then pcall(Dig.stop, true) end
                     if not ok then
@@ -22125,7 +22258,15 @@ local function startMining()
             local worker = task.spawn(function()
                 while running and session == mySession and not ended do
                     beat = os.clock()
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     if not ok then
                         problem = tostring(message)
                         break
@@ -32025,7 +32166,15 @@ local function startCave(exitOnly)
             local worker = task.spawn(function()
                 while running and session == mySession and not ended do
                     beat = os.clock()
-                    local ok, message = pcall(step)
+                    local ok, message = true, nil
+                    if Hooks and Hooks.held and Hooks.held() then
+                        if not Hooks.restAt then releaseKeys() end
+                        Hooks.restAt = os.clock()
+                        task.wait(0.1)
+                    else
+                        if Hooks and Hooks.restAt then Hooks.restAt = nil end
+                        ok, message = pcall(step)
+                    end
                     if not ok then
                         problem = tostring(message)
                         break
@@ -32527,6 +32676,9 @@ local CFG = {
     BAG_REARM = 0.85,          -- emptied below this: the next reminder can go out
     BAG_REPEAT_MIN = 30,       -- still full after this many minutes: remind again
     AUTO_RESPAWN = true,       -- dead while a script runs: Respawn at the last save point at once
+    REVIVE = true,             -- hold the revive on our own accounts (website list) when it is safe (V5.28)
+    PARTY = true,              -- our own accounts on the same map make a party by themselves (V5.28)
+    DEMON = "hard",            -- Archdemon form: "hard" bosses, "all" bosses or "off" (V5.26)
     RECONNECT = true,          -- disconnected (kicked, lost connection): join the game again by itself
 }
 
@@ -32574,7 +32726,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -32605,6 +32757,9 @@ local function loadSettings()
         if tonumber(saved.lastRaid) then D.lastRaidAt = tonumber(saved.lastRaid) end
         if type(saved.resumeOn) == "boolean" then CFG.RESUME = saved.resumeOn end
         if type(saved.reconnect) == "boolean" then CFG.RECONNECT = saved.reconnect end
+        if type(saved.revive) == "boolean" then CFG.REVIVE = saved.revive end
+        if type(saved.party) == "boolean" then CFG.PARTY = saved.party end
+        if saved.demon == "hard" or saved.demon == "all" or saved.demon == "off" then CFG.DEMON = saved.demon end
         local resume = saved.resume
         if resume == "director" or resume == "raid" or resume == "tower"
             or ((resume == "afk" or resume == "sea" or resume == "mine" or resume == "rahu"
@@ -34639,6 +34794,9 @@ function Web.step()
             if read and type(reply) == "table" and type(reply.discard) == "table" then
                 Web.setDiscard(reply.discard)
             end
+            if read and type(reply) == "table" and type(reply.friends) == "table" then
+                pcall(D.friends.learn, reply.friends)
+            end
             -- V5.11: a web trade runs on the site: ask /api/trade for this character's part.
             if read and type(reply) == "table" then Trade.wanted = reply.trade == true end
             if read and type(reply) == "table" and type(reply.needIcons) == "table" then
@@ -35127,8 +35285,10 @@ pcall(function()
 end)
 
 function Respawn.step()
-    if not CFG.AUTO_RESPAWN or Respawn.busy or not Me.dead then return end
+    if not Me.dead then Respawn.deadSince = nil return end
+    if not CFG.AUTO_RESPAWN or Respawn.busy then return end
     local now = os.clock()
+    Respawn.deadSince = Respawn.deadSince or now
     if now - Respawn.askedAt < 2 then return end
     -- V4.4: dead in a raid map (floor 1 O5 / floor 2 RD2) = never press Respawn there;
     -- stay down (party can revive, the raid goes on).
@@ -35145,6 +35305,9 @@ function Respawn.step()
         if isRunning(module) then anything = true break end
     end
     if not anything then return end -- nothing runs: you play yourself
+    -- V5.28: one of our accounts stands near and can revive us: give it a moment.
+    local okWait, wait = pcall(D.friends.waitForHelp, now - Respawn.deadSince)
+    if okWait and wait then return end
     Respawn.askedAt, Respawn.busy = now, true
     task.spawn(function()
         local ok, done, answer = pcall(Store.request, "allyRevive", { act = "respawn" })
@@ -35262,11 +35425,440 @@ function Rejoin.watch()
 end
 task.spawn(Rejoin.watch)
 
+-- ARCHDEMON FORM (V5.26)
+-- Store.request("avatar", {on = true}) = the game's own transform button: 60 s long, ready again
+-- after 3 minutes (player attributes AvatarUntil / AvatarCd), +30% stats and damage, and a deadly
+-- hit ends the form at 50% HP instead of killing. Only with a limit-broken Soul Chain Prison worn.
+-- "hard": Rift bosses, the Mine boss, raid floor 2, Rahu and the bosses of the three sea maps at
+-- once; every other boss only when the fight turns out long (LONG seconds and still over half HP)
+-- or we are low on HP. Tower floors 98-100 keep it for the Rift when a Rift is chosen.
+--==============================================================--
+
+D.demon = { RANGE = 200, LONG = 20, LOW = 0.35, KEEP_FROM = 98, busy = false, askedAt = -math.huge, count = 0,
+    SEA = { CV1 = true, UW1 = true, UW2 = true }, DEFS = { RitualGW03 = true } }
+pcall(function()
+    local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+    D.demon.auras = require(Shared.Config.GroundAuras)
+    D.demon.aura = require(Shared.Config.Avatar).AURA
+    D.demon.entities = require(Client:WaitForChild("Entities"))
+end)
+pcall(function()
+    D.demon.mineZone = require(game:GetService("ReplicatedStorage").Shared.Config.MineBoss).ZONE
+end)
+
+function D.demon.worn()
+    local data = Store.data
+    if not data or not D.demon.auras or not D.demon.aura or data.aura ~= D.demon.aura then return false end
+    local _, broken = D.demon.auras.upOfStack(D.demon.auras.wornStack(data))
+    return broken == true
+end
+
+function D.demon.left(name)
+    local at = Player:GetAttribute(name)
+    return type(at) == "number" and math.max(0, at - workspace:GetServerTimeNow()) or 0
+end
+
+-- The boss we fight now: id, def, HP share, is it a Rift / Mine boss.
+function D.demon.boss()
+    local x, y = tonumber(Me.x), tonumber(Me.y)
+    local entities = D.demon.entities
+    if not x or not y or not entities then return nil end
+    local zone = string.match(tostring(Me.zone or Store.zone or ""), "^[^#]+") or ""
+    local best, bestAway
+    for id, entity in pairs(entities.views or {}) do
+        if type(entity) == "table" and entity.kind == "monster" then
+            local share = tonumber(entity.hpFrac) or 1
+            local def = tostring(entity.def or "")
+            local flag = entity.boss
+            local big = (flag ~= nil and flag ~= false and flag ~= 0) or D.demon.DEFS[def]
+                or zone == D.demon.mineZone
+            if def == "RfKeystone" or def == "RfRelayNode" then big = false end
+            local sample = entity.samples and entity.samples[#entity.samples]
+            local ex = tonumber(sample and sample[2] or entity.x)
+            local ey = tonumber(sample and sample[3] or entity.y)
+            if big and share > 0 and ex and ey then
+                local away = math.sqrt((ex - x) ^ 2 + (ey - y) ^ 2)
+                if away <= D.demon.RANGE and (not best or away < bestAway) then
+                    best, bestAway = { id = tostring(id), def = def, share = share, zone = zone }, away
+                end
+            end
+        end
+    end
+    return best
+end
+
+function D.demon.isHard(boss)
+    return RIFT_ZONES[boss.zone] ~= nil or boss.zone == D.demon.mineZone or boss.zone == RaidMod.floor2Zone
+        or D.demon.SEA[boss.zone] == true or D.demon.DEFS[boss.def] == true
+end
+
+-- Why to transform now, or nil.
+function D.demon.reason(boss, fought, myShare)
+    if myShare <= D.demon.LOW and (fought >= 1 or boss.share < 0.999) then return "low HP" end
+    if boss.share <= 0.15 then return nil end
+    -- The fight must have started: the boss lost HP, or it stands locked beside us for a while.
+    if boss.share >= 0.999 and fought < 8 then return nil end
+    if boss.zone == "Tower" and TowerMod.rift and TowerMod.rift() then
+        local floor = tonumber(myFloor())
+        if floor and floor >= D.demon.KEEP_FROM then return nil end
+    end
+    if CFG.DEMON == "all" then return "boss" end
+    if D.demon.isHard(boss) then return "hard boss" end
+    if fought >= D.demon.LONG and boss.share > 0.5 then return "long fight" end
+    return nil
+end
+
+function D.demon.step()
+    if CFG.DEMON == "off" or D.demon.busy or Me.dead or not runningText() then D.demon.fight = nil return end
+    local now = os.clock()
+    local boss = D.demon.boss()
+    local fight = D.demon.fight
+    if not boss then
+        -- Out of reach for a moment (dodging) is still the same fight.
+        if fight and now - fight.seen > 6 then D.demon.fight = nil end
+        return
+    end
+    if not fight or fight.id ~= boss.id then
+        fight = { id = boss.id, since = now }
+        D.demon.fight = fight
+    end
+    fight.seen = now
+    if now - D.demon.askedAt < 10 or D.demon.left("AvatarUntil") > 0 or D.demon.left("AvatarCd") > 0 then return end
+    if not D.demon.worn() then return end
+    local vitals = type(Store.data) == "table" and Store.data.vitals or {}
+    local hp, most = tonumber(vitals.hp), tonumber(vitals.maxHp)
+    local why = D.demon.reason(boss, now - fight.since, hp and most and most > 0 and hp / most or 1)
+    if not why then return end
+    D.demon.askedAt, D.demon.busy = now, true
+    task.spawn(function()
+        local ok, done, answer = pcall(Store.request, "avatar", { on = true })
+        D.demon.busy = false
+        if ok and done then D.demon.count = D.demon.count + 1 end
+        log(string.format("Archdemon form (%s) against %s in %s at %.0f%%: %s", why, boss.def, boss.zone,
+            boss.share * 100, ok and done and "on" or "refused, " .. tostring(ok and answer or done)))
+    end)
+end
+
+-- OUR ACCOUNTS (V5.28): the website answers every report with its characters (reply.friends).
+-- Revive: hold the interact key within 40 units of a downed player (attribute Downed = server time
+-- the 30 s end), standing still, 5 s alone. Only our accounts, only when it is safe, and only while
+-- a script runs. The running script rests meanwhile (Hooks.held, see build.py).
+-- Party: Store.request("partyInvite", {userId}) needs the same map; the invited one gets
+-- Notify kind "invite" and answers "partyAccept". 6 players at most.
+--==============================================================--
+
+D.friends = { list = {}, count = 0, held = false, retryAt = 0, partyAt = 0, asked = {}, revived = 0, conn = nil,
+    REACH = 26, RANGE = 300, MINE_RANGE = 140, MONSTER = 130, BOSS = 320, HP = 0.6, MAX = 6, EVERY = 15,
+    FILE = "pe_friends_" .. Player.UserId .. ".json" }
+Hooks.held = function() return D.friends.held end
+
+function D.friends.set(list)
+    local new, count = {}, 0
+    for _, entry in ipairs(list) do
+        local id = type(entry) == "table" and tonumber(entry.id)
+        if id and id ~= Player.UserId then
+            new[id] = { name = tostring(entry.name or ""), display = tostring(entry.display or "") }
+            count = count + 1
+        end
+    end
+    D.friends.list, D.friends.count = new, count
+end
+
+-- From the website: kept in a file, so it is known right after the next execute.
+function D.friends.learn(list)
+    local ok, json = pcall(HttpService.JSONEncode, HttpService, list)
+    if not ok or json == D.friends.json then return end
+    D.friends.json = json
+    D.friends.set(list)
+    pcall(function() if writefile then writefile(D.friends.FILE, json) end end)
+end
+pcall(function()
+    if isfile and isfile(D.friends.FILE) then D.friends.set(HttpService:JSONDecode(readfile(D.friends.FILE))) end
+end)
+
+function D.friends.place(view)
+    local sample = view.samples and view.samples[#view.samples]
+    return tonumber(sample and sample[2] or view.x), tonumber(sample and sample[3] or view.y)
+end
+
+function D.friends.away(x, y)
+    return math.sqrt((x - (tonumber(Me.x) or 0)) ^ 2 + (y - (tonumber(Me.y) or 0)) ^ 2)
+end
+
+-- Seconds a downed player still has, or nil when standing.
+function D.friends.downLeft(player)
+    local pause = player:GetAttribute("DownedPause")
+    if type(pause) == "number" then return pause end
+    local at = player:GetAttribute("Downed")
+    return type(at) == "number" and math.max(0, at - workspace:GetServerTimeNow()) or nil
+end
+
+-- The views of our accounts in this room: { [user id] = view }.
+function D.friends.near()
+    local found = {}
+    for _, view in pairs(D.demon.entities and D.demon.entities.views or {}) do
+        if type(view) == "table" and view.kind == "player" then
+            local id = tonumber(view.ownerId) or tonumber(view.uid)
+            if id and D.friends.list[id] then found[id] = view end
+        end
+    end
+    return found
+end
+
+function D.friends.myShare()
+    local vitals = type(Store.data) == "table" and Store.data.vitals or {}
+    local hp, most = tonumber(vitals.hp), tonumber(vitals.maxHp)
+    return hp and most and most > 0 and hp / most or 1
+end
+
+-- No living monster close to the spot, no boss anywhere near it.
+function D.friends.calm(x, y, monster)
+    for _, view in pairs(D.demon.entities and D.demon.entities.views or {}) do
+        if type(view) == "table" and view.kind == "monster" and (tonumber(view.hpFrac) or 1) > 0 then
+            local mx, my = D.friends.place(view)
+            if mx and my then
+                local boss = view.boss ~= nil and view.boss ~= false and view.boss ~= 0
+                local reach = boss and D.friends.BOSS or monster or D.friends.MONSTER
+                if math.sqrt((mx - x) ^ 2 + (my - y) ^ 2) < reach then return false end
+            end
+        end
+    end
+    return true
+end
+
+function D.friends.safe(x, y, share, monster)
+    return not Me.dead and Player:GetAttribute("Ghost") ~= true and Player:GetAttribute("Afk") ~= true
+        and D.friends.myShare() >= share and D.friends.calm(x, y, monster)
+        and D.friends.calm(tonumber(Me.x) or 0, tonumber(Me.y) or 0, monster)
+end
+
+-- The nearest of our accounts that is down and can still be reached in time.
+function D.friends.downed()
+    local best, bestAway
+    local range = string.match(baseZone(), "^MC[1B]") and D.friends.MINE_RANGE or D.friends.RANGE
+    for id, view in pairs(D.friends.near()) do
+        local player = Players:GetPlayerByUserId(id)
+        local left = player and D.friends.downLeft(player)
+        local x, y = D.friends.place(view)
+        if left and x and y then
+            local away = D.friends.away(x, y)
+            local helped = (tonumber(player:GetAttribute("ReviveN")) or 0) > 0
+            local need = away / 60 + (helped and 3 or 6)
+            if away <= range and left > need and (not best or away < bestAway) then
+                best, bestAway = { id = id, player = player, x = x, y = y, name = player.Name }, away
+            end
+        end
+    end
+    return best
+end
+
+function D.friends.key(down)
+    pcall(function() game:GetService("VirtualInputManager"):SendKeyEvent(down, Enum.KeyCode.E, false, game) end)
+end
+
+-- Walks there and holds the key. Returns true when our account stands again.
+function D.friends.help(target)
+    local started = os.clock()
+    while D.friends.away(target.x, target.y) > D.friends.REACH + 8 do
+        if D.paused then return false, "another trip started" end
+        if os.clock() - started > 8 then return false, "not reached in time" end
+        if not D.friends.downLeft(target.player) then return false, "already up or gone" end
+        if not D.friends.safe(target.x, target.y, D.friends.HP - 0.15) then return false, "no longer safe" end
+        local ok, there = pcall(TowerMod.walk, target.x, target.y, D.friends.REACH)
+        if not ok then return false, "walk error: " .. tostring(there) end
+        if there then break end
+        task.wait(0.05)
+    end
+    pcall(TowerMod.halt)
+    local still = os.clock()
+    while Me.moving and os.clock() - still < 1 do task.wait(0.05) end
+    local ally
+    pcall(function() ally = require(Client:WaitForChild("AllyRevive", 2)) end)
+    D.friends.key(true)
+    local pressed, lastHeld = os.clock(), os.clock()
+    local why = "not finished in time"
+    while os.clock() - pressed < 12 do
+        task.wait(0.1)
+        if not D.friends.downLeft(target.player) then
+            -- Standing again beside us, or gone to the save point.
+            D.friends.key(false)
+            if D.friends.near()[target.id] then return true end
+            return false, "went to respawn"
+        end
+        if not D.friends.safe(target.x, target.y, 0.35, 90) then why = "no longer safe" break end
+        if ally and ally.holding and ally.holding() then lastHeld = os.clock() end
+        if os.clock() - lastHeld > 2.5 then why = "the game did not take the key" break end
+    end
+    D.friends.key(false)
+    return false, why
+end
+
+function D.friends.reviveStep()
+    if not CFG.REVIVE or D.friends.held or D.paused or os.clock() < D.friends.retryAt then return end
+    if D.friends.count == 0 or Me.dead or not runningText() then return end
+    local target = D.friends.downed()
+    if not target or not D.friends.safe(target.x, target.y, D.friends.HP) then return end
+    D.friends.held = true
+    task.spawn(function()
+        task.wait(0.15) -- the running script lets go of its keys
+        local ok, done, why = pcall(D.friends.help, target)
+        if not ok then
+            D.friends.key(false)
+            done, why = false, "error: " .. tostring(done)
+        end
+        pcall(TowerMod.halt)
+        D.friends.held = false
+        D.friends.retryAt = os.clock() + (done and 0.5 or 4)
+        if done then D.friends.revived = D.friends.revived + 1 end
+        log(done and "revived " .. target.name .. " in " .. baseZone()
+            or "could not revive " .. target.name .. ": " .. tostring(why))
+    end)
+end
+
+-- Dead ourselves: wait for one of our accounts instead of pressing Respawn at once?
+function D.friends.waitForHelp(deadFor)
+    if not CFG.REVIVE or D.friends.count == 0 then return false end
+    local left = D.friends.downLeft(Player)
+    if not left or left < 1.5 then return false end
+    if (tonumber(Player:GetAttribute("ReviveN")) or 0) > 0 then return true end
+    if deadFor > 14 or not D.friends.calm(tonumber(Me.x) or 0, tonumber(Me.y) or 0) then return false end
+    for id, view in pairs(D.friends.near()) do
+        local player = Players:GetPlayerByUserId(id)
+        local x, y = D.friends.place(view)
+        if player and x and y and not D.friends.downLeft(player) and D.friends.away(x, y) <= D.friends.RANGE then
+            return true
+        end
+    end
+    return false
+end
+
+-- PARTY ------------------------------------------------------------
+
+function D.friends.members()
+    local party = Store.party
+    local list, leader = {}, nil
+    if type(party) == "table" and type(party.members) == "table" then
+        for _, member in pairs(party.members) do
+            local id = type(member) == "table" and tonumber(member.userId) or tonumber(member)
+            if id then
+                table.insert(list, id)
+                if type(member) == "table" and member.leader then leader = id end
+            end
+        end
+    end
+    return list, leader
+end
+
+-- Which of our accounts to invite now, from the game's own list of players
+-- (rows: userId, here = same map, party). One inviter only, so invites never cross.
+function D.friends.toInvite(rows, now)
+    local members, leader = D.friends.members()
+    local mine = {}
+    for _, id in ipairs(members) do mine[id] = true end
+    if #members > 0 and leader ~= Player.UserId then return nil end
+    if #members >= D.friends.MAX then return nil end
+    local free, partied = {}, false
+    for _, row in ipairs(rows) do
+        local id = type(row) == "table" and tonumber(row.userId)
+        if id and D.friends.list[id] and row.here and not mine[id] then
+            if row.party then partied = true else table.insert(free, id) end
+        end
+    end
+    table.sort(free)
+    if #members == 0 then
+        -- One of ours has a party here already: its leader invites us. No answer for 60 s: start one.
+        if partied then
+            D.friends.aloneAt = D.friends.aloneAt or now
+            if now - D.friends.aloneAt < 60 then return nil end
+        else
+            D.friends.aloneAt = nil
+        end
+        if free[1] and free[1] < Player.UserId then return nil end
+    else
+        D.friends.aloneAt = nil
+    end
+    for _, id in ipairs(free) do
+        local asked = D.friends.asked[id]
+        -- Not taken 3 times (an old script there): only every 10 minutes.
+        if not asked or now - asked.at >= (asked.n >= 3 and 600 or 45) then return id end
+    end
+    return nil
+end
+
+function D.friends.partyStep()
+    local now = os.clock()
+    if not CFG.PARTY or D.friends.count == 0 or D.friends.partyBusy or now < D.friends.partyAt then return end
+    D.friends.partyAt = now + D.friends.EVERY
+    local zone = baseZone()
+    if D.paused or Me.dead or zone == "Tower" or zone == D.demon.mineZone or RaidMod.raidZones[zone] then return end
+    local members, leader = D.friends.members()
+    if #members >= D.friends.MAX or (#members > 0 and leader ~= Player.UserId) then return end
+    local mine, someone = {}, false
+    for _, id in ipairs(members) do mine[id] = true end
+    for id in pairs(D.friends.list) do
+        if not mine[id] and Players:GetPlayerByUserId(id) then someone = true break end
+    end
+    if not someone then return end
+    D.friends.partyBusy = true
+    task.spawn(function()
+        local ok, done, rows = pcall(Store.request, "players")
+        local id = ok and done and type(rows) == "table" and D.friends.toInvite(rows, os.clock())
+        if id then
+            local asked = D.friends.asked[id] or { n = 0 }
+            asked.n, asked.at = asked.n + 1, os.clock()
+            D.friends.asked[id] = asked
+            local sent, taken, answer = pcall(Store.request, "partyInvite", { userId = id })
+            log(string.format("party: invited %s: %s", D.friends.list[id].name,
+                sent and taken and "sent" or tostring(sent and answer or taken)))
+            D.friends.partyAt = os.clock() + 4 -- the next one soon
+        end
+        D.friends.partyBusy = false
+    end)
+end
+
+-- Is this name one of our accounts, and is that very account on this server?
+function D.friends.byName(name)
+    for id, friend in pairs(D.friends.list) do
+        if name ~= "" and (friend.name == name or friend.display == name) then
+            local player = Players:GetPlayerByUserId(id)
+            if player and (player.Name == name or player.DisplayName == name) then return id end
+        end
+    end
+    return nil
+end
+
+function D.friends.onNotify(data)
+    if type(data) ~= "table" then return end
+    if data.kind ~= "invite" or not CFG.PARTY or #D.friends.members() > 0 then return end
+    local args = type(data.args) == "table" and data.args or {}
+    local name = tostring(args[1] or "")
+    if not D.friends.byName(name) then return end
+    task.delay(0.5, function()
+        local ok, done, answer = pcall(Store.request, "partyAccept")
+        pcall(function() require(Client.UI).inviteGone() end)
+        log("party: invite of " .. name .. (ok and done and " accepted" or " failed: " .. tostring(ok and answer or done)))
+    end)
+end
+pcall(function()
+    local Net = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Net"))
+    D.friends.conn = Net.event("Notify").OnClientEvent:Connect(function(data) pcall(D.friends.onNotify, data) end)
+end)
+
 local function tick(dt)
     track()
     -- The key check (keygate.lua) sends this with its check-in every 2 minutes.
     if type(shared) == "table" then shared.PE_KeyActivity = runningText() or "Idle" end
     pcall(Respawn.step)
+    local formed, trouble1 = pcall(D.demon.step)
+    if not formed and not D.demon.warned then
+        D.demon.warned = true
+        log("Archdemon form error: " .. tostring(trouble1))
+    end
+    local helped, trouble2 = pcall(function() D.friends.reviveStep() D.friends.partyStep() end)
+    if not helped and not D.friends.warned then
+        D.friends.warned = true
+        log("friends error: " .. tostring(trouble2))
+    end
     pcall(countStats, dt or 0)
     local ok, problem = pcall(checkBag)
     if not ok and not D.bagWarned then
@@ -35994,6 +36586,48 @@ do
     end, function() CFG.RECONNECT = not CFG.RECONNECT end)
     bottom = bottom + 64
 
+    -- Archdemon form: one row, says whether this character can use it.
+    local form = makeCard(Home, 10, bottom, W - 20, 36)
+    makeText(form, "Archdemon form", 10, 0, 100, 36, 12, THEME.text)
+    local formNote = makeText(form, "", 112, 0, W - 20 - 112 - 138, 36, 11, THEME.muted)
+    local formButton = makeButton(form, "", W - 20 - 130, 5, 122, 26, THEME.line, THEME.text)
+    formButton.MouseButton1Click:Connect(function()
+        CFG.DEMON = CFG.DEMON == "hard" and "all" or CFG.DEMON == "all" and "off" or "hard"
+        saveSettings()
+        UIx.press(UIx.homeUpdate)
+    end)
+    table.insert(settings, { button = formButton, getText = function()
+        local okWorn, worn = pcall(D.demon.worn)
+        local active, wait = D.demon.left("AvatarUntil"), D.demon.left("AvatarCd")
+        formNote.Text = active > 0 and "Active, " .. math.ceil(active) .. " s left"
+            or not (okWorn and worn) and "Not worn on this character"
+            or wait > 0 and "Ready in " .. mmss(wait) or "Ready"
+        return CFG.DEMON == "hard" and "HARD BOSSES" or CFG.DEMON == "all" and "EVERY BOSS" or "OFF",
+            CFG.DEMON ~= "off" and THEME.green
+    end })
+    bottom = bottom + 44
+
+    -- Our accounts: the characters of the website.
+    local ours = makeCard(Home, 10, bottom, W - 20, 36)
+    makeText(ours, "Our accounts", 10, 0, 90, 36, 12, THEME.text)
+    local oursNote = makeText(ours, "", 102, 0, W - 20 - 102 - 200, 36, 11, THEME.muted)
+    for index, row in ipairs({ { "REVIVE", "Revive" }, { "PARTY", "Party" } }) do
+        local name, title = row[1], row[2]
+        local button = makeButton(ours, "", W - 20 - 192 + (index - 1) * 94, 5, 90, 26, THEME.line, THEME.text)
+        button.MouseButton1Click:Connect(function()
+            CFG[name] = not CFG[name]
+            saveSettings()
+            UIx.press(UIx.homeUpdate)
+        end)
+        table.insert(settings, { button = button, getText = function()
+            local here = 0
+            for id in pairs(D.friends.list) do if Players:GetPlayerByUserId(id) then here = here + 1 end end
+            oursNote.Text = D.friends.count == 0 and "No list yet" or here .. " of " .. D.friends.count .. " here"
+            return title .. (CFG[name] and " ON" or " OFF"), CFG[name] and THEME.green
+        end })
+    end
+    bottom = bottom + 44
+
     -- What this session brought in.
     local stats = makeCard(Home, 10, bottom, W - 20, 88)
     for index, name in ipairs({ "Raids", "Gear", "Runes", "Bag", "Tower floors", "Bosses", "Ore", "Time running" }) do
@@ -36288,6 +36922,9 @@ end
 Gui.Destroying:Connect(function()
     stopAll("Closed.")
     if Respawn.conn then Respawn.conn:Disconnect() end
+    if D.friends.conn then D.friends.conn:Disconnect() end
+    if D.friends.held then D.friends.key(false) D.friends.held = false end
+    D.friends.list, D.friends.count = {}, 0
     for _, connection in ipairs(UIx.connections) do connection:Disconnect() end
     -- The raid and Tower modules clean up when their own windows go.
     for _, module in pairs(UIx.modules) do
@@ -36322,4 +36959,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.25" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.28" or "Auto Raid + Tower V1.3") .. " loaded")
