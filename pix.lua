@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.31
+-- PIXEL EMPIRE | ALL IN ONE V5.32
+-- V5.32: FPS booster: only Max and Off, Max from the start. Max shows a dark dashboard on the whole
+--        screen: what this account does, FPS, latest drops, session numbers, log, start buttons.
 -- V5.31: Our accounts make one party, not two: two parties on a server join up. Tower in Mode PARTY:
 --        one run for the whole party (the leader starts it when the others are here).
 --        Every setting of the pages Home, Raid + Tower, Raid, Tower, AFK farm, Sea bosses, Rahu,
@@ -4227,26 +4229,25 @@ end
 --==============================================================--
 -- REDUCE LAG
 -- Off  : normal picture
--- Low  : other players, their pets, effects, drops and numbers are hidden
--- Black: nothing of the world is drawn, the drawing code runs a few times a second (V15.2),
---        the map is thrown away (V15.4)
--- Max  : Black + no game bars and windows
+-- Max  : nothing of the world is drawn, the drawing code runs a few times a second (V15.2), the map
+--        is thrown away (V15.4), no game bars and windows. The All in One shows its dashboard.
+-- V5.32: only Off and Max (Low and Black are gone), Max from the start; Off is remembered.
 -- Monsters and players are not deleted: the game keeps positions and health in the same
 -- objects, and our script reads them. The map picture is (V15.4). Everything comes back when it is switched off.
 --==============================================================--
 
 local Lag = {
-    mode = 1,
-    names = { "Off", "Low", "Black", "Max" },
+    mode = 4,
+    names = { [1] = "Off", [4] = "Max" },
     fps = 60,          -- Black and Max: a lower FPS limit is raised to this, a higher one stays
-    file = "pe_lag_" .. Player.UserId .. ".txt",
+    file = "pe_fps_" .. Player.UserId .. ".txt",
     hidden = {},       -- [object] = true, shown again when switched off
     was = {},          -- [game setting] = { value before us }
     frames = 0,
 }
 pcall(function() Lag.World = require(Client:WaitForChild("World", 5)) end)
 pcall(function()
-    if isfile(Lag.file) then Lag.mode = table.find(Lag.names, readfile(Lag.file)) or 1 end
+    if isfile(Lag.file) then Lag.mode = readfile(Lag.file) == "Off" and 1 or 4 end
 end)
 
 -- The game's own display settings, changed on this screen only.
@@ -4585,7 +4586,7 @@ end
 
 do
     local card = makeCard(Body, 10, 374, 280, 36)
-    makeText(card, "Reduce lag", 12, 0, 90, 36, 12, THEME.text)
+    makeText(card, "FPS booster", 12, 0, 90, 36, 12, THEME.text)
     local counter = makeText(card, "", 104, 0, 70, 36, 12, THEME.muted)
     local button = makeButton(card, "", 184, 5, 86, 26, THEME.line, THEME.text)
     local function show()
@@ -4601,9 +4602,10 @@ do
         if Lag.mode > 1 then Lag.run(Lag.apply) end
         pcall(function() writefile(Lag.file, Lag.names[Lag.mode]) end)
     end
-    button.MouseButton1Click:Connect(function() pick(Lag.mode % #Lag.names + 1) end)
-    table.insert(UI.remote, { key = "lag", label = "Reduce lag", note = "Black: no picture. Max: no game bars either.",
-        options = { { 1, "Off" }, { 2, "Low" }, { 3, "Black" }, { 4, "Max" } }, get = function() return Lag.mode end, set = pick })
+    button.MouseButton1Click:Connect(function() pick(Lag.mode == 1 and 4 or 1) end)
+    Lag.pick = pick
+    table.insert(UI.remote, { key = "lag", label = "FPS booster", note = "Max: the game is not drawn, a dark dashboard shows what goes on.",
+        options = { { 1, "Off" }, { 4, "Max" } }, get = function() return Lag.mode end, set = pick })
 
     table.insert(UI.connections, game:GetService("RunService").Heartbeat:Connect(function()
         Lag.frames = Lag.frames + 1
@@ -4621,7 +4623,8 @@ do
             if Lag.mode > 1 then Lag.run(Lag.apply) end
             local now = os.clock()
             if now - since >= 1 then
-                counter.Text = string.format("%.0f FPS", Lag.frames / (now - since))
+                Lag.now, Lag.nowAt = Lag.frames / (now - since), now
+                counter.Text = string.format("%.0f FPS", Lag.now)
                 pcall(Lag.report, Lag.frames)
                 Lag.frames, since = 0, now
             end
@@ -4706,7 +4709,9 @@ return {
         Discord.post(channel, { embed })
         return true
     end,
+    lag = { mode = function() return Lag.mode end, set = function(v) Lag.pick(v) end, fps = function() return Lag.now, Lag.nowAt end },
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -7362,6 +7367,7 @@ return {
     halt = function() releaseKeys() Nav.reset() end,
     stats = function() return Enter.runs, Run.floorsDone, Run.deaths, Info.best end,
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -11010,6 +11016,7 @@ return {
     statDone = function() return Stat.done and not running end,
     statTrip = function() return Stat.trip end,
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -16039,6 +16046,7 @@ return {
     halt = function() forceReleaseKeys() Nav.reset() Travel.laneState = nil end,
     calm = function() return Hunt.target == nil and Hunt.lootUntil == nil end,
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -22953,6 +22961,7 @@ return {
     stop = function() if running then stopMining() end end,
     running = function() return running end,
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -25672,6 +25681,7 @@ return {
         if State.running then stopRun("Off", "Stopped from Home (auto stays on for the next load).") end
     end,
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -27164,6 +27174,7 @@ return {
         start()
     end,
     stop = function() stop("Stopped from Home.") end,
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -28030,6 +28041,7 @@ return {
         Rune.stop()
     end,
     settings = function() return UI.remote end, -- V5.31: website page Settings
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -32971,6 +32983,7 @@ return {
     ores = function() return Loot.items end,
     report = report,
     apply = apply,
+    state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -35307,7 +35320,7 @@ function Web.step()
         local code = fine and type(answer) == "table" and tonumber(answer.StatusCode) or 0
         if code >= 200 and code < 300 then
             if Web.failures > 0 then log("website: reports arrive again") end
-            Web.failures = 0
+            Web.failures, Web.okAt = 0, os.clock()
             if info then for name in pairs(info) do Web.known[name] = true end end
             if body.settings then Web.settingsSig, Web.settingsAt = settingsSig, os.clock() end
             if body.items then Web.itemsSig, Web.itemsAt = signature, os.clock() end
@@ -38487,6 +38500,7 @@ do
 end
 
 local function display()
+    UIx.dash.step()
     UIx.layout()
     UIx.refresh()
     if D.winSmall or UIx.page() ~= "director" then return end
@@ -38544,7 +38558,391 @@ local function display()
     end
 end
 
+--------------------------------------------------------------------
+-- FPS BOOSTER MAX: THE DASHBOARD (V5.32)
+-- Max draws nothing of the game, so a dark screen takes its place: what this account does, FPS,
+-- drops, session numbers, log. It is on from the start; "Turn off Max" brings the game and the
+-- window back. Its background lets clicks through (the Tower module presses a game button).
+--------------------------------------------------------------------
+
+UIx.dash = { fps = {}, texts = {}, on = false, closedAt = 0 }
+
+-- What came into the bag: new gear and more of a material, newest first. Looked at every 2 s.
+D.feed = { list = {}, at = 0, n = 0 }
+function D.feed.add(key, name, color, amount)
+    local list = D.feed.list
+    D.feed.n = D.feed.n + 1
+    for index, entry in ipairs(list) do
+        if entry.key == key and os.time() - entry.time < 600 then -- the same material again: one line
+            table.remove(list, index)
+            amount = amount + entry.amount
+            break
+        end
+    end
+    table.insert(list, 1, { key = key, name = name, color = color, amount = amount, time = os.time() })
+    while #list > 30 do table.remove(list) end
+end
+
+function D.feed.rarity(id)
+    local rarity = Web.Items and Web.Items.RARITY and Web.Items.RARITY[id]
+    return type(rarity) == "table" and typeof(rarity.color) == "Color3" and rarity.color or nil
+end
+
+function D.feed.step()
+    local feed, data, now = D.feed, Store.data, os.clock()
+    if now - feed.at < 2 or type(data) ~= "table" then return end
+    feed.at = now
+    local mats, items = type(data.mats) == "table" and data.mats or {}, type(data.items) == "table" and data.items or {}
+    local oldMats, oldItems = feed.mats, feed.items
+    feed.mats, feed.items = {}, {}
+    local fresh, more = {}, {}
+    for id, count in pairs(mats) do
+        count = tonumber(count) or 0
+        feed.mats[id] = count
+        if oldMats and count > (oldMats[id] or 0) then table.insert(more, { id, count - (oldMats[id] or 0) }) end
+    end
+    for uid, item in pairs(items) do
+        feed.items[uid] = true
+        if oldItems and not oldItems[uid] and type(item) == "table" then table.insert(fresh, { uid, item }) end
+    end
+    if not oldMats or #fresh + #more > 40 then return end -- first look, or the whole bag was loaded again
+    for _, entry in ipairs(more) do
+        local name, stack
+        pcall(function() stack = Web.Items.STACK[entry[1]] end)
+        pcall(function() name = englishName(stack.name) end)
+        D.feed.add("m:" .. tostring(entry[1]), name or tostring(entry[1]), stack and D.feed.rarity(stack.rarity), entry[2])
+    end
+    for _, entry in ipairs(fresh) do
+        local name
+        pcall(function() name = Web.ItemUtil.displayName(entry[2], "en") end)
+        D.feed.add("g:" .. tostring(entry[1]), type(name) == "string" and name or "Gear", D.feed.rarity(entry[2].r), 1)
+    end
+end
+
+-- EXP and gold since the script started.
+D.gain = { xp = 0, since = os.clock() }
+pcall(function() D.gain.formulas = require(game:GetService("ReplicatedStorage").Shared.Formulas) end)
+function D.gain.next(level)
+    local ok, need = pcall(function() return D.gain.formulas.xpToNext(level) end)
+    return ok and tonumber(need) or nil
+end
+function D.gain.step()
+    local gain, data = D.gain, Store.data
+    if type(data) ~= "table" then return end
+    local level, xp, gold = tonumber(data.level) or 1, tonumber(data.xp) or 0, tonumber(data.gold)
+    if gain.level then
+        local added = xp - gain.last
+        if level > gain.level and level - gain.level <= 50 then
+            for l = gain.level, level - 1 do added = added + (gain.next(l) or 0) end
+        end
+        if added > 0 then gain.xp = gain.xp + added end
+    end
+    gain.level, gain.last = level, xp
+    gain.gold = gain.gold or gold
+end
+
+function UIx.short(n)
+    n = tonumber(n) or 0
+    local size = math.abs(n)
+    for _, unit in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e4, "K", 1e3 } }) do
+        if size >= unit[1] then return string.format("%.1f%s", n / (unit[3] or unit[1]), unit[2]) end
+    end
+    return string.format("%d", math.floor(n))
+end
+
+function UIx.clock(seconds)
+    seconds = math.floor(seconds)
+    return string.format("%d:%02d:%02d", seconds // 3600, seconds // 60 % 60, seconds % 60)
+end
+
+-- Sets a text only when it changed: nothing is laid out again for nothing.
+function UIx.dash.set(label, text, color)
+    text = tostring(text)
+    if label.Text ~= text then label.Text = text end
+    if color and label.TextColor3 ~= color then label.TextColor3 = color end
+end
+
+function UIx.dash.build()
+    local dash = UIx.dash
+    local WIDE, HIGH = 960, 560
+    local gui = make("ScreenGui", CoreGui, { Name = "PE_Dashboard", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 998 })
+    dash.gui = gui
+    make("Frame", gui, { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(11, 9, 15), BorderSizePixel = 0, Active = false })
+    local root = make("Frame", gui, { Size = UDim2.fromOffset(WIDE, HIGH), BackgroundTransparency = 1, Active = false })
+    dash.root, dash.scale = root, make("UIScale", root, { Scale = 1 })
+    dash.fit = function()
+        local screen = gui.AbsoluteSize
+        if screen.X <= 0 or screen.Y <= 0 then return end
+        -- 40 px at the top belong to Roblox (menu and chat button).
+        local scale = math.clamp(math.min((screen.X - 24) / WIDE, (screen.Y - 52) / HIGH), 0.3, 3)
+        dash.scale.Scale = scale
+        root.Position = UDim2.fromOffset(math.floor((screen.X - WIDE * scale) / 2), math.floor(40 + (screen.Y - 40 - HIGH * scale) / 2))
+    end
+    local function right(label) label.TextXAlignment = Enum.TextXAlignment.Right return label end
+    local function meter(parent, x, top, width, color)
+        local back = makeBox(parent, x, top, width, 8, THEME.line)
+        round(back, 4)
+        local fill = makeBox(back, 0, 0, 0, 8, color)
+        round(fill, 4)
+        return function(share)
+            local size = UDim2.fromOffset(math.floor(width * math.clamp(share, 0, 1)), 8)
+            if fill.Size ~= size then fill.Size = size end
+        end
+    end
+    local t = dash.texts
+
+    -- Who, and the buttons
+    t.name = makeText(root, "", 0, 4, 420, 26, 20, THEME.text, true)
+    t.who = makeText(root, "", 0, 31, 420, 18, 13, THEME.muted)
+    local menu = makeButton(root, "Full menu", WIDE - 372, 10, 110, 34, THEME.card, THEME.text)
+    local stop = makeButton(root, "Stop all", WIDE - 252, 10, 110, 34, THEME.red, THEME.text)
+    local off = makeButton(root, "Turn off Max", WIDE - 132, 10, 132, 34, THEME.gold, THEME.goldText)
+    menu.MouseButton1Click:Connect(function()
+        UIx.press(function()
+            Main.Visible = not Main.Visible or not Gui.Enabled
+            Gui.Enabled = true
+            if D.winSmall and Main.Visible then UIx.setSmall(false) end
+        end)
+    end)
+    stop.MouseButton1Click:Connect(function() UIx.press(UIx.stopEverything) end)
+    off.MouseButton1Click:Connect(function() UIx.press(function() RaidMod.lag.set(1) UIx.dash.step() end) end)
+    t.menu, t.stop = menu, stop
+
+    -- What to farm
+    dash.modes = {}
+    local names = {}
+    for _, name in ipairs({ "director", "raid", "tower", "afk", "sea", "mine", "cave", "rahu" }) do
+        if name == "director" or UIx.modules[name] then table.insert(names, name) end
+    end
+    local width = (WIDE - 8 * (#names - 1)) / #names
+    for index, name in ipairs(names) do
+        local button = makeButton(root, UIx.info[name][1], (index - 1) * (width + 8), 60, width, 32, THEME.card, THEME.text)
+        button.MouseButton1Click:Connect(function() UIx.press(function() UIx.toggle(name) UIx.dash.update() end) end)
+        dash.modes[name] = button
+    end
+
+    -- Now
+    local now = makeCard(root, 0, 104, 580, 166)
+    t.now = makeText(now, "", 16, 10, 548, 26, 19, THEME.green, true)
+    t.stage = makeText(now, "", 16, 38, 548, 18, 14, THEME.gold, true)
+    t.status = makeText(now, "", 16, 57, 548, 32, 13, THEME.text)
+    t.status.TextWrapped, t.status.TextYAlignment = true, Enum.TextYAlignment.Top
+    for index, row in ipairs({ { "hp", "HP", THEME.green }, { "xp", "EXP", THEME.blue }, { "boss", "Boss", THEME.red } }) do
+        local top = 72 + index * 22
+        t[row[1] .. "Name"] = makeText(now, row[2], 16, top, 128, 18, 12, THEME.muted)
+        dash[row[1]] = meter(now, 150, top + 5, 254, row[3])
+        t[row[1]] = right(makeText(now, "", 410, top, 154, 18, 12, THEME.text))
+    end
+
+    -- FPS
+    local speed = makeCard(root, 590, 104, 370, 166)
+    t.fps = makeText(speed, "--", 16, 8, 120, 46, 40, THEME.green, true)
+    makeText(speed, "FPS", 16, 52, 60, 16, 12, THEME.muted)
+    t.fpsMore = right(makeText(speed, "", 140, 12, 214, 18, 13, THEME.text))
+    t.net = right(makeText(speed, "", 140, 31, 214, 18, 13, THEME.muted))
+    t.load = right(makeText(speed, "", 140, 50, 214, 18, 13, THEME.muted))
+    dash.bars = {}
+    for index = 1, 56 do
+        local bar = makeBox(speed, 16 + (index - 1) * 6.05, 156, 4, 0, THEME.green)
+        bar.AnchorPoint = Vector2.new(0, 1)
+        dash.bars[index] = bar
+    end
+
+    -- Drops
+    local drops = makeCard(root, 0, 280, 372, 280)
+    makeText(drops, "Latest drops", 16, 8, 200, 20, 14, THEME.gold, true)
+    t.dropCount = right(makeText(drops, "", 216, 8, 140, 20, 12, THEME.muted))
+    dash.drops = {}
+    for index = 1, 11 do
+        local top = 11 + index * 22
+        dash.drops[index] = { makeText(drops, "", 16, top, 226, 20, 13, THEME.text),
+            right(makeText(drops, "", 242, top, 56, 20, 13, THEME.text)), right(makeText(drops, "", 300, top, 56, 20, 12, THEME.muted)) }
+    end
+    t.noDrops = makeText(drops, "Nothing yet. New gear and materials show up here.", 16, 33, 340, 20, 13, THEME.muted)
+
+    -- Numbers
+    local function rows(card, width1, list, from)
+        for index, name in ipairs(list) do
+            local top = from + (index - 1) * 22
+            makeText(card, name, 16, top, width1 - 32, 20, 13, THEME.muted)
+            t[name] = right(makeText(card, "", 16, top, width1 - 32, 20, 13, THEME.text, true))
+        end
+    end
+    local session = makeCard(root, 382, 280, 198, 280)
+    makeText(session, "This session", 16, 8, 160, 20, 14, THEME.gold, true)
+    rows(session, 198, { "Time running", "EXP per hour", "Gold", "Raids", "Tower floors", "Bosses", "Gear", "Runes", "Ore", "Deaths", "Multiplier Stones" }, 33)
+    local world = makeCard(root, 590, 280, 370, 122)
+    rows(world, 185, { "Gold now", "Gold FAAN", "Silver FAAN", "Diamonds", "Bag" }, 6)
+    local side = make("Frame", world, { Position = UDim2.fromOffset(185, 0), Size = UDim2.fromOffset(185, 122), BackgroundTransparency = 1 })
+    rows(side, 185, { "Raid gate", "Raids now", "Party", "Website", "Server" }, 6)
+
+    -- Log
+    local card = makeCard(root, 590, 412, 370, 148)
+    makeText(card, "Log", 16, 8, 200, 20, 14, THEME.gold, true)
+    dash.lines = {}
+    for index = 1, 6 do dash.lines[index] = makeText(card, "", 16, 13 + index * 18, 338, 18, 12, THEME.muted) end
+
+    dash.fit()
+    table.insert(UIx.connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() pcall(dash.fit) end))
+end
+
+-- The status of the script that runs: its own two lines.
+function UIx.dash.doing()
+    if D.paused then return "Trip", D.paused end
+    for _, name in ipairs({ "raid", "tower", "sea", "afk", "mine", "cave", "rahu", "bond", "trade", "smelt" }) do
+        local module = UIx.modules[name]
+        if module and isRunning(module) and module.state then
+            local ok, stage, text = pcall(module.state)
+            if ok then return tostring(stage or ""), tostring(text or "") end
+        end
+    end
+    if D.on then return D.want and string.upper(D.want) or "Waiting", D.reason end
+    return "", "Press one of the buttons above to start."
+end
+
+function UIx.dash.update()
+    local dash, set = UIx.dash, UIx.dash.set
+    local t, data = dash.texts, type(Store.data) == "table" and Store.data or {}
+    local running, zone = runningText(), baseZone()
+    local floor = zone == "Tower" and myFloor() or nil
+    set(t.name, Player.DisplayName)
+    set(t.who, string.format("%s, level %s", tostring(data.class or "?"), tostring(data.level or "?")))
+    set(t.menu, Main.Visible and Gui.Enabled and "Close menu" or "Full menu")
+    t.stop.BackgroundColor3 = running and THEME.red or THEME.card
+    for name, button in pairs(dash.modes) do
+        local on = UIx.isOn(name)
+        button.BackgroundColor3 = on and THEME.green or THEME.card
+        button.TextColor3 = on and THEME.goldText or THEME.text
+    end
+
+    set(t.now, running or "Nothing runs", running and THEME.green or THEME.muted)
+    local stage, text = UIx.dash.doing()
+    local place = D.ny.zoneName(zone) .. (floor and (" floor " .. floor) or "")
+        .. (tonumber(Me.x) and tonumber(Me.y) and string.format("  (%d, %d)", Me.x, Me.y) or "")
+    set(t.stage, place)
+    set(t.status, stage ~= "" and stage ~= text and (stage .. ": " .. text) or text)
+    local vitals = type(data.vitals) == "table" and data.vitals or {}
+    local hp, most = tonumber(vitals.hp) or 0, math.max(1, tonumber(vitals.maxHp) or 1)
+    dash.hp(hp / most)
+    set(t.hp, Me.dead and "Dead" or UIx.short(hp) .. " / " .. UIx.short(most), Me.dead and THEME.red or THEME.text)
+    local need = D.gain.next(tonumber(data.level) or 1)
+    local xp = need and need > 0 and (tonumber(data.xp) or 0) / need or 0
+    dash.xp(xp)
+    set(t.xp, need and string.format("%.1f%%", xp * 100) or "--")
+    local ok, boss = pcall(D.demon.boss)
+    boss = ok and boss or nil
+    local monster = boss and D.ny.Monsters and D.ny.Monsters[boss.def]
+    dash.boss(boss and boss.share or 0)
+    set(t.bossName, boss and (monster and englishName(monster.name) or boss.def) or "Boss", boss and THEME.text or THEME.muted)
+    set(t.boss, boss and string.format("%.0f%%", boss.share * 100) or "none near")
+
+    local feed = D.feed.list
+    t.noDrops.Visible = #feed == 0
+    set(t.dropCount, D.feed.n > 0 and D.feed.n .. " in all" or "")
+    for index, row in ipairs(dash.drops) do
+        local entry = feed[index]
+        set(row[1], entry and entry.name or "", entry and (entry.color or THEME.text))
+        set(row[2], entry and entry.amount > 1 and "x" .. UIx.short(entry.amount) or "")
+        local ago = entry and os.time() - entry.time or 0
+        set(row[3], not entry and "" or ago < 60 and "now" or ago < 3600 and ago // 60 .. " min" or ago // 3600 .. " h")
+    end
+
+    local s, bag, gain = D.stats, D.bag, D.gain
+    local hours = math.max(60, os.clock() - gain.since) / 3600
+    local gold = (tonumber(data.gold) or 0) - (gain.gold or tonumber(data.gold) or 0)
+    set(t["Time running"], UIx.clock(D.busyTime))
+    set(t["EXP per hour"], UIx.short(gain.xp / hours))
+    set(t.Gold, (gold > 0 and "+" or "") .. UIx.short(gold), gold < 0 and THEME.red or gold > 0 and THEME.green or THEME.text)
+    set(t.Raids, s.raids or 0)
+    set(t["Tower floors"], s.floors or 0)
+    set(t.Bosses, (s.bosses or 0) + (s.seaKills or 0) + (s.rahuWyrm or 0))
+    set(t.Gear, s.gear or 0)
+    set(t.Runes, s.runes or 0)
+    set(t.Ore, (s.seaOres or 0) + (s.mineOres or 0) + (s.rahuOres or 0) + (s.caveOres or 0))
+    set(t.Deaths, math.max(s.deaths or 0, s.respawns or 0))
+    set(t["Multiplier Stones"], D.amp.made)
+    set(t["Gold now"], UIx.short(data.gold), THEME.gold)
+    set(t["Gold FAAN"], D.ny.have("FaanG1"))
+    set(t["Silver FAAN"], D.ny.have("FaanF3"))
+    set(t.Diamonds, UIx.short(data.diamonds))
+    set(t.Bag, bag.size > 0 and string.format("%d/%d", bag.used, bag.size) or "--",
+        bag.size > 0 and bag.used / bag.size >= CFG.BAG_WARN and THEME.red or THEME.text)
+    local open = gateOpen()
+    local left = 0
+    pcall(function() left = tonumber(RaidMod.gateLeft()) or 0 end)
+    set(t["Raid gate"], open and "open " .. mmss(left) or "closed", open and THEME.green or THEME.text)
+    set(t["Raids now"], raidBusy() and "busy" or "quiet")
+    local _, _, members = partyFloor()
+    set(t.Party, (tonumber(members) or 0) > 0 and members .. " others" or "none")
+    local url = Web.link()
+    local fresh = Web.okAt ~= nil and os.clock() - Web.okAt < 90
+    set(t.Website, not url and "off" or fresh and "connected" or Web.failures > 0 and "no answer" or "waiting",
+        url and fresh and THEME.green or url and Web.failures > 0 and THEME.red or THEME.text)
+    local players = 0
+    pcall(function() players = #game:GetService("Players"):GetPlayers() end)
+    set(t.Server, players .. (players == 1 and " player" or " players"))
+    for index, label in ipairs(dash.lines) do set(label, D.lines[math.max(0, #D.lines - #dash.lines) + index] or "") end
+end
+
+-- Once a second: the FPS and its graph (the last 56 seconds).
+function UIx.dash.speed(fps)
+    local dash, t, list = UIx.dash, UIx.dash.texts, UIx.dash.fps
+    table.insert(list, fps)
+    while #list > #dash.bars do table.remove(list, 1) end
+    local low, sum, top = math.huge, 0, 60
+    for _, value in ipairs(list) do low, sum, top = math.min(low, value), sum + value, math.max(top, value) end
+    dash.set(t.fps, string.format("%.0f", fps), fps >= 45 and THEME.green or fps >= 25 and THEME.gold or THEME.red)
+    dash.set(t.fpsMore, string.format("average %.0f, lowest %.0f", sum / #list, low))
+    for index, bar in ipairs(dash.bars) do
+        local value = list[#list - #dash.bars + index]
+        local size = UDim2.fromOffset(4, value and math.max(2, math.floor(76 * value / top)) or 0)
+        if bar.Size ~= size then bar.Size = size end
+        local color = value and value < 25 and THEME.red or value and value < 45 and THEME.gold or THEME.green
+        if bar.BackgroundColor3 ~= color then bar.BackgroundColor3 = color end
+    end
+    local ping, memory, monsters = nil, nil, 0
+    pcall(function() ping = Player:GetNetworkPing() * 1000 end)
+    pcall(function() memory = game:GetService("Stats"):GetTotalMemoryUsageMb() end)
+    pcall(function() for _ in pairs(D.demon.entities.views) do monsters = monsters + 1 end end)
+    dash.set(t.net, tonumber(ping) and string.format("ping %.0f ms", ping) or "")
+    dash.set(t.load, (tonumber(memory) and string.format("memory %.0f MB, ", memory) or "") .. monsters .. (monsters == 1 and " unit near" or " units near"))
+end
+
+-- Called with every refresh: opens and closes with Max.
+function UIx.dash.step()
+    pcall(D.feed.step)
+    pcall(D.gain.step)
+    local dash = UIx.dash
+    local on = RaidMod.lag ~= nil and RaidMod.lag.mode() > 1 and not dash.broken
+    if on ~= dash.on then
+        dash.on = on
+        if on and not dash.gui then
+            local built, problem = pcall(dash.build)
+            if not built then -- the normal window stays
+                dash.broken, on, dash.on = true, false, false
+                log("dashboard error: " .. tostring(problem))
+            end
+        end
+        if dash.gui then dash.gui.Enabled = on end
+        Main.Visible = not on
+        if UIx.panel then UIx.panel.Visible = false end
+        if not on then Gui.Enabled = true end
+    end
+    if not on then return end
+    local fine, trouble = pcall(UIx.dash.update)
+    if not fine and not dash.warned then
+        dash.warned = true
+        log("dashboard error: " .. tostring(trouble))
+    end
+    local fps, stamp = RaidMod.lag.fps()
+    if fps and stamp ~= dash.stamp then
+        dash.stamp = stamp
+        UIx.dash.speed(fps)
+    end
+end
+
 Gui.Destroying:Connect(function()
+    if UIx.dash.gui then UIx.dash.gui:Destroy() end
     stopAll("Closed.")
     if Respawn.conn then Respawn.conn:Disconnect() end
     if D.friends.conn then D.friends.conn:Disconnect() end
@@ -38586,4 +38984,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.31" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.32" or "Auto Raid + Tower V1.3") .. " loaded")
