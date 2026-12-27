@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.29
+-- PIXEL EMPIRE | ALL IN ONE V5.30
+-- V5.30: Web trade: on Send all every character goes to the Swap Dome at once, from anywhere (out of
+--        the Mine, the Tower and raids too), and waits there for its turn. Fixed: a stopped trade
+--        ended the next one, so the target went in and out of the dome (Auto Trade V2.3).
 -- V5.29: New Year quests by themselves (page New Year, Start): walks to Woolly in Town, does the 3
 --        quests of the day (bosses, monsters, ore, flowers, chests, maps, Tower, craft), claims the
 --        boxes and goes back to what ran. Never swaps seals; catching pets is up to you.
@@ -25491,7 +25494,7 @@ end)()
 
 local TradeMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TRADE V2.2  (Swap Dome)
+-- PIXEL EMPIRE | AUTO TRADE V2.3  (Swap Dome)
 -- Moves items between two accounts through the game's Swap Dome in Town
 -- (the two domes north of the fountain, red x1048 y393 and blue x1190 y392).
 -- Same requests as the game's own dome panel:
@@ -26189,6 +26192,9 @@ local function oneRound(mySession)
 end
 
 local function run(mySession)
+    -- V2.3: the trade before this one may still be on its way out of the dome.
+    local leaveBy = os.clock() + 15
+    while alive(mySession) and state.leaving and os.clock() < leaveBy do task.wait(0.1) end
     state.rounds, state.gave, state.fillers, state.bad = 0, 0, 0, {}
     local failures = 0
     while alive(mySession) do
@@ -26260,7 +26266,11 @@ local function stop(text)
     setStatus("Stopped", text or "Stopped.")
     log("stopped: " .. tostring(text))
     tellEnd("Stopped", text or "Stopped.")
-    task.spawn(function() pcall(leaveDome) end)
+    state.leaving = true
+    task.spawn(function()
+        pcall(leaveDome)
+        state.leaving = false
+    end)
 end
 
 local function start()
@@ -26311,7 +26321,7 @@ local function remoteStart(opts)
     state.endKey, state.stopAsked = nil, false
     state.running = true
     state.session = state.session + 1
-    local mySession = state.session
+    local mySession, mine = state.session, state.remote
     log(string.format("web trade: %s, partner %s, %s dome, %d to give", opts.sender and "sender" or "target",
         opts.partner, mySide(), #queue))
     task.spawn(function()
@@ -26324,7 +26334,10 @@ local function remoteStart(opts)
             end
         end
         -- run() may end by a Stop without finish(): the website still hears about it.
-        tellEnd(state.stage, state.status)
+        -- V2.3: only for its own trade; the thread of a stopped one used to end the next one here.
+        if state.remote == mine then tellEnd(state.stage, state.status) end
+        -- Stopped while the dome was letting us in, and nothing new started: out again.
+        if not state.running and not state.leaving and inDome() then pcall(leaveDome) end
     end)
     return true
 end
@@ -26950,7 +26963,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Trade V2.2 module loaded")
+print("[Pixel Empire] Auto Trade V2.3 module loaded")
 
 return {
     running = function() return state.running end,
@@ -33391,6 +33404,10 @@ local function resumeStep()
         D.resumeAt = os.clock() + 1 -- the game is still loading
         return
     end
+    if Trade.key or Trade.was then -- V5.30: after the trade
+        D.resumeAt = os.clock() + 2
+        return
+    end
     D.resumeAt = nil
     local what = D.resume
     if not what or not CFG.RESUME or D.on then return end
@@ -33433,7 +33450,8 @@ local Web = { busy = false, sentAt = -math.huge, itemsAt = -math.huge, itemsSig 
 Web.sentAt = os.clock() - Web.EVERY + 6 -- first report a few seconds after loading
 -- V5.11 web trade (see WEB TRADE below); declared here so the salvage and discard steps can see it.
 local Trade = { wanted = false, at = -math.huge, busy = false, key = nil, worker = false, was = nil,
-    results = {}, ends = {}, status = "", failures = 0, FAST = 3, SLOW = 10 }
+    results = {}, ends = {}, status = "", failures = 0, FAST = 3, SLOW = 10,
+    TRAVEL = 900 } -- seconds a character may need to the dome
 do
     local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
     pcall(function() Web.ItemUtil = require(Shared:WaitForChild("ItemUtil", 5)) end)
@@ -34380,6 +34398,7 @@ function Web.salvageTrip()
         if baseZone() ~= SMITH.zone then why = "left Town" break end
         if Me.dead then why = "died" break end
         if gateOpen() then break end
+        if Trade.key then why = "a trade from the website" break end
         local ok, there = pcall(TowerMod.walk, SMITH.x, SMITH.y, SMITH.reach)
         if not ok then why = tostring(there) break end
         if there then arrived = true break end
@@ -34493,40 +34512,108 @@ function Trade.findPlayer(userId)
     return nil
 end
 
--- To (x, y) in Town from any map (the Sea page's errand: fountain, gates, Waystone).
-function Trade.goTown(role, x, y, reach)
+-- One step out of a place without a Waystone (the Mine, the Tower, a raid). Nil: not in one.
+function Trade.stepOut(role)
+    local zone = baseZone()
+    if string.match(zone, "^MC[1B]") then
+        local cave = ExtraMods.cave
+        if not cave then return nil end
+        Trade.say("walking out of the Mine")
+        Hooks.fromDirector = true
+        pcall(cave.start, true)
+        Hooks.fromDirector = false
+        local deadline = os.clock() + 240
+        while Trade.alive(role) and os.clock() < deadline and string.match(baseZone(), "^MC[1B]") and isRunning(cave) do
+            task.wait(0.3)
+        end
+        pcall(cave.stop)
+        if Trade.alive(role) and string.match(baseZone(), "^MC[1B]") then
+            log("web trade: still in the Mine (" .. baseZone() .. "), trying again")
+            task.wait(2)
+        end
+        return true
+    end
+    local name
+    if zone == "Tower" then
+        name = "towerLeave"
+    elseif RaidMod.raidZones[zone] or zone == "O5P" or zone == "RD2P" then
+        name = (string.match(zone, "^RD2") and "raid2Leave" or "raidLeave") .. (string.match(zone, "P$") or "")
+    end
+    if not name then return nil end
+    Trade.say(zone == "Tower" and "leaving the Tower" or "leaving the raid")
+    pcall(TowerMod.halt)
+    local ok, accepted, reason = pcall(zone == "Tower" and Store.act or Store.request, name)
+    log(string.format("web trade: %s in %s: %s %s", name, zone, tostring(ok and accepted), tostring(ok and reason or accepted)))
+    local deadline = os.clock() + CFG.LEAVE_RETRY
+    while Trade.alive(role) and os.clock() < deadline and baseZone() == zone do task.wait(0.2) end
+    return true
+end
+
+-- To (x, y) in Town from any map (the Sea page's errand: fountain, gates, Waystone; V5.30: also
+-- out of the Mine, the Tower and a raid, and a failed step is tried again until the time is up).
+-- `near`: a minute of walking in Town is enough (only waiting there).
+function Trade.goTown(role, x, y, reach, near)
     local sea = ExtraMods.sea
-    local deadline = os.clock() + 300
+    local deadline, townSince = os.clock() + Trade.TRAVEL, nil
     local why = "too long on the way"
     while os.clock() < deadline do
         if not Trade.alive(role) then why = "cancelled" break end
+        local problem
+        if baseZone() ~= "Town" then townSince = nil else townSince = townSince or os.clock() end
         if Me.dead then
             Trade.say("dead, waiting for the respawn")
             task.wait(1)
-        elseif sea and sea.goTo then
-            local ok, there, problem = pcall(sea.goTo, "Town", x, y, reach)
-            if not ok then why = tostring(there) break end
-            if there == nil then why = tostring(problem) break end
-            if there then
-                pcall(sea.halt)
-                return true
+        elseif near and townSince and os.clock() - townSince > 60 then
+            if sea and sea.halt then pcall(sea.halt) end
+            pcall(TowerMod.halt)
+            return true
+        elseif Trade.stepOut(role) then
+            why = "could not get out of " .. baseZone()
+        else
+            Trade.say("going to the Swap Dome, now in " .. baseZone())
+            local ok, there, text
+            if sea and sea.goTo then
+                ok, there, text = pcall(sea.goTo, "Town", x, y, reach)
+            elseif baseZone() == "Town" then
+                ok, there = pcall(TowerMod.walk, x, y, reach)
+            else
+                why = "not in Town and no Sea page to travel"
+                break
             end
-        elseif baseZone() == "Town" then
-            local ok, there = pcall(TowerMod.walk, x, y, reach)
-            if not ok then why = tostring(there) break end
-            if there then
+            if ok and there then
+                if sea and sea.halt then pcall(sea.halt) end
                 pcall(TowerMod.halt)
                 return true
             end
-        else
-            why = "not in Town and no Sea page to travel"
-            break
+            if not ok then problem = tostring(there) elseif there == nil then problem = tostring(text) end
+        end
+        if problem then
+            if why ~= problem then log("web trade: " .. problem .. ", trying again") end
+            why = problem
+            task.wait(3)
         end
         task.wait(0.05)
     end
     if sea and sea.halt then pcall(sea.halt) end
     pcall(TowerMod.halt)
     return false, why
+end
+
+-- Where a character waits for its turn: south of the sign, away from the spot where Silver FAAN
+-- is dropped (nobody else may pick it up), not all on one point.
+function Trade.waitSpot()
+    local x, y = Trade.signSpot()
+    return x + (Player.UserId % 5 - 2) * 30, y + 80
+end
+
+-- A trip that runs now (Shop, salvage, revive) ends first, so it does not walk against us.
+function Trade.clearWay(role)
+    D.shopAbort = true
+    local deadline = os.clock() + 20
+    while Trade.alive(role) and os.clock() < deadline
+        and (D.paused or D.friends.held or Web.salvageBusy) do
+        task.wait(0.2)
+    end
 end
 
 function Trade.signSpot()
@@ -34538,6 +34625,8 @@ end
 -- One part, in its own thread.
 function Trade.run(role)
     if not Trade.was then
+        Trade.clearWay(role)
+        if not Trade.alive(role) then return end
         Trade.was = pauseMovers("Web trade", "Trading from the website.")
         log("web trade: joined (what ran stops until the trade no longer needs us)")
     end
@@ -34555,13 +34644,23 @@ function Trade.run(role)
         x, y = Trade.signSpot()
         reach = 8
     end
-    Trade.say(kind == "wait" and "going to Town (the trade needs us soon)" or ("going to Town for the " .. kind .. " part"))
-    local there, why = Trade.goTown(role, x, y, reach)
+    if kind == "wait" then
+        x, y = Trade.waitSpot()
+        reach = 35
+    end
+    Trade.say(kind == "wait" and "going to the Swap Dome (waits there for its turn)" or ("going to Town for the " .. kind .. " part"))
+    local there, why = Trade.goTown(role, x, y, reach, kind == "wait")
+    while kind == "wait" and not there and Trade.alive(role) do
+        log("web trade: not at the dome yet (" .. tostring(why) .. "), trying again")
+        task.wait(5)
+        there, why = Trade.goTown(role, x, y, reach, true)
+    end
     if not Trade.alive(role) then return end
     if not there then return Trade.finish(role, "error", "could not reach the Swap Dome: " .. tostring(why)) end
 
     if kind == "wait" then
         while Trade.alive(role) do
+            if baseZone() ~= "Town" then Trade.goTown(role, x, y, reach, true) end
             Trade.say(role.text or "waiting for its turn")
             task.wait(0.5)
         end
@@ -34690,9 +34789,12 @@ end
 -- A new part from the site (role.key changes) stops the old one first.
 function Trade.apply(role)
     local key = type(role) == "table" and type(role.key) == "string" and role.key ~= "" and role.key or nil
-    if key == Trade.key then return end
+    if key == Trade.key then
+        if key and Trade.role then Trade.role.text = role.text end
+        return
+    end
     local old = Trade.key
-    Trade.key = key
+    Trade.key, Trade.role = key, key and role or nil
     if old and isRunning(ExtraMods.trade) then pcall(ExtraMods.trade.remoteStop, "The website changed the plan.") end
     if key then
         log(string.format("web trade: part %s (%s)", tostring(role.kind), key))
@@ -34705,7 +34807,9 @@ end
 function Trade.step()
     if Trade.busy then return end
     local pending = #Trade.results > 0 or #Trade.ends > 0
-    if not (Trade.wanted or Trade.key or pending or Trade.was) then return end
+    -- V5.30: always asks (every SLOW seconds), so "Send all" calls every character at once
+    -- instead of after its next report.
+    if D.dry then return end
     local now = os.clock()
     if now - Trade.at < ((Trade.key or pending) and Trade.FAST or Trade.SLOW) then return end
     local url, key = Web.link()
@@ -35239,7 +35343,7 @@ end
 
 -- A moment where stopping what walks loses nothing.
 function Shop.calm()
-    if D.paused or Web.salvageBusy or Me.dead then return false end
+    if D.paused or Trade.key or Trade.was or Web.salvageBusy or Me.dead then return false end
     if D.seaTrip then return false end
     -- V4.8: never in the middle of a statlock trip (land or sea): it would come back as
     -- plain Sea bosses / AFK and never return to mining.
@@ -35321,7 +35425,7 @@ local function inMine() return string.match(baseZone(), "^MC[1B]") ~= nil end
 
 local function leaveMineStep()
     local cave = ExtraMods.cave
-    if not cave or D.leaveBusy or D.paused or D.dry or not inMine() or isRunning(cave) then return end
+    if not cave or D.leaveBusy or D.paused or Trade.key or D.dry or not inMine() or isRunning(cave) then return end
     local other = D.on
     for name, module in pairs(MOVERS) do if name ~= "cave" and isRunning(module) then other = true end end
     if not other then return end
@@ -35334,7 +35438,8 @@ local function leaveMineStep()
             cave.start(true)
             Hooks.fromDirector = false
             local deadline = os.clock() + 240
-            while os.clock() < deadline and inMine() and isRunning(cave) and not D.tripStopped do task.wait(0.5) end
+            while os.clock() < deadline and inMine() and isRunning(cave) and not D.tripStopped
+                and not Trade.key do task.wait(0.5) end
             cave.stop()
             if inMine() then log("in the Mine: could not get out") end
             resumeMovers(was)
@@ -37713,4 +37818,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.29" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.30" or "Auto Raid + Tower V1.3") .. " loaded")
