@@ -1,5 +1,11 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.30
+-- PIXEL EMPIRE | ALL IN ONE V5.31
+-- V5.31: Our accounts make one party, not two: two parties on a server join up. Tower in Mode PARTY:
+--        one run for the whole party (the leader starts it when the others are here).
+--        Every setting of the pages Home, Raid + Tower, Raid, Tower, AFK farm, Sea bosses, Rahu,
+--        Tidegrave ore, Craft, Smelt and New Year can be seen and changed on the website (Settings).
+--        Multiplier Stones by themselves (page Multiplier Stones): walks to the Runesmith when shards
+--        for 3 tries are there; button Craft all now, also on the website (Control) for everybody.
 -- V5.30: Web trade: on Send all every character goes to the Swap Dome at once, from anywhere (out of
 --        the Mine, the Tower and raids too), and waits there for its turn. Fixed: a stopped trade
 --        ended the next one, so the target went in and out of the dome (Auto Trade V2.3).
@@ -4082,9 +4088,14 @@ stopButton.MouseButton1Click:Connect(function()
     stopNavigation("Stopped.")
 end)
 
+-- V5.31 (All in One): every setting of this window, so the website can show and change it too:
+-- { key, label, get, set, show = refresh the button, options = { { value, text } } for a choice,
+--   min / max / step for a number, ticks = list of { id, name, on }, act = starts something }.
+UI.remote = {}
+
 -- Memory Shards: join splinters, open the gates (V15.0).
 do
-    local function toggle(x, label, get, set)
+    local function toggle(x, label, get, set, note)
         local card = makeCard(Body, x, 418, 136, 36)
         makeText(card, label, 10, 0, 76, 36, 11, THEME.text)
         local button = makeButton(card, "", 84, 5, 46, 26, THEME.line, THEME.text)
@@ -4096,6 +4107,8 @@ do
             button.TextColor3 = on and THEME.goldText or THEME.text
         end
         show()
+        table.insert(UI.remote, { key = (string.gsub(string.lower(label), "%W+", "_")), label = label, note = note, get = get,
+            set = function(v) set(v) Shard.save() end, show = show })
         button.MouseButton1Click:Connect(function()
             set(not get())
             show()
@@ -4103,8 +4116,9 @@ do
         end)
     end
     toggle(10, "Join splinters", function() return CONFIG.AUTO_SPLINTERS end,
-        function(v) CONFIG.AUTO_SPLINTERS = v end)
-    toggle(154, "Open gates", function() return CONFIG.AUTO_OPEN end, function(v) CONFIG.AUTO_OPEN = v end)
+        function(v) CONFIG.AUTO_SPLINTERS = v end, "10 Memory Splinters into 1 Shard at the owl.")
+    toggle(154, "Open gates", function() return CONFIG.AUTO_OPEN end, function(v) CONFIG.AUTO_OPEN = v end,
+        "Uses Memory Shards: gate 1 takes 1, gate 2 takes 2.")
 end
 
 --==============================================================--
@@ -4580,13 +4594,16 @@ do
         button.TextColor3 = Lag.mode > 1 and THEME.goldText or THEME.text
     end
     show()
-    button.MouseButton1Click:Connect(function()
+    local function pick(mode)
         Lag.run(Lag.restore)
-        Lag.mode = Lag.mode % #Lag.names + 1
+        Lag.mode = mode
         show()
         if Lag.mode > 1 then Lag.run(Lag.apply) end
         pcall(function() writefile(Lag.file, Lag.names[Lag.mode]) end)
-    end)
+    end
+    button.MouseButton1Click:Connect(function() pick(Lag.mode % #Lag.names + 1) end)
+    table.insert(UI.remote, { key = "lag", label = "Reduce lag", note = "Black: no picture. Max: no game bars either.",
+        options = { { 1, "Off" }, { 2, "Low" }, { 3, "Black" }, { 4, "Max" } }, get = function() return Lag.mode end, set = pick })
 
     table.insert(UI.connections, game:GetService("RunService").Heartbeat:Connect(function()
         Lag.frames = Lag.frames + 1
@@ -4689,6 +4706,7 @@ return {
         Discord.post(channel, { embed })
         return true
     end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -6269,7 +6287,8 @@ function Enter.step()
         local done, answer = requestNow("towerRejoin", nil)
         Log.add("towerRejoin: " .. tostring(done) .. " " .. Log.describe(answer))
         if done then return end
-    elseif type(info) == "table" and type(info.midJoin) == "table" and Hooks.rejoinOnly then
+    elseif type(info) == "table" and type(info.midJoin) == "table"
+        and (Hooks.rejoinOnly or Hooks.towerJoin and Hooks.towerJoin()) then
         local mid = info.midJoin
         local pay = towerGold() >= (tonumber(mid.fee) or math.huge) and "gold"
             or (CONFIG.USE_GEMS and "gem" or nil)
@@ -6287,6 +6306,11 @@ function Enter.step()
         setStatus("Waiting for the party", "No party run to join yet. Waiting at the Tower keeper.")
         return
     end
+    local hold = Hooks.towerHold and Hooks.towerHold()
+    if hold then
+        setStatus("Waiting for the party", hold)
+        return
+    end
 
     local pay, floor, why = Enter.choose(info)
     if not pay then
@@ -6294,7 +6318,7 @@ function Enter.step()
         return
     end
     setStatus("Starting a run", string.format("Paying with %s, starting at floor %d.", pay, floor))
-    local mode = Hooks.towerMode or "solo"
+    local mode = Hooks.towerModeNow and Hooks.towerModeNow() or Hooks.towerMode or "solo"
     local done, answer = requestNow("towerEnter", { mode = mode, pay = pay })
     Log.add(string.format("towerEnter mode=%s pay=%s floor=%d: %s %s", mode, pay, floor, tostring(done),
         Log.describe(answer)))
@@ -7134,7 +7158,12 @@ do
     end
 end
 
-local function makeSwitch(y, title, getText, onClick)
+-- V5.31 (All in One): every setting of this window, so the website can show and change it too:
+-- { key, label, get, set, show = refresh the button, options = { { value, text } } for a choice,
+--   min / max / step for a number, ticks = list of { id, name, on }, act = starts something }.
+UI.remote = {}
+
+local function makeSwitch(y, title, getText, onClick, entry)
     local card = makeCard(Body, 10, y, WINDOW_WIDTH - 20, 34)
     makeText(card, title, 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 196, 5, 102, 24, THEME.line, THEME.text)
@@ -7145,6 +7174,12 @@ local function makeSwitch(y, title, getText, onClick)
         switch.TextColor3 = on and THEME.goldText or THEME.text
     end
     show()
+    if entry then
+        local set = entry.set
+        entry.label, entry.show = title, show
+        entry.set = function(v) set(v) Settings.save() end
+        table.insert(UI.remote, entry)
+    end
     switch.MouseButton1Click:Connect(function()
         onClick()
         show()
@@ -7157,11 +7192,13 @@ makeSwitch(174, "Start floor", function()
     return CONFIG.START == "highest" and "HIGHEST" or "FLOOR " .. CONFIG.START, CONFIG.START ~= 1
 end, function()
     CONFIG.START = ({ highest = 81, [81] = 41, [41] = 1, [1] = "highest" })[CONFIG.START] or "highest"
-end)
+end, { key = "start", options = { { "highest", "HIGHEST" }, { 81, "FLOOR 81" }, { 41, "FLOOR 41" }, { 1, "FLOOR 1" } },
+    get = function() return CONFIG.START end, set = function(v) CONFIG.START = v end })
 
 makeSwitch(216, "New run after it ends", function()
     return CONFIG.REPEAT and "ON" or "OFF", CONFIG.REPEAT
-end, function() CONFIG.REPEAT = not CONFIG.REPEAT end)
+end, function() CONFIG.REPEAT = not CONFIG.REPEAT end,
+    { key = "again", get = function() return CONFIG.REPEAT end, set = function(v) CONFIG.REPEAT = v end })
 
 -- Distance kept from monsters.
 do
@@ -7176,6 +7213,8 @@ do
         value.Text = tostring(CONFIG.RANGE)
         Settings.save()
     end
+    table.insert(UI.remote, { key = "range", label = "Distance from monsters", min = 40, max = 180, step = 10,
+        get = function() return CONFIG.RANGE end, set = function(v) change(v - CONFIG.RANGE) end })
     less.MouseButton1Click:Connect(function() change(-10) end)
     more.MouseButton1Click:Connect(function() change(10) end)
 end
@@ -7185,7 +7224,8 @@ makeSwitch(300, "Rift after floor 100", function()
     return string.upper(CONFIG.RIFT), CONFIG.RIFT ~= "off"
 end, function()
     CONFIG.RIFT = ({ off = "Fire", Fire = "Ice", Ice = "Lightning", Lightning = "off" })[CONFIG.RIFT] or "off"
-end)
+end, { key = "rift", options = { { "off", "OFF" }, { "Fire", "FIRE" }, { "Ice", "ICE" }, { "Lightning", "LIGHTNING" } },
+    get = function() return CONFIG.RIFT end, set = function(v) CONFIG.RIFT = v end })
 
 UI.start = makeButton(Body, "Start", 10, 342, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
@@ -7321,6 +7361,7 @@ return {
     walk = function(x, y, arrive) return Nav.go(x, y, arrive) end,
     halt = function() releaseKeys() Nav.reset() end,
     stats = function() return Enter.runs, Run.floorsDone, Run.deaths, Info.best end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -10402,6 +10443,11 @@ pcall(function()
     if old then old:Destroy() end
 end)
 
+-- V5.31 (All in One): every setting of this window, so the website can show and change it too:
+-- { key, label, get, set, show = refresh the button, options = { { value, text } } for a choice,
+--   min / max / step for a number, ticks = list of { id, name, on }, act = starts something }.
+UI.remote = {}
+
 local ROW_HEIGHT = 19
 local SHOWN_SLOTS = 0 -- the statlock slots are not in the window
 for _, slot in ipairs(Timer.slots) do if not slot.stat then SHOWN_SLOTS = SHOWN_SLOTS + 1 end end
@@ -10579,6 +10625,16 @@ do
     end
     show()
     UI.showAutoBoss = show
+    table.insert(UI.remote, { key = "autoBoss", label = "Auto boss",
+        note = "EASY: Gilded Glass, Mossbound, Duskhollow. PORT: Outer Port, Sunken.",
+        options = { { "off", "OFF" }, { "on", "ON (every map)" }, { "easy", "EASY" }, { "port", "PORT" } },
+        get = function() return not CONFIG.AUTO_BOSS and "off" or CONFIG.PORT_ONLY and "port" or CONFIG.EASY_ONLY and "easy" or "on" end,
+        set = function(v)
+            CONFIG.AUTO_BOSS, CONFIG.EASY_ONLY, CONFIG.PORT_ONLY = v ~= "off", v == "easy", v == "port"
+            Log.add("auto boss " .. v .. " (website)")
+            Settings.save()
+            if not running then status = stoppedText() end
+        end, show = show })
     -- Click: OFF -> ON -> EASY -> PORT -> SEA+PORT -> OFF (no SEA+PORT without the sea page)
     switch.MouseButton1Click:Connect(function()
         if not CONFIG.AUTO_BOSS then
@@ -10619,6 +10675,8 @@ do
     end
     less.MouseButton1Click:Connect(function() change(-1) end)
     more.MouseButton1Click:Connect(function() change(1) end)
+    table.insert(UI.remote, { key = "minMaps", label = "Leave when maps with a boss", min = 1, max = #FARM - 1, step = 1,
+        get = function() return CONFIG.MIN_MAPS end, set = function(v) change(v - CONFIG.MIN_MAPS) end })
 end
 
 -- All in One: trips to the bosses of Tidegrave Caverns and the Aurelian Reef.
@@ -10635,6 +10693,8 @@ if SeaLink then
     end
     show()
     UI.showSea = show
+    table.insert(UI.remote, { key = "sea", label = "Sea bosses (all sea maps)",
+        get = function() return SeaLink.get() == true end, set = function(v) SeaLink.set(v) end, show = show })
     switch.MouseButton1Click:Connect(function()
         local on = not (SeaLink.get() == true)
         SeaLink.set(on)
@@ -10658,6 +10718,22 @@ do
     end
     show()
     UI.showSpot = show
+    -- Added to the list after the map row below: the map is set before the farm starts again.
+    local spots = { { "sunken", "SUNKEN" }, { "map", "MAP (the farm map)" } }
+    if SeaAfk then
+        table.insert(spots, { "aurelian", "AURELIAN" })
+        table.insert(spots, { "cinderdeep", "CINDERDEEP" })
+    end
+    UI.remoteSpot = { key = "spot", label = "AFK spot", options = spots, get = function() return CONFIG.SPOT end,
+        set = function(v)
+            -- On a trip (statlock, New Year) only the choice: the farm starts there afterwards.
+            local wasOn = (running or seaAfkOn()) and not Stat.quest and not Stat.trip
+            if wasOn then stopFarm() end
+            CONFIG.SPOT = v
+            Log.add("AFK spot " .. v .. " (website)")
+            Settings.save()
+            if wasOn then startFarm() elseif not running then status = stoppedText() end
+        end, show = show }
     -- Click: SUNKEN -> MAP -> AURELIAN -> CINDERDEEP (these two only with the Sea page) -> SUNKEN
     switch.MouseButton1Click:Connect(function()
         local wasOn = running or seaAfkOn()
@@ -10697,6 +10773,18 @@ do
         Settings.save()
         if not running then status = stoppedText() end
     end
+    local maps = {}
+    for _, zone in ipairs(MAP_LIST) do table.insert(maps, { zone, MAP_NAMES[zone] or zone }) end
+    table.insert(UI.remote, { key = "farmMap", label = "Farm map", note = "Used with AFK spot MAP.", options = maps,
+        get = function() return CONFIG.FARM_MAP end,
+        set = function(v) pick((table.find(MAP_LIST, v) or 1) - (table.find(MAP_LIST, CONFIG.FARM_MAP) or 1)) end })
+    table.insert(UI.remote, { key = "mapBosses", label = "Farm map: fight its bosses", get = function() return CONFIG.MAP_BOSSES end,
+        set = function(v)
+            CONFIG.MAP_BOSSES = v
+            Settings.save()
+            if not running then status = stoppedText() end
+        end, show = show })
+    table.insert(UI.remote, UI.remoteSpot)
     prev.MouseButton1Click:Connect(function() pick(-1) end)
     nextButton.MouseButton1Click:Connect(function() pick(1) end)
     bosses.MouseButton1Click:Connect(function()
@@ -10721,6 +10809,8 @@ do
         switch.TextColor3 = CONFIG.STATLOCK and THEME.goldText or THEME.text
     end
     show()
+    table.insert(UI.remote, { key = "statlock", label = "Statlock bosses", note = "Every boss and mini-boss of the map, then farms on.",
+        get = function() return CONFIG.STATLOCK end, set = function(v) CONFIG.STATLOCK = v Settings.save() end, show = show })
     switch.MouseButton1Click:Connect(function()
         CONFIG.STATLOCK = not CONFIG.STATLOCK
         Log.add("statlock bosses (AFK) " .. (CONFIG.STATLOCK and "on" or "off"))
@@ -10919,6 +11009,7 @@ return {
     statStart = function() startFarm("statlock") end,
     statDone = function() return Stat.done and not running end,
     statTrip = function() return Stat.trip end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -15667,6 +15758,11 @@ do
     end
 end
 
+-- V5.31 (All in One): every setting of this window, so the website can show and change it too:
+-- { key, label, get, set, show = refresh the button, options = { { value, text } } for a choice,
+--   min / max / step for a number, ticks = list of { id, name, on }, act = starts something }.
+UI.remote = {}
+
 -- A row with a label and a switch that cycles through values.
 local function switchRow(index, label, values, get, set)
     local card = makeCard(Body, 10, SWITCH_TOP + (index - 1) * ROW, WINDOW_WIDTH - 20, 32)
@@ -15683,6 +15779,16 @@ local function switchRow(index, label, values, get, set)
         end
     end
     show()
+    local entry = { key = (string.gsub(string.lower(label), "%W+", "_")), label = label, get = get, show = show, set = function(v)
+        set(v)
+        Hunt.target = nil
+        Settings.save()
+    end }
+    if type(values[1].value) ~= "boolean" then
+        entry.options = {}
+        for _, item in ipairs(values) do table.insert(entry.options, { item.value, item.text }) end
+    end
+    table.insert(UI.remote, entry)
     button.MouseButton1Click:Connect(function()
         local current = get()
         for position, item in ipairs(values) do
@@ -15932,6 +16038,7 @@ return {
     goTo = function(zone, x, y, reach) return Travel.errand(zone, x, y, reach) end,
     halt = function() forceReleaseKeys() Nav.reset() Travel.laneState = nil end,
     calm = function() return Hunt.target == nil and Hunt.lootUntil == nil end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -20692,6 +20799,11 @@ do
     end
 end
 
+-- V5.31 (All in One): every setting of this window, so the website can show and change it too:
+-- { key, label, get, set, show = refresh the button, options = { { value, text } } for a choice,
+--   min / max / step for a number, ticks = list of { id, name, on }, act = starts something }.
+UI.remote = {}
+
 -- A row with a label and a switch that cycles through values.
 local function switchRow(index, label, values, get, set)
     local card = makeCard(Body, 10, SWITCH_TOP + (index - 1) * ROW, WINDOW_WIDTH - 20, 32)
@@ -20708,6 +20820,16 @@ local function switchRow(index, label, values, get, set)
         end
     end
     show()
+    local entry = { key = (string.gsub(string.lower(label), "%W+", "_")), label = label, get = get, show = show, set = function(v)
+        set(v)
+        Hunt.target = nil
+        Settings.save()
+    end }
+    if type(values[1].value) ~= "boolean" then
+        entry.options = {}
+        for _, item in ipairs(values) do table.insert(entry.options, { item.value, item.text }) end
+    end
+    table.insert(UI.remote, entry)
     button.MouseButton1Click:Connect(function()
         local current = get()
         for position, item in ipairs(values) do
@@ -22547,6 +22669,11 @@ do
     UI.last = makeText(card, "", 12, 61, WINDOW_WIDTH - 44, 16, 11, THEME.muted)
 end
 
+-- V5.31 (All in One): every setting of this window, so the website can show and change it too:
+-- { key, label, get, set, show = refresh the button, options = { { value, text } } for a choice,
+--   min / max / step for a number, ticks = list of { id, name, on }, act = starts something }.
+UI.remote = {}
+
 -- Share of perfect answers.
 do
     local card = makeCard(Body, 10, 160, WINDOW_WIDTH - 20, 34)
@@ -22565,6 +22692,10 @@ do
         Log.add("perfect target " .. math.floor(CONFIG.PERFECT_TARGET * 100 + 0.5) .. "%")
     end
     show()
+    table.insert(UI.remote, { key = "perfect", label = "Perfect target", unit = "%", step = 1,
+        min = math.floor(CONFIG.PERFECT_MIN * 100 + 0.5), max = math.floor(CONFIG.PERFECT_MAX * 100 + 0.5),
+        get = function() return math.floor(CONFIG.PERFECT_TARGET * 100 + 0.5) end,
+        set = function(v) change((v - math.floor(CONFIG.PERFECT_TARGET * 100 + 0.5)) / 100) end })
     less.MouseButton1Click:Connect(function() change(-0.01) end)
     more.MouseButton1Click:Connect(function() change(0.01) end)
 end
@@ -22580,6 +22711,9 @@ do
         switch.BackgroundColor3 = CONFIG.PICK == "nearest" and THEME.green or THEME.gold
     end
     show()
+    table.insert(UI.remote, { key = "pick", label = "Pick rocks", options = { { "stone321", "STONE 3-2-1" }, { "stone1", "STONE I" },
+        { "best", "BEST ORE" }, { "nearest", "NEAREST" } }, get = function() return CONFIG.PICK end,
+        set = function(v) CONFIG.PICK, Mine.target = v, nil Settings.save() end, show = show })
     switch.MouseButton1Click:Connect(function()
         -- STONE 3-2-1 -> STONE I -> BEST ORE -> NEAREST -> STONE 3-2-1
         CONFIG.PICK = CONFIG.PICK == "stone321" and "stone1" or CONFIG.PICK == "stone1" and "best"
@@ -22603,6 +22737,12 @@ do
         switch.TextColor3 = every <= 0 and THEME.text or THEME.goldText
     end
     show()
+    local every = {}
+    for _, value in ipairs(CONFIG.SAVE_CHOICES) do
+        table.insert(every, { value, value <= 0 and "OFF" or "EVERY " .. math.floor(value / 60 + 0.5) .. " MIN" })
+    end
+    table.insert(UI.remote, { key = "saveEvery", label = "Save at Waystone", options = every,
+        get = function() return CONFIG.SAVE_EVERY end, set = function(v) CONFIG.SAVE_EVERY = v Settings.save() end, show = show })
     switch.MouseButton1Click:Connect(function()
         local choices, nextIndex = CONFIG.SAVE_CHOICES, 1
         for index, value in ipairs(choices) do
@@ -22626,6 +22766,8 @@ do
         switch.TextColor3 = CONFIG.SPRINT and THEME.goldText or THEME.text
     end
     show()
+    table.insert(UI.remote, { key = "sprint", label = "Dash while walking", get = function() return CONFIG.SPRINT end,
+        set = function(v) CONFIG.SPRINT = v Settings.save() end, show = show })
     switch.MouseButton1Click:Connect(function()
         CONFIG.SPRINT = not CONFIG.SPRINT
         show()
@@ -22647,6 +22789,8 @@ if StatLink then
         switch.TextColor3 = CONFIG.STATLOCK and THEME.goldText or THEME.text
     end
     show()
+    table.insert(UI.remote, { key = "statlock", label = "Statlock bosses", get = function() return CONFIG.STATLOCK end,
+        set = function(v) CONFIG.STATLOCK = v Settings.save() end, show = show })
     switch.MouseButton1Click:Connect(function()
         CONFIG.STATLOCK = not CONFIG.STATLOCK
         show()
@@ -22666,6 +22810,8 @@ if StatLink then
         riskySwitch.TextColor3 = THEME.text
     end
     showRisky()
+    table.insert(UI.remote, { key = "statDanger", label = "Dangerous areas", note = "Outer Port, Sunken, Tidegrave, Aurelian on the statlock trips too.",
+        get = function() return CONFIG.STAT_DANGER end, set = function(v) CONFIG.STAT_DANGER = v Settings.save() end, show = showRisky })
     riskySwitch.MouseButton1Click:Connect(function()
         CONFIG.STAT_DANGER = not CONFIG.STAT_DANGER
         showRisky()
@@ -22806,6 +22952,7 @@ return {
     start = startMining,
     stop = function() if running then stopMining() end end,
     running = function() return running end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -25133,6 +25280,8 @@ do
             paintToggle(tick, CONFIG.ELEMENTS[element.key], element.name, element.name)
         end
         show()
+        UI.showElements = UI.showElements or {}
+        table.insert(UI.showElements, show)
         tick.MouseButton1Click:Connect(function()
             CONFIG.ELEMENTS[element.key] = not CONFIG.ELEMENTS[element.key]
             show()
@@ -25142,6 +25291,25 @@ do
     end
     y = y + ELEMENT_CARD + 8
 end
+
+-- V5.31 (All in One): the settings for the website, see UI.remote in autofarmafk.lua. Not in it:
+-- Retune, which cannot be undone and asks for a second press here.
+UI.remote = {
+    { key = "auto", label = "Auto craft", act = true, get = function() return State.running end, set = function(v) UI.setAuto(v) end },
+    { key = "elements", label = "Elements", get = function() return nil end,
+        ticks = function()
+            local list = {}
+            for _, element in ipairs(ELEMENTS) do table.insert(list, { element.key, element.name, CONFIG.ELEMENTS[element.key] == true }) end
+            return list
+        end,
+        set = function(v)
+            for _, element in ipairs(ELEMENTS) do
+                if type(v[element.key]) == "boolean" then CONFIG.ELEMENTS[element.key] = v[element.key] end
+            end
+            Settings.save()
+        end,
+        show = function() for _, show in ipairs(UI.showElements) do show() end end },
+}
 
 -- The tier to make, may stone I be used, and the lens.
 do
@@ -25157,6 +25325,12 @@ do
         paintToggle(lens, CONFIG.LENS, "Lens ON", "Lens OFF")
     end
     show()
+    table.insert(UI.remote, { key = "goal", label = "Stone to make", options = { { 2, "II" }, { 3, "III" } },
+        get = function() return CONFIG.GOAL end, set = function(v) CONFIG.GOAL = v Settings.save() end, show = show })
+    table.insert(UI.remote, { key = "useStone1", label = "Use up stone I", get = function() return CONFIG.USE_STONE1 end,
+        set = function(v) CONFIG.USE_STONE1 = v Settings.save() end, show = show })
+    table.insert(UI.remote, { key = "lens", label = "Lens", get = function() return CONFIG.LENS end,
+        set = function(v) CONFIG.LENS = v Settings.save() end, show = show })
     one.MouseButton1Click:Connect(function() CONFIG.GOAL = CONFIG.GOAL == 3 and 2 or 3; show(); Settings.save() end)
     two.MouseButton1Click:Connect(function() CONFIG.USE_STONE1 = not CONFIG.USE_STONE1; show(); Settings.save() end)
     lens.MouseButton1Click:Connect(function() CONFIG.LENS = not CONFIG.LENS; show(); Settings.save() end)
@@ -25189,6 +25363,8 @@ do
         end
         box.Text = tostring(CONFIG.TARGET)
     end
+    table.insert(UI.remote, { key = "target", label = "Target per element", min = 1, max = CONFIG.TARGET_MAX, step = 1,
+        get = function() return CONFIG.TARGET end, set = set })
     less.MouseButton1Click:Connect(function() set(CONFIG.TARGET - 1) end)
     more.MouseButton1Click:Connect(function() set(CONFIG.TARGET + 1) end)
     box.FocusLost:Connect(function() set(tonumber(box.Text)) end)
@@ -25214,6 +25390,8 @@ do
         Settings.save()
     end
     show()
+    table.insert(UI.remote, { key = "keepGold", label = "Keep gold", unit = "gold", min = 0, max = CONFIG.KEEP_MAX, step = CONFIG.KEEP_STEP,
+        get = function() return CONFIG.KEEP_GOLD end, set = function(v) change(v - CONFIG.KEEP_GOLD) end })
     less.MouseButton1Click:Connect(function() change(-CONFIG.KEEP_STEP) end)
     more.MouseButton1Click:Connect(function() change(CONFIG.KEEP_STEP) end)
     y = y + 34 + 8
@@ -25316,6 +25494,11 @@ do
         end
         box.Text = tostring(CONFIG.HERO_STOP)
     end)
+    table.insert(UI.remote, { key = "heroStop", label = "Hero Seal: stop at", note = "0 = no limit", min = 0, max = 100000, step = 1,
+        get = function() return CONFIG.HERO_STOP end, set = function(v) CONFIG.HERO_STOP = v Settings.save() end,
+        show = function() box.Text = tostring(CONFIG.HERO_STOP) end })
+    table.insert(UI.remote, { key = "hero", label = "Craft Hero Seals", act = true, get = function() return Hero.running end,
+        set = function(v) if v then Hero.start() else Hero.stop("Off.") end end })
     UI.heroStatus = makeText(card, "", 12, 48, WINDOW_WIDTH - 44, 18, 11, THEME.text)
     UI.hero.MouseButton1Click:Connect(function()
         if Hero.running then Hero.stop("Off.") else Hero.start() end
@@ -25332,8 +25515,9 @@ do
 end
 
 UI.start = makeButton(Body, "Auto: OFF", 10, y, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
-UI.start.MouseButton1Click:Connect(function()
-    if State.running then
+function UI.setAuto(on)
+    if on == State.running then return end
+    if not on then
         CONFIG.AUTO = false
         Settings.save()
         stopRun("Off", "Auto is off. Press Auto to turn it on.")
@@ -25342,7 +25526,8 @@ UI.start.MouseButton1Click:Connect(function()
         Settings.save()
         startRun()
     end
-end)
+end
+UI.start.MouseButton1Click:Connect(function() UI.setAuto(not State.running) end)
 
 UI.minimize.MouseButton1Click:Connect(function()
     UI.minimized = not UI.minimized
@@ -25486,6 +25671,7 @@ return {
         Hero.stop("Stopped from Home.")
         if State.running then stopRun("Off", "Stopped from Home (auto stays on for the next load).") end
     end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -27546,6 +27732,39 @@ do
     y = y + 52 + 8
 end
 
+-- V5.31 (All in One): the settings for the website, see UI.remote in autofarmafk.lua. The
+-- window repaints itself.
+UI.remote = {
+    { key = "smelt", label = "Smelting", act = true, note = "Only at the Smelter in the Roman Port.", get = function() return Smelt.running end,
+        set = function(v) if v then Smelt.start() else Smelt.stop("Stopped from the website.") end end },
+    { key = "coin", label = "Seal to win", options = { { "G1", "Gold FAAN" }, { "F3", "Silver FAAN" } },
+        get = function() return CONFIG.COIN end, set = function(v) CONFIG.COIN = v Settings.save() end },
+    { key = "keepGold", label = "Keep gold", unit = "gold", min = 0, max = CONFIG.KEEP_MAX, step = CONFIG.KEEP_STEP,
+        get = function() return CONFIG.KEEP_GOLD end, set = function(v) CONFIG.KEEP_GOLD = v Settings.save() end },
+    { key = "pick", label = "Smelt these", note = "Shows what this character owns.",
+        ticks = function()
+            local list = {}
+            for _, row in ipairs(SMELTABLE) do
+                if have(row.id) > 0 or CONFIG.PICK[row.id] then table.insert(list, { row.id, row.name, CONFIG.PICK[row.id] == true }) end
+            end
+            return list
+        end,
+        set = function(v)
+            for _, row in ipairs(SMELTABLE) do
+                if type(v[row.id]) == "boolean" then CONFIG.PICK[row.id] = v[row.id] or nil end
+            end
+            Settings.save()
+        end },
+    { key = "rune", label = "Runes: craft and upgrade now", act = true, get = function() return Rune.running end,
+        set = function(v) if v then Rune.start() else Rune.stop() end end },
+}
+for index, row in ipairs({ { "FULL_ONLY", "Full smelts only" }, { "LUCK", "Luck" }, { "CHARM", "Charm" }, { "TWIN", "Twin" },
+    { "RUNE_CRAFT", "Runes: craft Rune I" }, { "RUNE_UPGRADE", "Runes: upgrade" } }) do
+    local name = row[1]
+    table.insert(UI.remote, index <= 4 and 3 + index or #UI.remote + 1, { key = name, label = row[2],
+        get = function() return CONFIG[name] end, set = function(v) CONFIG[name] = v Settings.save() end })
+end
+
 -- coin, mods, keep gold
 do
     local card = makeCard(Body, 10, y, CW, 98)
@@ -27810,6 +28029,7 @@ return {
         Smelt.stop("Stopped from Home.")
         Rune.stop()
     end,
+    settings = function() return UI.remote end, -- V5.31: website page Settings
     gui = Gui,
     main = Main,
     hide = { UI.minimize, UI.close },
@@ -32803,6 +33023,10 @@ local CFG = {
     NY = false,                -- New Year quests by itself (V5.29)
     NY_OPEN = false,           -- New Year: open the gift boxes too
     NY_SALVAGE = false,        -- New Year: the salvage quest may take cheap gear
+    AMP = true,                -- Multiplier Stones: turn shards into stones by itself (V5.31)
+    AMP_MIN = 3,               -- ... goes to the Runesmith when this many tries are possible
+    AMP_FUSE = 1,              -- ... fuse stones up to this level (1 = never; each fuse costs 1 Gold FAAN Seal)
+    AMP_KEEP = 5,              -- ... Gold FAAN Seals that fusing leaves alone
     RECONNECT = true,          -- disconnected (kicked, lost connection): join the game again by itself
 }
 
@@ -32850,7 +33074,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -32886,6 +33110,10 @@ local function loadSettings()
         if type(saved.ny) == "boolean" then CFG.NY = saved.ny end
         if type(saved.nyOpen) == "boolean" then CFG.NY_OPEN = saved.nyOpen end
         if type(saved.nySalvage) == "boolean" then CFG.NY_SALVAGE = saved.nySalvage end
+        if type(saved.amp) == "boolean" then CFG.AMP = saved.amp end
+        if tonumber(saved.ampMin) then CFG.AMP_MIN = math.clamp(math.floor(saved.ampMin), 1, 50) end
+        if tonumber(saved.ampFuse) then CFG.AMP_FUSE = math.clamp(math.floor(saved.ampFuse), 1, 3) end
+        if tonumber(saved.ampKeep) then CFG.AMP_KEEP = math.clamp(math.floor(saved.ampKeep), 0, 200) end
         if saved.demon == "hard" or saved.demon == "all" or saved.demon == "off" then CFG.DEMON = saved.demon end
         local resume = saved.resume
         if resume == "director" or resume == "raid" or resume == "tower"
@@ -34058,6 +34286,96 @@ function Web.setCave(command)
     return result(done == true, tostring(text))
 end
 
+-- ALL SETTINGS ON THE WEBSITE (V5.31, page Settings, 016_settings.sql): every module lists the
+-- settings of its window (UI.remote), the window below adds Home, Raid + Tower and New Year. A
+-- report carries them when something changed; a "settings" command brings { page = { key = value } }.
+Web.own, Web.pageNames = {}, {}
+Web.PAGES = { "home", "director", "raid", "tower", "afk", "sea", "rahu", "mine", "bond", "smelt", "amp", "newyear" }
+
+function Web.entries(page)
+    if Web.own[page] then return Web.own[page] end
+    local module = page == "raid" and RaidMod or page == "tower" and TowerMod or ExtraMods[page]
+    return type(module) == "table" and module.settings and module.settings() or {}
+end
+
+function Web.settingsReport()
+    local out = {}
+    for _, page in ipairs(Web.PAGES) do
+        local list = {}
+        for _, entry in ipairs(Web.entries(page)) do
+            local row = { k = entry.key, l = entry.label, h = entry.note, act = entry.act }
+            if entry.ticks then
+                row.t, row.v = "ticks", entry.ticks()
+            elseif entry.options then
+                row.t, row.v, row.o = "choice", entry.get(), entry.options
+            elseif entry.min then
+                row.t, row.v, row.min, row.max, row.step, row.u = "number", entry.get(), entry.min, entry.max, entry.step, entry.unit
+            else
+                row.t, row.v = "switch", entry.get() == true
+            end
+            table.insert(list, row)
+        end
+        if #list > 0 then table.insert(out, { p = page, n = Web.pageNames[page] or page, s = list }) end
+    end
+    return out
+end
+
+-- The value to set, or nil + why not. A value that is set already gives nil without a reason.
+function Web.settingValue(entry, value)
+    if entry.ticks then
+        if type(value) ~= "table" then return nil, "not a list" end
+        return value
+    end
+    local now = entry.get()
+    if entry.options then
+        for _, option in ipairs(entry.options) do
+            if option[1] == value then
+                if value == now then return nil end
+                return value
+            end
+        end
+        return nil, "not possible here"
+    end
+    if entry.min then
+        local n = tonumber(value)
+        if not n or n ~= n then return nil, "not a number" end
+        n = math.clamp(math.floor(n + 0.5), entry.min, entry.max)
+        if n == now then return nil end
+        return n
+    end
+    if type(value) ~= "boolean" then return nil, "not ON or OFF" end
+    if value == (now == true) then return nil end
+    return value
+end
+
+function Web.setSettings(command)
+    local function result(ok, why) return { id = command.id, ok = ok, why = why } end
+    local read, wanted = pcall(HttpService.JSONDecode, HttpService, command.uid)
+    if not read or type(wanted) ~= "table" then return result(false, "bad settings") end
+    local changed, refused = {}, {}
+    for _, page in ipairs(Web.PAGES) do
+        local values = wanted[page]
+        for _, entry in ipairs(type(values) == "table" and Web.entries(page) or {}) do
+            local value = values[entry.key]
+            if value ~= nil then
+                local name = (Web.pageNames[page] or page) .. ": " .. entry.label
+                local set, why = Web.settingValue(entry, value)
+                if set ~= nil then
+                    local ok, problem = pcall(entry.set, set)
+                    if entry.show then pcall(entry.show) end
+                    if ok then table.insert(changed, name) else table.insert(refused, name .. " (" .. tostring(problem) .. ")") end
+                elseif why then
+                    table.insert(refused, name .. " (" .. why .. ")")
+                end
+            end
+        end
+    end
+    Web.settingsSig = nil -- the site gets the new values with the next report
+    local text = #changed > 0 and table.concat(changed, ", ") or "nothing changed"
+    if #refused > 0 then text = text .. "; refused: " .. table.concat(refused, ", ") end
+    return result(#refused == 0 or #changed > 0, string.sub(text, 1, 200))
+end
+
 -- One command at a time, in its own thread. Salvage commands are gathered for
 -- one trip to the Blacksmith (see SALVAGE).
 function Web.runCommands()
@@ -34071,6 +34389,13 @@ function Web.runCommands()
                 Web.salvageIds[command.id] = true
                 table.insert(Web.salvage, command)
             end
+        elseif command.kind == "ampcraft" then -- V5.31: its own thread, the trip can take minutes
+            table.remove(Web.commands, index)
+            if Web.doneIds[command.id] then
+                table.insert(Web.results, Web.doneIds[command.id])
+            else
+                D.amp.command(command)
+            end
         end
     end
     if Web.cmdBusy or #Web.commands == 0 then return end
@@ -34083,12 +34408,12 @@ function Web.runCommands()
     Web.cmdBusy = true
     task.spawn(function()
         local run = command.kind == "mode" and Web.setMode or (command.kind == "shop" and Web.setShop
-            or command.kind == "cave" and Web.setCave or Web.lock)
+            or command.kind == "cave" and Web.setCave or command.kind == "settings" and Web.setSettings or Web.lock)
         local ok, answer = pcall(run, command)
         if not ok then answer = { id = command.id, ok = false, why = "error: " .. tostring(answer) } end
         Web.doneIds[command.id] = answer
         table.insert(Web.results, answer)
-        log(string.format("website: %s %s %s%s", command.kind, (command.kind == "shop" or command.kind == "cave") and "settings" or command.uid,
+        log(string.format("website: %s %s %s%s", command.kind, command.kind == "settings" and "from the page" or (command.kind == "shop" or command.kind == "cave") and "settings" or command.uid,
             answer.ok and "done" or "failed",
             answer.why and (" (" .. answer.why .. ")") or ""))
         -- Tell the site soon, once the queue is done (not after every item of a bulk lock).
@@ -34479,7 +34804,11 @@ function Trade.seals()
     return math.floor(tonumber(type(data) == "table" and type(data.mats) == "table" and data.mats[Trade.FEE]) or 0)
 end
 
-function Trade.alive(role) return Trade.key ~= nil and Trade.key == role.key end
+-- role.alive / role.say / role.goal (V5.31): another trip that borrows the travel (D.amp).
+function Trade.alive(role)
+    if role.alive then return role.alive() end
+    return Trade.key ~= nil and Trade.key == role.key
+end
 
 function Trade.say(text)
     Trade.status = text
@@ -34514,11 +34843,12 @@ end
 
 -- One step out of a place without a Waystone (the Mine, the Tower, a raid). Nil: not in one.
 function Trade.stepOut(role)
+    local say = role.say or Trade.say
     local zone = baseZone()
     if string.match(zone, "^MC[1B]") then
         local cave = ExtraMods.cave
         if not cave then return nil end
-        Trade.say("walking out of the Mine")
+        say("walking out of the Mine")
         Hooks.fromDirector = true
         pcall(cave.start, true)
         Hooks.fromDirector = false
@@ -34528,7 +34858,7 @@ function Trade.stepOut(role)
         end
         pcall(cave.stop)
         if Trade.alive(role) and string.match(baseZone(), "^MC[1B]") then
-            log("web trade: still in the Mine (" .. baseZone() .. "), trying again")
+            log((role.tag or "web trade") .. ": still in the Mine (" .. baseZone() .. "), trying again")
             task.wait(2)
         end
         return true
@@ -34540,10 +34870,10 @@ function Trade.stepOut(role)
         name = (string.match(zone, "^RD2") and "raid2Leave" or "raidLeave") .. (string.match(zone, "P$") or "")
     end
     if not name then return nil end
-    Trade.say(zone == "Tower" and "leaving the Tower" or "leaving the raid")
+    say(zone == "Tower" and "leaving the Tower" or "leaving the raid")
     pcall(TowerMod.halt)
     local ok, accepted, reason = pcall(zone == "Tower" and Store.act or Store.request, name)
-    log(string.format("web trade: %s in %s: %s %s", name, zone, tostring(ok and accepted), tostring(ok and reason or accepted)))
+    log(string.format("%s: %s in %s: %s %s", role.tag or "web trade", name, zone, tostring(ok and accepted), tostring(ok and reason or accepted)))
     local deadline = os.clock() + CFG.LEAVE_RETRY
     while Trade.alive(role) and os.clock() < deadline and baseZone() == zone do task.wait(0.2) end
     return true
@@ -34553,6 +34883,7 @@ end
 -- out of the Mine, the Tower and a raid, and a failed step is tried again until the time is up).
 -- `near`: a minute of walking in Town is enough (only waiting there).
 function Trade.goTown(role, x, y, reach, near)
+    local say = role.say or Trade.say
     local sea = ExtraMods.sea
     local deadline, townSince = os.clock() + Trade.TRAVEL, nil
     local why = "too long on the way"
@@ -34561,7 +34892,7 @@ function Trade.goTown(role, x, y, reach, near)
         local problem
         if baseZone() ~= "Town" then townSince = nil else townSince = townSince or os.clock() end
         if Me.dead then
-            Trade.say("dead, waiting for the respawn")
+            say("dead, waiting for the respawn")
             task.wait(1)
         elseif near and townSince and os.clock() - townSince > 60 then
             if sea and sea.halt then pcall(sea.halt) end
@@ -34570,7 +34901,7 @@ function Trade.goTown(role, x, y, reach, near)
         elseif Trade.stepOut(role) then
             why = "could not get out of " .. baseZone()
         else
-            Trade.say("going to the Swap Dome, now in " .. baseZone())
+            say("going to the " .. (role.goal or "Swap Dome") .. ", now in " .. baseZone())
             local ok, there, text
             if sea and sea.goTo then
                 ok, there, text = pcall(sea.goTo, "Town", x, y, reach)
@@ -34588,7 +34919,7 @@ function Trade.goTown(role, x, y, reach, near)
             if not ok then problem = tostring(there) elseif there == nil then problem = tostring(text) end
         end
         if problem then
-            if why ~= problem then log("web trade: " .. problem .. ", trying again") end
+            if why ~= problem then log((role.tag or "web trade") .. ": " .. problem .. ", trying again") end
             why = problem
             task.wait(3)
         end
@@ -34922,6 +35253,14 @@ function Web.step()
             log("cave report error: " .. tostring(cave))
         end
     end
+    local okSet, settings = pcall(Web.settingsReport)
+    local okText, settingsSig = pcall(HttpService.JSONEncode, HttpService, okSet and settings or {})
+    if okSet and okText and (settingsSig ~= Web.settingsSig or now - (Web.settingsAt or -math.huge) >= 300) then
+        body.settings = settings
+    elseif not okSet and not Web.settingsWarned then
+        Web.settingsWarned = true
+        log("settings report error: " .. tostring(settings))
+    end
     for rune in pairs(tree) do named[rune] = named[rune] or 0 end
     for _, item in pairs(type(data.items) == "table" and data.items or {}) do
         if type(item) == "table" then
@@ -34970,6 +35309,7 @@ function Web.step()
             if Web.failures > 0 then log("website: reports arrive again") end
             Web.failures = 0
             if info then for name in pairs(info) do Web.known[name] = true end end
+            if body.settings then Web.settingsSig, Web.settingsAt = settingsSig, os.clock() end
             if body.items then Web.itemsSig, Web.itemsAt = signature, os.clock() end
             -- Icons the site does not have yet.
             local read, reply = pcall(HttpService.JSONDecode, HttpService, tostring(answer.Body or ""))
@@ -35769,7 +36109,7 @@ end
 --==============================================================--
 
 D.friends = { list = {}, count = 0, held = false, retryAt = 0, partyAt = 0, asked = {}, revived = 0, conn = nil,
-    REACH = 26, RANGE = 300, MINE_RANGE = 140, MONSTER = 130, BOSS = 320, HP = 0.6, MAX = 6, EVERY = 15,
+    REACH = 26, RANGE = 300, MINE_RANGE = 140, MONSTER = 130, BOSS = 320, HP = 0.6, MAX = 6, EVERY = 15, LONE = 240,
     FILE = "pe_friends_" .. Player.UserId .. ".json" }
 Hooks.held = function() return D.friends.held end
 
@@ -35970,6 +36310,40 @@ function D.friends.members()
     return list, leader
 end
 
+-- V5.31: two parties of ours on one server become one: the party with the lowest user id stays,
+-- the members of the other leave and its leader invites them. Is there such a party, and may ours
+-- go? Only a party of nothing but our accounts, with room in the other one.
+function D.friends.lowerParty(rows)
+    local members = D.friends.members()
+    if #members == 0 then return false end
+    local mine, lowest = {}, math.huge
+    for _, id in ipairs(members) do
+        if id ~= Player.UserId and not D.friends.list[id] then return false end
+        mine[id], lowest = true, math.min(lowest, id)
+    end
+    local others, first, here = 0, math.huge, false
+    for _, row in ipairs(rows) do
+        local id = type(row) == "table" and tonumber(row.userId)
+        if id and row.party and D.friends.list[id] and not mine[id] then
+            others, first, here = others + 1, math.min(first, id), here or row.here == true
+        end
+    end
+    return others > 0 and others < D.friends.MAX and first < lowest, here
+end
+
+-- Leave now? Seen twice in a row, one of the other party on this map, nobody of ours in the
+-- Tower, and not again for 10 minutes (its leader may be unable to invite).
+function D.friends.shouldLeave(rows, now)
+    local lower, here = D.friends.lowerParty(rows)
+    if not lower or not here or now - (D.friends.leftAt or -math.huge) < 600 then
+        D.friends.twoSeen = 0
+        return false
+    end
+    for _, other in ipairs(partyPlayers()) do if towerFloorOf(other) then return false end end
+    D.friends.twoSeen = (D.friends.twoSeen or 0) + 1
+    return D.friends.twoSeen >= 2
+end
+
 -- Which of our accounts to invite now, from the game's own list of players
 -- (rows: userId, here = same map, party). One inviter only, so invites never cross.
 function D.friends.toInvite(rows, now)
@@ -35978,19 +36352,21 @@ function D.friends.toInvite(rows, now)
     for _, id in ipairs(members) do mine[id] = true end
     if #members > 0 and leader ~= Player.UserId then return nil end
     if #members >= D.friends.MAX then return nil end
+    -- V5.31: a party of ours anywhere on this server counts, not only on this map.
     local free, partied = {}, false
     for _, row in ipairs(rows) do
         local id = type(row) == "table" and tonumber(row.userId)
-        if id and D.friends.list[id] and row.here and not mine[id] then
-            if row.party then partied = true else table.insert(free, id) end
+        if id and D.friends.list[id] and not mine[id] then
+            if row.party then partied = true elseif row.here then table.insert(free, id) end
         end
     end
+    if #members > 0 and D.friends.lowerParty(rows) then return nil end -- ours joins the other one
     table.sort(free)
     if #members == 0 then
-        -- One of ours has a party here already: its leader invites us. No answer for 60 s: start one.
+        -- One of ours has a party already: its leader invites us. No answer for LONE seconds: start one.
         if partied then
             D.friends.aloneAt = D.friends.aloneAt or now
-            if now - D.friends.aloneAt < 60 then return nil end
+            if now - D.friends.aloneAt < D.friends.LONE then return nil end
         else
             D.friends.aloneAt = nil
         end
@@ -36012,8 +36388,8 @@ function D.friends.partyStep()
     D.friends.partyAt = now + D.friends.EVERY
     local zone = baseZone()
     if D.paused or Me.dead or zone == "Tower" or zone == D.demon.mineZone or RaidMod.raidZones[zone] then return end
-    local members, leader = D.friends.members()
-    if #members >= D.friends.MAX or (#members > 0 and leader ~= Player.UserId) then return end
+    local members = D.friends.members()
+    if #members >= D.friends.MAX then return end
     local mine, someone = {}, false
     for _, id in ipairs(members) do mine[id] = true end
     for id in pairs(D.friends.list) do
@@ -36023,7 +36399,16 @@ function D.friends.partyStep()
     D.friends.partyBusy = true
     task.spawn(function()
         local ok, done, rows = pcall(Store.request, "players")
-        local id = ok and done and type(rows) == "table" and D.friends.toInvite(rows, os.clock())
+        local read = ok and done and type(rows) == "table"
+        if read and D.friends.shouldLeave(rows, os.clock()) then
+            D.friends.leftAt, D.friends.twoSeen = os.clock(), 0
+            local sent, left, answer = pcall(Store.request, "partyLeave")
+            log("party: two parties of ours, leaving this one to join the other: "
+                .. (sent and left and "left" or tostring(sent and answer or left)))
+            D.friends.partyBusy = false
+            return
+        end
+        local id = read and D.friends.toInvite(rows, os.clock())
         if id then
             local asked = D.friends.asked[id] or { n = 0 }
             asked.n, asked.at = asked.n + 1, os.clock()
@@ -36035,6 +36420,49 @@ function D.friends.partyStep()
         end
         D.friends.partyBusy = false
     end)
+end
+
+-- TOWER, Mode PARTY (V5.31): asked by the Tower page at the keeper. One run for the whole party:
+-- the leader starts it once the others are here, the others wait for its invite. Returns a text
+-- while this character should wait. The Director (roles) and New Year quests decide themselves.
+D.party = { since = nil, seen = -math.huge }
+function D.party.together() return CFG.MODE == "party" and not D.on and not D.ny.busy end
+Hooks.towerModeNow = function()
+    if not D.party.together() then return nil end
+    return inParty() and "party" or "solo"
+end
+Hooks.towerJoin = function()
+    local _, leader = D.friends.members()
+    return D.party.together() and inParty() and leader ~= Player.UserId
+end
+Hooks.towerHold = function()
+    if not D.party.together() then return nil end
+    local now = os.clock()
+    if now - D.party.seen > 30 then D.party.since = now end -- a new visit to the keeper
+    D.party.seen = now
+    local waited = now - D.party.since
+    if not inParty() then
+        if not CFG.PARTY or waited > 90 then return nil end
+        for id in pairs(D.friends.list) do
+            if Players:GetPlayerByUserId(id) then return string.format("Waiting for the party (%d s).", math.ceil(90 - waited)) end
+        end
+        return nil
+    end
+    local _, leader = D.friends.members()
+    if leader and leader ~= Player.UserId and Players:GetPlayerByUserId(leader) then
+        for _, other in ipairs(partyPlayers()) do
+            if towerFloorOf(other) then return "The party is in the Tower. Joining when it lets us in." end
+        end
+        if waited > 180 then return nil end
+        return string.format("The leader starts the run (%d s).", math.ceil(180 - waited))
+    end
+    if waited > 60 then return nil end
+    local near, missing = D.friends.near(), 0
+    for _, other in ipairs(partyPlayers()) do
+        if D.friends.list[other.UserId] and not near[other.UserId] then missing = missing + 1 end
+    end
+    if missing > 0 then return string.format("%d of the party not here yet (%d s).", missing, math.ceil(60 - waited)) end
+    return nil
 end
 
 -- Is this name one of our accounts, and is that very account on this server?
@@ -36623,6 +37051,233 @@ function D.ny.giveWay()
     end
 end
 
+--==============================================================--
+-- MULTIPLIER STONES (V5.31)
+-- The Runesmith in Town: 20 shards of one kind + 20,000 gold = one try, 30% for a level I stone
+-- (Store.request("ampShard", { kind, n }), up to 50 tries at once). Fusing never fails: 3 x I + 1
+-- Gold FAAN Seal = II, 2 x II + 1 seal = III (Store.request("ampFuse", { id, n })); OFF unless chosen.
+-- By itself: a trip in a calm moment when AMP_MIN tries are possible. Website button / "Craft all
+-- now": at once, also out of the Mine, the Tower or a raid; what ran starts again afterwards.
+--==============================================================--
+
+D.amp = { busy = false, ids = {}, checkAt = 0, waitUntil = 0, status = "", now = "", made = 0, tries = 0, last = "" }
+pcall(function()
+    local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+    D.amp.Config = require(Shared.Config:WaitForChild("AmpStones", 5))
+end)
+
+-- Does the result fit in the bag? (the same sum as the game's own panel)
+function D.amp.room(gain, n, uses)
+    local tabs, items = Web.BagTabs, Web.Items
+    if not tabs or not items then return true end
+    local ok, fits = pcall(function()
+        local change = {}
+        local function move(id, by)
+            local cap, have, tab = math.max(1, items.capOf(id)), D.ny.have(id), tabs.ofStack(id)
+            change[tab] = (change[tab] or 0) + math.ceil(math.max(0, have + by) / cap) - math.ceil(have / cap)
+        end
+        move(gain, n)
+        for id, count in pairs(uses) do move(id, -count) end
+        for tab, slots in pairs(change) do
+            if slots > 0 and tabs.free(Store.data, tab) < slots then return false end
+        end
+        return true
+    end)
+    return not ok or fits
+end
+
+-- The next request (name, args, n, kind, level made), or nil + why. `skip`: refused already.
+function D.amp.next(skip)
+    local amp = D.amp.Config
+    if not amp or type(Store.data) ~= "table" then return nil, "no Multiplier Stones in this game version" end
+    local gold, why = tonumber(Store.data.gold) or 0, nil
+    for _, kind in ipairs(amp.FUSE_KINDS or amp.KINDS) do
+        local shard = amp.shardId(kind.id)
+        local n = math.min(amp.SHARD.maxTries or 50, D.ny.have(shard) // amp.SHARD.need)
+        if n > 0 and not skip[shard] then
+            local pay = math.min(n, gold // amp.SHARD.gold)
+            if pay < 1 then why = why or "not enough gold" end
+            while pay > 0 and not D.amp.room(amp.stoneId(kind.id, 1), pay, { [shard] = amp.SHARD.need * pay }) do
+                pay = pay - 1
+                if pay == 0 then why = why or "the bag is full" end
+            end
+            if pay > 0 then return "ampShard", { kind = kind.id, n = pay }, shard, kind, 1 end
+        end
+    end
+    for level = 1, math.min(CFG.AMP_FUSE, 3) - 1 do
+        local fuse = amp.FUSE[level]
+        for _, kind in ipairs(amp.FUSE_KINDS or amp.KINDS) do
+            local id = amp.stoneId(kind.id, level)
+            local n = math.min(amp.FUSE_MAX or 20, D.ny.have(id) // fuse.need)
+            if n > 0 and not skip[id] then
+                local pay = math.min(n, math.max(0, D.ny.have(amp.SEAL) - CFG.AMP_KEEP) // fuse.seal)
+                if pay < 1 then why = why or "no Gold FAAN Seal to spare for fusing" end
+                while pay > 0 and not D.amp.room(amp.stoneId(kind.id, fuse.to), pay,
+                    { [id] = fuse.need * pay, [amp.SEAL] = fuse.seal * pay }) do
+                    pay = pay - 1
+                    if pay == 0 then why = why or "the bag is full" end
+                end
+                if pay > 0 then return "ampFuse", { id = id, n = pay }, id, kind, fuse.to end
+            end
+        end
+    end
+    return nil, why
+end
+
+-- Tries the shards allow, limited by the gold; and the fuses that are possible now.
+function D.amp.possible()
+    local amp = D.amp.Config
+    if not amp or type(Store.data) ~= "table" then return 0, 0 end
+    local tries, fuses = 0, 0
+    for _, kind in ipairs(amp.FUSE_KINDS or amp.KINDS) do
+        tries = tries + D.ny.have(amp.shardId(kind.id)) // amp.SHARD.need
+        for level = 1, math.min(CFG.AMP_FUSE, 3) - 1 do
+            fuses = fuses + D.ny.have(amp.stoneId(kind.id, level)) // amp.FUSE[level].need
+        end
+    end
+    return math.min(tries, (tonumber(Store.data.gold) or 0) // amp.SHARD.gold),
+        math.min(fuses, math.max(0, D.ny.have(amp.SEAL) - CFG.AMP_KEEP))
+end
+
+function D.amp.say(text)
+    D.amp.now = text
+    D.paused = "Multiplier Stones: " .. text
+end
+
+-- At the Runesmith: everything there is. Returns done, text.
+function D.amp.work(role, spot)
+    local got, order, tries, worked, fused, skip, closer, trouble = {}, {}, 0, 0, 0, {}, false, nil
+    while role.alive() do
+        local name, args, id, kind, level = D.amp.next(skip)
+        if not name then trouble = trouble or args break end
+        D.amp.say(string.format("crafting %s %s", kind.en or kind.id, ({ "I", "II", "III" })[level]))
+        local before = D.ny.have(id)
+        local ok, answer = D.ny.request(name, args)
+        if ok and type(answer) == "table" then
+            local n = tonumber(name == "ampShard" and answer.ok or answer.n) or 0
+            if name == "ampShard" then
+                tries, worked = tries + args.n, worked + n
+                D.amp.tries, D.amp.made = D.amp.tries + args.n, D.amp.made + n
+            else
+                fused = fused + n
+            end
+            if n > 0 then
+                local label = (kind.en or kind.id) .. " " .. ({ "I", "II", "III" })[level]
+                if not got[label] then table.insert(order, label) end
+                got[label] = (got[label] or 0) + n
+            end
+            local wait = os.clock() + 3 -- the bag tells the same before the next one
+            while os.clock() < wait and D.ny.have(id) >= before do task.wait(0.05) end
+            if D.ny.have(id) >= before then skip[id] = true end
+        elseif not closer and string.find(tostring(answer), "far") then
+            closer = true
+            Trade.goTown(role, spot.x, spot.y, 5)
+            task.wait(1)
+        else
+            skip[id] = true
+            trouble = tostring(answer)
+            log("Multiplier Stones: " .. name .. " refused: " .. trouble)
+        end
+        task.wait((D.amp.Config.GAP or 0.35) + 0.1)
+    end
+    local parts = {}
+    for _, label in ipairs(order) do table.insert(parts, got[label] .. "x " .. label) end
+    if tries == 0 and fused == 0 then return false, trouble or "stopped" end
+    local text = tries > 0 and string.format("%d of %d tries worked", worked, tries) or ""
+    if fused > 0 then text = text .. (text ~= "" and ", " or "") .. fused .. " fused" end
+    if #parts > 0 then text = text .. ": " .. table.concat(parts, ", ") end
+    if trouble then text = text .. " (" .. trouble .. ")" end
+    return true, text
+end
+
+-- The whole trip. forced: asked by you (now, from anywhere). Returns done, text.
+function D.amp.trip(forced)
+    local tries, fuses = D.amp.possible()
+    if tries + fuses == 0 then
+        local _, why = D.amp.next({})
+        return true, "nothing to craft (" .. (type(why) == "string" and why or "needs 20 shards of one kind") .. ")"
+    end
+    if forced then
+        D.amp.now = "Waiting for another trip to end."
+        D.ny.giveWay()
+        local deadline = os.clock() + 600
+        while os.clock() < deadline and (D.paused or Trade.key or Trade.was or D.friends.held or Web.salvageBusy or Shop.busy
+            or D.leaveBusy or D.resumeAt or isRunning(ExtraMods.trade)) do
+            if not (Trade.key or Trade.was) then D.shopAbort = true end
+            task.wait(0.5)
+        end
+        if D.paused or Trade.key or Trade.was then return false, "busy with " .. tostring(D.paused or "a web trade") end
+        if isRunning(ExtraMods.trade) then return false, "the Trade page runs" end
+    end
+    log(string.format("Multiplier Stones: %d tries, %d fuses, going to the Runesmith", tries, fuses))
+    local was = pauseMovers("Multiplier Stones", "Multiplier Stones.")
+    D.shopAbort = false
+    local raider = not forced and (was.director or was.raid)
+    local role = { goal = "Runesmith", tag = "Multiplier Stones", say = D.amp.say, alive = function()
+        return not (D.tripStopped or D.shopAbort or Trade.key or (raider and gateOpen()))
+    end }
+    local spot = D.ny.npc and D.ny.npc.Runesmith or { x = 883, y = 622 }
+    local ok, done, text = pcall(function()
+        local there, why = Trade.goTown(role, spot.x, spot.y, 20)
+        if not there then return false, "did not reach the Runesmith (" .. (role.alive() and tostring(why) or "stopped") .. ")" end
+        task.wait(0.4)
+        return D.amp.work(role, spot)
+    end)
+    if not ok then done, text = false, "error: " .. tostring(done) end
+    Hooks.fromDirector = false
+    D.amp.now = ""
+    resumeMovers(was)
+    return done, text
+end
+
+-- One trip in its own thread; answer(done, text) at the end. False: one runs already.
+function D.amp.go(forced, answer)
+    if D.amp.busy then return false end
+    D.amp.busy = true
+    task.spawn(function()
+        local ok, done, text = pcall(D.amp.trip, forced)
+        if not ok then
+            done, text = false, "error: " .. tostring(done)
+            D.paused = nil
+        end
+        D.amp.busy, D.amp.now, D.amp.last = false, "", tostring(text)
+        D.amp.waitUntil = os.clock() + (done and 60 or 600)
+        log("Multiplier Stones: " .. tostring(text))
+        if answer then answer(done, text) end
+    end)
+    return true
+end
+
+-- Website button (command "ampcraft"): the answer goes back when the trip is over.
+function D.amp.command(command)
+    if D.amp.ids[command.id] then return end
+    D.amp.ids[command.id] = true
+    task.spawn(function()
+        while D.amp.busy do task.wait(0.5) end -- a trip that runs already ends first
+        D.amp.go(true, function(done, text)
+            local result = { id = command.id, ok = done == true, why = string.sub(tostring(text), 1, 200) }
+            Web.doneIds[command.id] = result
+            table.insert(Web.results, result)
+            Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 2)
+        end)
+    end)
+end
+
+-- Called from tick: by itself.
+function D.amp.step()
+    local amp, now = D.amp, os.clock()
+    if amp.busy or not CFG.AMP or D.dry or now < amp.checkAt then return end
+    amp.checkAt = now + 5
+    if now - D.loadedAt < 30 or now < amp.waitUntil then return end
+    local tries, fuses = amp.possible()
+    if tries + fuses < CFG.AMP_MIN then amp.status = string.format("%d of %d tries ready.", tries, CFG.AMP_MIN) return end
+    if not runningText() then amp.status = "Goes when a farm runs, or press Craft all now." return end
+    local ok, why = D.ny.allowed()
+    if ok and D.ny.busy then ok, why = false, "Waits for the New Year quests." end
+    if not ok then amp.status = why return end
+    amp.go(false)
+end
+
 local function tick(dt)
     track()
     -- The key check (keygate.lua) sends this with its check-in every 2 minutes.
@@ -36688,6 +37343,11 @@ local function tick(dt)
     if not quested and not D.ny.warned then
         D.ny.warned = true
         log("New Year quests error: " .. tostring(problem10))
+    end
+    local crafted, problem11 = pcall(D.amp.step)
+    if not crafted and not D.amp.warned then
+        D.amp.warned = true
+        log("Multiplier Stones error: " .. tostring(problem11))
     end
     resumeStep()
     pcall(leaveMineStep)
@@ -36851,6 +37511,7 @@ UIx.info = {
     cave = { "Mine cave", "Pickaxe upgrades, rune hunt, boss gate" },
     newyear = { "New Year", "3 quests of Woolly every day" },
     bond = { "Craft", "Bond Stones, Retune, Hero Seal" },
+    amp = { "Multiplier Stones", "Shards into stones at the Runesmith" },
     reforge = { "Reforge", "Rerolls until your stat shows up" },
     smelt = { "Smelt", "Seals from materials, runes up to V" },
     shop = { "Shop", "Pearls, Wayfarer and eggs, by itself" },
@@ -36863,7 +37524,7 @@ UIx.groups = {
     { "Bosses", { "afk", "sea", "rahu" } },
     { "Mining", { "mine", "cave" } },
     { "Event", { "newyear" } },
-    { "Workshop", { "bond", "reforge", "smelt", "shop", "passive", "trade" } },
+    { "Workshop", { "bond", "amp", "reforge", "smelt", "shop", "passive", "trade" } },
 }
 
 startDirector = function()
@@ -36901,6 +37562,7 @@ end
 function UIx.isOn(name)
     if name == "director" then return D.on end
     if name == "newyear" then return CFG.NY end
+    if name == "amp" then return CFG.AMP end
     if name == "afk" and D.seaTrip then return true end
     if name == "sea" then
         local sea = ExtraMods.sea
@@ -36911,7 +37573,7 @@ end
 
 -- Pages with a Start button. The others start inside the page (they need choices first).
 UIx.startable = { director = true, raid = true, tower = true, afk = true, sea = true, rahu = true, mine = true,
-    cave = true, passive = true, trade = true, newyear = true }
+    cave = true, passive = true, trade = true, newyear = true, amp = true }
 
 -- New Year page: Start switches it on (saved), Stop off; "Do now" looks at once.
 function D.ny.again()
@@ -36925,6 +37587,12 @@ function UIx.toggle(name)
     if name == "newyear" then
         if not CFG.NY then return D.ny.again() end
         CFG.NY = false
+        saveSettings()
+        return
+    end
+    if name == "amp" then
+        CFG.AMP = not CFG.AMP
+        D.amp.waitUntil, D.amp.checkAt = 0, 0
         saveSettings()
         return
     end
@@ -36981,7 +37649,7 @@ do
     for _, group in ipairs(UIx.groups) do
         local names = {}
         for _, name in ipairs(group[2]) do
-            if name == "home" or name == "director" or (name == "newyear" and ExtraMods.sea and ExtraMods.afk) or UIx.modules[name] then table.insert(names, name) end
+            if name == "home" or name == "director" or ((name == "newyear" or name == "amp") and ExtraMods.sea and ExtraMods.afk) or UIx.modules[name] then table.insert(names, name) end
         end
         if #names > 0 and group[1] then
             makeText(side, group[1], 16, at + 5, UIx.SIDE - 24, 16, 11, THEME.muted)
@@ -37130,6 +37798,7 @@ local function makeNumber(parent, sy, title, get, change)
     local value = makeText(card, tostring(get()), W - 118, 0, 52, 32, 14, THEME.gold, true)
     value.TextXAlignment = Enum.TextXAlignment.Center
     local more = makeButton(card, "+", W - 64, 4, 36, 24, THEME.line, THEME.text)
+    table.insert(switches, { show = function() value.Text = tostring(get()) end })
     less.MouseButton1Click:Connect(function() change(-1) value.Text = tostring(get()) saveSettings() end)
     more.MouseButton1Click:Connect(function() change(1) value.Text = tostring(get()) saveSettings() end)
     return { card = card, label = label }
@@ -37275,6 +37944,51 @@ do
                 or string.format("%d / %d", c, n)
             row.value.TextColor3 = quest and (quest.got or quest.done) and THEME.green or THEME.muted
         end
+    end
+end
+
+--------------------------------------------------------------------
+-- PAGE: MULTIPLIER STONES (V5.31)
+--------------------------------------------------------------------
+
+do
+    local page = newPage("amp")
+    local card = makeCard(page, 10, 0, W - 20, 96)
+    local head = makeText(card, "", 12, 7, W - 44, 18, 14, THEME.gold, true)
+    local note = makeText(card, "", 12, 26, W - 44, 30, 12, THEME.text)
+    local last = makeText(card, "", 12, 58, W - 44, 32, 11, THEME.muted)
+    for _, label in ipairs({ note, last }) do
+        label.TextWrapped = true
+        label.TextYAlignment = Enum.TextYAlignment.Top
+    end
+    local go = makeButton(page, "Craft all now", 10, 104, W - 20, 32, THEME.card, THEME.text)
+    go.MouseButton1Click:Connect(function() UIx.press(D.amp.go, true) end)
+    local function cycle(list, now)
+        for index, value in ipairs(list) do if value == now then return list[index % #list + 1] end end
+        return list[1]
+    end
+    makeSwitch(page, 144, "Goes by itself at", function() return CFG.AMP_MIN .. (CFG.AMP_MIN == 1 and " try" or " tries"), true end,
+        function() CFG.AMP_MIN = cycle({ 1, 3, 5, 10, 20 }, CFG.AMP_MIN) end)
+    makeSwitch(page, 182, "Fuse (1 Gold FAAN each)", function()
+        return CFG.AMP_FUSE == 1 and "OFF" or "UP TO " .. ("I"):rep(CFG.AMP_FUSE), CFG.AMP_FUSE > 1 end,
+        function() CFG.AMP_FUSE = CFG.AMP_FUSE % 3 + 1 end)
+    local help = makeText(page, "20 shards of one kind + 20,000 gold = one try, 30% for a stone. Craft all now goes at once, "
+        .. "also out of the Mine, the Tower or a raid. Fusing leaves " .. CFG.AMP_KEEP .. " Gold FAAN alone (changed on the website).",
+        14, 222, W - 28, 48, 11, THEME.muted)
+    help.TextWrapped = true
+    help.TextYAlignment = Enum.TextYAlignment.Top
+    UIx.pages.amp.height = 276
+    page.Size = UDim2.fromOffset(W, 276)
+
+    UIx.ampUpdate = function()
+        local amp = D.amp
+        local tries, fuses = amp.possible()
+        head.Text = (amp.busy and "WORKING" or CFG.AMP and "ON" or "OFF") .. " - " .. tries .. (tries == 1 and " try" or " tries")
+            .. (fuses > 0 and ", " .. fuses .. " to fuse" or "")
+        head.TextColor3 = amp.busy and THEME.green or CFG.AMP and THEME.gold or THEME.muted
+        note.Text = amp.busy and amp.now or not CFG.AMP and "Press Start: crafts by itself. Or press Craft all now." or amp.status
+        last.Text = amp.last ~= "" and "Last: " .. amp.last or ""
+        go.Text = amp.busy and "Working" or "Craft all now"
     end
 end
 
@@ -37550,6 +38264,59 @@ do
     end
 end
 
+-- V5.31: the settings of these pages for the website (Web.settingsReport).
+do
+    for name, info in pairs(UIx.info) do Web.pageNames[name] = info[1] end
+    local function row(page, key, label, name, more)
+        local entry = more or {}
+        entry.key, entry.label = key, label
+        entry.get = entry.get or function() return CFG[name] end
+        local set = entry.set or function(v) CFG[name] = v end
+        entry.set = function(v)
+            set(v)
+            saveSettings()
+        end
+        entry.show = function()
+            UIx.press(UIx.layout)
+            for _, other in ipairs(switches) do other.show() end
+        end
+        Web.own[page] = Web.own[page] or {}
+        table.insert(Web.own[page], entry)
+    end
+    row("home", "mode", "Mode", "MODE", { options = { { "solo", "SOLO" }, { "party", "PARTY" } } })
+    row("home", "role", "Party role", "ROLE", { options = { { "raider", "RAIDER" }, { "guardian", "GUARDIAN" } } })
+    row("home", "eff", "Efficiency (floors 85, 90, 95, 100)", "EFFICIENCY", { note = "Party mode only." })
+    row("home", "resume", "After reload: resume", "RESUME", { set = function(v)
+        CFG.RESUME = v
+        if not v then D.resumeAt = nil end
+    end })
+    row("home", "reconnect", "Disconnected: rejoin", "RECONNECT")
+    row("home", "demon", "Archdemon form", "DEMON", { options = { { "hard", "HARD BOSSES" }, { "all", "EVERY BOSS" }, { "off", "OFF" } } })
+    row("home", "revive", "Revive our accounts", "REVIVE")
+    row("home", "party", "Party with our accounts", "PARTY")
+    row("director", "tower", "Auto Tower", "TOWER", { note = "OFF = raid only." })
+    row("director", "raidFirst", "Raid first (leave the Tower)", "RAID_FIRST")
+    row("director", "idle", "Tower after no raid", "IDLE_MIN", { min = 1, max = 60, step = 1, unit = "minutes" })
+    row("director", "commit", "Solo: finish the Tower from floor", "COMMIT_FLOOR", { min = 5, max = 100, step = 5 })
+    row("amp", "amp", "Craft by itself", "AMP", { note = "20 shards of one kind + 20,000 gold = one try, 30% for a stone.", set = function(v)
+        CFG.AMP = v
+        D.amp.waitUntil, D.amp.checkAt = 0, 0
+    end })
+    row("amp", "ampMin", "Go to the Runesmith at", "AMP_MIN", { min = 1, max = 50, step = 1, unit = "tries" })
+    row("amp", "ampFuse", "Fuse stones", "AMP_FUSE", { options = { { 1, "OFF" }, { 2, "UP TO II" }, { 3, "UP TO III" } },
+        note = "Each fuse costs 1 Gold FAAN Seal." })
+    row("amp", "ampKeep", "Fusing keeps Gold FAAN Seals", "AMP_KEEP", { min = 0, max = 200, step = 1 })
+    row("newyear", "ny", "New Year quests", "NY", { act = true, set = function(v) if v then D.ny.again() else CFG.NY = false end end })
+    row("newyear", "nyOpen", "Open the gift boxes", "NY_OPEN", { set = function(v)
+        CFG.NY_OPEN = v
+        if v then D.ny.waitUntil = 0 end
+    end })
+    row("newyear", "nySalvage", "Salvage quest: cheap gear", "NY_SALVAGE", { set = function(v)
+        CFG.NY_SALVAGE = v
+        if v then D.ny.waitUntil = 0 end
+    end })
+end
+
 --------------------------------------------------------------------
 -- LAYOUT AND REFRESH
 --------------------------------------------------------------------
@@ -37637,6 +38404,7 @@ function UIx.refresh()
     UIx.stroke.Color = running and THEME.green or THEME.line
     if tab == "home" then UIx.homeUpdate() end
     if tab == "newyear" then UIx.nyUpdate() end
+    if tab == "amp" then UIx.ampUpdate() end
 end
 
 function UIx.setSmall(small)
@@ -37818,4 +38586,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.30" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.31" or "Auto Raid + Tower V1.3") .. " loaded")
