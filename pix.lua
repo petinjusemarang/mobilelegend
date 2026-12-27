@@ -1,5 +1,13 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.21
+-- PIXEL EMPIRE | ALL IN ONE V5.24
+-- V5.24: Tower V1.5: rift dodges fixed from a real fight (seven-cut sweep, live cables, safe slices
+--       earlier). Mine cave V1.7: gate and team size from the website, Cave Runes counted right.
+--       Activity log on the website: errors, deaths, boss kills, rifts, Cave Runes.
+-- V5.23: Mine cave V1.6: Rune hunt (Cave Runes, best floor) and Boss gate (free boss or Gold FAAN,
+--       team size) to floors 8-10.
+-- V5.22 (patch 2026-12-27): Cinderdeep Plain: AFK spot CINDERDEEP (middle of the map) and its 3 bosses
+-- + mini-bosses on the Sea page (V2.5, Maps ALL / CINDERDEEP); free Fountain Teleport for every trip;
+-- Tower V1.4: rift after floor 100 (switch OFF / FIRE / ICE / LIGHTNING).
 -- V5.21: Raid V15.5, Reduce lag Black / Max measures itself: a step that lowers the FPS is undone;
 -- no FPS limit of 240 and no switching of the game's frame connections any more.
 -- V5.20: Raid V15.4, Reduce lag Black / Max: the map picture is destroyed and the camera layer taken
@@ -67,7 +75,7 @@
 --             (switch "Statlock bosses": while mining, trips to every boss and mini-boss
 --              of the whole map; Outer Port/Sunken/sea only with "Dangerous areas")
 --   Tree    : Auto Passive V1.1      Craft   : Auto Craft V1.5 (Bond Forge to a target, Retune with kept elements, King's Seal -> Hero Seal)
---   Rahu    : Auto Rahu V1.2 (V3.5): only Tialis' ritual and Rahu (same as autorahu.lua,
+--   Rahu    : Auto Rahu V1.3 (V3.5): only Tialis' ritual and Rahu (same as autorahu.lua,
 --             own settings pe_rahu_<id>.json and logs autorahu_*.txt)
 --             (V3.6 / Rahu V1.2: Rahu dies while we are dead or respawning = after the
 --              respawn it walks back to Rahu's last spot and stands 2 s for the loot)
@@ -91,7 +99,7 @@
 --             again afterwards; never in Auto, Raid, Tower, Rahu or Trade. Jackpot pets
 --             (GOD, Chronicle Griffin, Patchwork Painted Bunting), Wayfarer buys and pearl
 --             smelts go to the website (body.events). Window 440 wide for 14 tabs.
---   Cave    : Auto Mine Cave V1.4 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
+--   Cave    : Auto Mine Cave V1.6 (V5.1): the Mine under Flint in Town, floors 1-7. Buys and
 --             upgrades the pickaxe by itself (switch), digs with your other accounts on the
 --             server, lights blast rocks and runs. Bond Stones are never used; the element
 --             ores CVE1_* (tier 2) and CVE2_* (tier 3) only with their switch. Log:
@@ -121,7 +129,7 @@
 -- still work as before).
 -- AFK Farm + sea: while the AFK Farm stands at its spot, a sea boss that is up or
 -- about to come (or a ritual that is ready) sends it on a trip to the sea maps;
--- it comes back by itself (AFK tab, "Tidegrave + Aurelian bosses").
+-- it comes back by itself (AFK tab, "Sea bosses (all sea maps)").
 -- Only one script walks at a time: starting Raid, Tower, AFK, Sea, Rahu or Mine stops the others.
 -- Auto respawn (V3.5): dead while a script runs (Me.dead / AllyRevive t="down") = it presses
 -- Respawn at once: Store.request("allyRevive", {act="respawn"}), back at the last save point.
@@ -3391,8 +3399,10 @@ function Gate.goTown()
             if now - (Gate.townAskAt or -math.huge) >= 3 then
                 Gate.townAskAt = now
                 Gate.portTry = (Gate.portTry or 0) + 1
-                local name = Gate.portTry % 4 ~= 0 and "rpBack" or "waystoneTown"
-                local ok, accepted, reason = pcall(name == "rpBack" and Store.act or Store.request, name)
+                -- Patch 2026-12-27: the fountain asks "fountainGo" (rpBack is gone).
+                local name = Gate.portTry % 4 ~= 0 and "fountainGo" or "waystoneTown"
+                local ok, accepted, reason = pcall(name == "fountainGo" and Store.act or Store.request, name,
+                    name == "fountainGo" and { zone = "Town" } or nil)
                 print(string.format("[PE RAID] %s: %s %s", name, tostring(ok and accepted), tostring(ok and reason or accepted)))
             end
         elseif distance ~= math.huge then
@@ -3427,6 +3437,12 @@ function Gate.goTown()
         releaseKeys()
         setStatus("No Waystone on this map. Go to Town, then press Start.", THEME.red)
         return
+    end
+    for _, other in ipairs(type(map.waystones) == "table" and map.waystones or {}) do -- the nearest one
+        if type(other) == "table" and tonumber(other[1])
+            and distanceTo({ x = other[1], y = other[2] }) < distanceTo({ x = stone[1], y = stone[2] }) then
+            stone = other
+        end
     end
     local distance, dx, dy = distanceTo({ x = stone[1], y = stone[2] })
     stage = "Going to Town"
@@ -4629,7 +4645,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V15.5 module loaded")
+print("[Pixel Empire] Auto Raid V15.6 module loaded")
 
 return {
     start = startRoute,
@@ -4657,7 +4673,7 @@ end)()
 
 local TowerMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TOWER V1.3
+-- PIXEL EMPIRE | AUTO TOWER V1.5
 -- Climbs the Tower by itself:
 --   Town: walks to the Tower keeper, starts a solo run from the highest floor
 --         the game lets you skip to (or floor 1), pays with gold.
@@ -4672,6 +4688,13 @@ local TowerMod = (function()
 --
 -- Dash (V1.3, CONFIG.SPRINT): outside the Tower (Town, the way to the keeper)
 -- long straight walks use the dash skill and the dodge roll (Space).
+--
+-- Rift (V1.4, patch 2026-12-27): after the floor 100 boss three gates open. Switch "Rift
+-- after floor 100": OFF, FIRE (Chrono), ICE (Kryo) or LIGHTNING (Vektra). It walks to that
+-- gate, picks it, fights the boss (20 minutes; keystones and relay nodes first, they lock its
+-- HP), takes the drops and comes back. OFF never picks a gate, but when the party picks one
+-- it fights there and comes back too. The first pick counts for the whole team; the game
+-- advises 3-6 players of about 180M power: a solo boss has the HP of three players.
 --
 -- What happened is saved in tower_log.txt (the executor's workspace folder).
 -- Do not run it together with the raid or AFK script: all press the walk keys.
@@ -4718,6 +4741,7 @@ local CONFIG = {
     CHEST_Y = 178,
 
     START_HIGHEST = true,      -- start value: skip to the highest floor allowed
+    RIFT = "off",              -- start value: "off", "Fire", "Ice" or "Lightning" (floor 100)
     REPEAT = true,             -- start value: start a new run after it ends
     USE_GEMS = false,          -- pay the fee with diamonds when gold is short
     RANGE = 100,               -- distance kept from monsters (the game aims up to 185)
@@ -4753,6 +4777,9 @@ function Settings.load()
         local saved = game:GetService("HttpService"):JSONDecode(readfile(Settings.file))
         if type(saved.highest) == "boolean" then CONFIG.START_HIGHEST = saved.highest end
         if type(saved.again) == "boolean" then CONFIG.REPEAT = saved.again end
+        if saved.rift == "off" or saved.rift == "Fire" or saved.rift == "Ice" or saved.rift == "Lightning" then
+            CONFIG.RIFT = saved.rift
+        end
         if tonumber(saved.range) then CONFIG.RANGE = math.clamp(tonumber(saved.range), 40, 180) end
     end)
 end
@@ -4760,7 +4787,7 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
-            highest = CONFIG.START_HIGHEST, again = CONFIG.REPEAT, range = CONFIG.RANGE }))
+            highest = CONFIG.START_HIGHEST, again = CONFIG.REPEAT, range = CONFIG.RANGE, rift = CONFIG.RIFT }))
     end)
 end
 
@@ -4799,6 +4826,7 @@ end
 function Log.add(text)
     if #Log.lines >= 5000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Tower", text) end
     Log.changed = true
 end
 
@@ -4823,6 +4851,18 @@ end
 
 local function getZone()
     return baseZone(Me.zone or Store.zone)
+end
+
+-- The rift arenas of floor 100 belong to the Tower run (V1.4).
+local RiftCfg = {}
+pcall(function() RiftCfg = require(Shared.Config.Rift) end)
+local RIFT_ZONES = {}
+for el, arena in pairs(type(RiftCfg.ARENA) == "table" and RiftCfg.ARENA or {}) do
+    RIFT_ZONES[arena.zone] = { el = el, arena = arena }
+end
+local function inTowerRun()
+    local zone = getZone()
+    return zone == "Tower" or RIFT_ZONES[zone] ~= nil
 end
 
 local function getPosition()
@@ -5169,7 +5209,137 @@ function Dodge.logKind(e, handled)
         kind, table.concat(fields, " ")))
 end
 
+-- Rift bosses (V1.4): Combat t = "rift", f = "<skill>.<phase>", w = seconds until it hits, and the
+-- shape s = circle / ring / cone / lane (Client.RiftFx.shape), or a skill's own fields.
+function Dodge.riftShape(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return nil end
+    if e.s == "circle" then return Dodge.circle(x, y, num(e.r, 40)) end
+    if e.s == "ring" then return Dodge.band(x, y, num(e.r0, 0), num(e.r, 100)) end
+    if e.s == "cone" then
+        local inner, cone = num(e.r0, 0), Dodge.cone(x, y, num(e.a, 0), num(e.len, 150), math.rad(num(e.deg, 90)) / 2)
+        if num(e.deg, 90) >= 360 then cone = Dodge.circle(x, y, num(e.len, 150)) end
+        if inner <= 0 then return cone end
+        return function(px, py) return math.max(cone(px, py), inner - math.sqrt((px - x)^2 + (py - y)^2)) end
+    end
+    if e.s == "lane" and num(e.x2) and num(e.y2) then
+        return Dodge.segment(x, y, num(e.x2), num(e.y2), num(e.wd, 40) / 2)
+    end
+    return nil
+end
+
+Dodge.riftSkills = {}
+pcall(function() Dodge.riftSkills = require(Shared.Config.RiftSkills) end)
+
+function Dodge.riftDrop(id)
+    for index = #Dodge.hazards, 1, -1 do
+        if Dodge.hazards[index].id == id then table.remove(Dodge.hazards, index) end
+    end
+end
+
+function Dodge.rift(e)
+    local f = tostring(e.f)
+    local name, phase = string.match(f, "^(.-)%.(%w+)$")
+    local key = "rift " .. tostring(name) .. " " .. tostring(e.id) .. (name == "V6" and tostring(e.n) or "")
+    if not Dodge.known["rift " .. f] then
+        Dodge.known["rift " .. f] = true
+        Log.add("rift event: " .. string.sub(Log.describe(e), 1, 700))
+    end
+    if f == "stop" or f == "death.hit" then Dodge.clear() return end
+    if not name or e.b == "G" then return end
+    -- V1.5: the cables stay live for some seconds after they hit the floor.
+    if f == "cable.hit" and type(e.pts) == "table" then
+        local rules = Dodge.riftSkills.ARENA and Dodge.riftSkills.ARENA.Lightning or {}
+        Dodge.riftDrop(key)
+        for _, point in ipairs(e.pts) do
+            if type(point) == "table" and num(point[1]) and num(point[2]) then
+                Dodge.add(0, num(rules.live, 3), Dodge.circle(point[1], point[2], num(e.r2, 18)), { id = key, margin = 5 })
+            end
+        end
+        return
+    end
+    if f == "V6.move" then -- the boss lifts off: the safe slices are known already
+        key = "rift V6 " .. tostring(e.id) .. "1"
+        e = table.clone(e)
+        e.w = num(e.d, 0.6) + 0.93
+    end
+    if phase == "end" or phase == "cancel" then Dodge.riftDrop(key) return end
+    local wait = num(e.w)
+    if not wait or wait <= 0 or phase == "hit" then return end
+    Dodge.kind = f
+    local options = { id = key }
+    local me = Entities.localId() -- pid = the id of a player's entity, not the UserId
+    local shape
+    if name == "V6" and type(e.safe) == "table" then
+        -- Only some of the 8 slices are safe (and the core of 60 is).
+        local arena = RIFT_ZONES[getZone()]
+        local c = arena and arena.arena.c or { 320, 354 }
+        local safe = e.safe
+        if #safe == 0 then return end
+        shape = function(px, py)
+            local dx, dy = px - c[1], py - c[2]
+            local distance = math.sqrt(dx * dx + dy * dy)
+            local angle, off = math.atan2(dy, dx), math.pi
+            for _, slice in ipairs(safe) do
+                local turn = angle - math.rad((slice - 0.5) * 45)
+                off = math.min(off, math.abs(math.atan2(math.sin(turn), math.cos(turn))))
+            end
+            return math.max((math.rad(22.5) - off) * math.max(distance, 20), 56 - distance)
+        end
+        Dodge.riftDrop(key)
+        Dodge.add(0, wait + 0.2, shape, { id = key, margin = 6 })
+        return
+    elseif name == "V4" and type(e.pts) == "table" and type(e.pts[1]) == "table" then
+        Dodge.riftDrop(key)
+        for index, from in ipairs(e.pts) do
+            local to = e.pts[index % #e.pts + 1]
+            Dodge.addHit(num(type(e.ws) == "table" and e.ws[index], wait),
+                Dodge.segment(from[1], from[2], to[1], to[2], num(e.wd, 24) / 2), { id = key })
+        end
+        return
+    elseif name == "V3" and num(e.x) and num(e.y) then
+        -- Seven cuts, 0.2 s apart, and the boss turns with us: only out of its reach is safe.
+        local row = Dodge.riftSkills.ROWS and Dodge.riftSkills.ROWS.V3 or {}
+        Dodge.riftDrop(key)
+        Dodge.add(wait - CONFIG.DODGE_LEAD, wait + num(row.gap, 0.2) * (num(row.hits, 7) - 1) + 0.15,
+            Dodge.circle(num(e.x), num(e.y), num(e.len, 95)), { id = key })
+        return
+    elseif name == "riK5" and type(e.list) == "table" and num(e.x) and num(e.y) then
+        -- Rows of ice with gaps: { off, half, gap1, gap2, ... } along the angle a.
+        local x, y, a = num(e.x), num(e.y), num(e.a, 0)
+        local dx, dy, half, gap = math.cos(a), math.sin(a), num(e.wd, 60) / 2, num(e.gap, 56) / 2
+        Dodge.riftDrop(key)
+        for index = 1, #e.list - 3, 4 do
+            local off, long, g1, g2 = e.list[index], e.list[index + 1], e.list[index + 2], e.list[index + 3]
+            Dodge.addHit(wait, function(px, py)
+                local along = (px - x) * dx + (py - y) * dy
+                local across = -(px - x) * dy + (py - y) * dx
+                local outside = math.max(math.abs(across - off) - half, math.abs(along) - long)
+                return math.max(outside, gap - math.abs(along - g1), gap - math.abs(along - g2))
+            end, options)
+        end
+        return
+    elseif name == "riK6" and num(e.x) and num(e.x2) then
+        if e.pid == me then return end -- the chain follows us: the lock tells the line
+        shape = Dodge.segment(num(e.x), num(e.y), num(e.x2), num(e.y2), num(e.wd, 28) / 2)
+    elseif type(e.pts) == "table" and num(e.r) and type(e.pts[1]) == "table" then
+        Dodge.riftDrop(key)
+        for _, point in ipairs(e.pts) do
+            if num(point[1]) and num(point[2]) then
+                Dodge.addHit(wait, Dodge.circle(point[1], point[2], num(e.r)), options)
+            end
+        end
+        return
+    else
+        shape = Dodge.riftShape(e)
+    end
+    if not shape then return end
+    Dodge.riftDrop(key)
+    Dodge.addHit(wait, shape, options)
+end
+
 function Dodge.onEvent(e)
+    if e.t == "rift" then Dodge.rift(e) return end
     if e.t == "b21set" or Dodge.isPlayer(e.m or e.o) then return end
     local handler = Dodge.byType[e.t]
     if not handler then
@@ -6205,7 +6375,7 @@ end
 
 -- Dash while walking: only outside the Tower (in it Space is for dodging).
 function Sprint.allowed()
-    return getZone() ~= "Tower"
+    return not inTowerRun()
 end
 
 local Run = {
@@ -6257,6 +6427,8 @@ function Run.monsters()
                 if boss then Run.bosses[key] = { x = x, y = y } end
                 local distance = distanceTo(x, y)
                 if boss then distance = distance - 60 end -- the boss goes first
+                -- Rift: keystones / relay nodes lock the boss's HP, they go first (V1.4).
+                if entity.def == "RfKeystone" or entity.def == "RfRelayNode" then distance = distance - 2000 end
                 if not best or distance < bestDistance then
                     best, bestDistance = { key = key, entity = entity, x = x, y = y, boss = boss }, distance
                 end
@@ -6267,11 +6439,105 @@ function Run.monsters()
 end
 
 local CENTRE = { x = CONFIG.CENTRE_X, y = CONFIG.CENTRE_Y }
+local TOWER_RADIUS = CONFIG.ARENA_RADIUS
+
+-- FLOOR 100 RIFT (V1.4) ------------------------------------------
+-- Remote "Rift": { t = "state", phase = rise/pick/count/fight/won/over, el, run, zone, can, left }.
+local Rift = { state = nil, askedAt = -math.huge, wonAt = nil }
+pcall(function()
+    table.insert(UI.connections, Net.event("Rift").OnClientEvent:Connect(function(data)
+        if type(data) ~= "table" or data.t ~= "state" or type(data.phase) ~= "string" then return end
+        local old = Rift.state
+        if not old or old.phase ~= data.phase then
+            Log.add("rift state: " .. string.sub(Log.describe(data), 1, 500))
+            Rift.wonAt = data.phase == "won" and os.clock() or nil
+            if data.phase == "fight" then Rift.fightAt = os.clock() end
+            if data.phase == "won" then
+                Log.add(string.format("rift %s won in %.0f s", tostring(data.el), os.clock() - (Rift.fightAt or os.clock())))
+            elseif data.phase == "over" and Rift.fightAt and data.why ~= "won" and data.why ~= "left" then
+                Log.add(string.format("rift %s lost: %s", tostring(data.el or old and old.el), tostring(data.why)))
+            end
+            if data.phase == "over" then Rift.fightAt = nil end
+        end
+        Rift.state = data.phase ~= "over" and data or nil
+        if Rift.state then Rift.state.endAt = os.clock() + (tonumber(data.left) or 0) end
+    end))
+end)
+
+function Rift.ask(name, data)
+    if os.clock() - Rift.askedAt < 2 then return end
+    Rift.askedAt = os.clock()
+    local ok, done, answer = pcall(Store.act, name, data or {})
+    Log.add(string.format("%s %s: %s %s", name, tostring(data and data.el or ""), tostring(ok and done),
+        Log.describe(ok and answer or done)))
+end
+
+-- In the Tower room, the floor boss is dead. Returns true while busy with the gates.
+function Rift.room()
+    local state = Rift.state
+    if not state then return false end
+    local arena = state.el and RiftCfg.ARENA and RiftCfg.ARENA[state.el]
+    if state.phase == "fight" and state.can ~= false and arena then
+        -- Back in after a death.
+        setStatus("Rift " .. state.el, "Going back in through the gate.")
+        if Nav.go(arena.gate[1], arena.gate[2], 18) then Rift.ask("riftEnter") end
+        return true
+    end
+    if state.phase == "count" and arena then
+        releaseKeys()
+        setStatus("Rift " .. state.el, "The gate is picked, going in.")
+        return true
+    end
+    if CONFIG.RIFT == "off" then return false end
+    if state.phase == "rise" then
+        releaseKeys()
+        setStatus("Rift", "The gates open.")
+        return true
+    end
+    local wish = RiftCfg.ARENA and RiftCfg.ARENA[CONFIG.RIFT]
+    if state.phase == "pick" and wish then
+        setStatus("Rift " .. CONFIG.RIFT, "Walking to the gate.")
+        if Nav.go(wish.gate[1], wish.gate[2], 18) then Rift.ask("riftPick", { el = CONFIG.RIFT }) end
+        return true
+    end
+    return false
+end
+
+-- In the arena: fight, then the drops and the way back.
+function Rift.arena(info)
+    Dodge.enabled = true
+    CENTRE.x, CENTRE.y = info.arena.c[1], info.arena.c[2]
+    CONFIG.ARENA_RADIUS = info.arena.r - 25
+    local target = Run.monsters()
+    if target then
+        Run.fight(target)
+        return
+    end
+    if Run.dodgeOnly() then return end
+    local now, state = os.clock(), Rift.state
+    if #Run.spots > 0 then
+        Run.lootUntil = Run.lootUntil or now + 15
+        setStatus("Rift " .. info.el, "Collecting the drops.")
+        if Nav.go(Run.spots[1].x, Run.spots[1].y, 8) or now > Run.lootUntil then table.remove(Run.spots, 1) end
+        return
+    end
+    local exit = World.map.exitPortal
+    if state and state.phase == "won" and type(exit) == "table" and tonumber(exit[1])
+        and now - (Rift.wonAt or now) > 5 then
+        setStatus("Rift " .. info.el, "Won. Back to the Tower.")
+        if Nav.go(exit[1], exit[2], 18) then Rift.ask("riftEnter") end
+        return
+    end
+    setStatus("Rift " .. info.el, "Waiting for the boss.")
+    if Nav.go(CENTRE.x, CENTRE.y + 90, 30) then releaseKeys() end
+end
 
 function Run.fight(target)
     local distance = distanceTo(target.x, target.y)
     local health = tonumber(target.entity.hpFrac) or 1
-    setStatus(target.boss and "Boss fight" or "Fighting", string.format("%s%.0f%% health, %.0f away.",
+    -- One name per place: a name that changed twice per step filled the log (V1.5).
+    local rift = RIFT_ZONES[getZone()]
+    setStatus(rift and "Rift boss (" .. rift.el .. ")" or target.boss and "Boss fight" or "Fighting", string.format("%s%.0f%% health, %.0f away.",
         target.boss and "Boss, " or "", health * 100, distance))
     local goal = { x = target.x, y = target.y, center = CENTRE, keep = CONFIG.RANGE - CONFIG.RANGE_SLACK }
     if Dodge.step(goal, CONFIG.RANGE) or Dodge.backOff(goal, CONFIG.RANGE, CENTRE) then
@@ -6359,6 +6625,7 @@ end
 
 function Run.step()
     local now = os.clock()
+    CENTRE.x, CENTRE.y, CONFIG.ARENA_RADIUS = CONFIG.CENTRE_X, CONFIG.CENTRE_Y, TOWER_RADIUS
     Dodge.enabled = true
     local target, count = Run.monsters()
     if target then
@@ -6368,6 +6635,10 @@ function Run.step()
     end
     if Run.dodgeOnly() then
         Nav.reset()
+        return
+    end
+    if #Run.spots == 0 and Rift.room() then
+        Run.quietSince = nil
         return
     end
     Run.quietSince = Run.quietSince or now
@@ -6430,12 +6701,13 @@ local function step()
 
     local zoneId = tostring(Me.zone or Store.zone)
     local zone = getZone()
-    local inTower = zone == "Tower"
-    Info.update(inTower)
+    local rift = RIFT_ZONES[zone] -- floor 100: the arena of a rift is still the Tower run
+    local inTower = zone == "Tower" or rift ~= nil
+    if not rift then Info.update(inTower) end
 
     if zoneId ~= Loop.zone then
         Log.add("now at " .. place())
-        local wasTower = Loop.zone and baseZone(Loop.zone) == "Tower"
+        local wasTower = Loop.zone and (baseZone(Loop.zone) == "Tower" or RIFT_ZONES[baseZone(Loop.zone)] ~= nil)
         Loop.zone = zoneId
         Nav.reset()
         Dodge.clear()
@@ -6455,6 +6727,10 @@ local function step()
         Run.newFloor("floor number")
     end
 
+    if rift then
+        Rift.arena(rift)
+        return
+    end
     if inTower then
         Run.step()
         return
@@ -6496,8 +6772,10 @@ local function step()
         if os.clock() - (Loop.stoneAt or 0) > 3 then
             Loop.stoneAt = os.clock()
             Loop.portTry = (Loop.portTry or 0) + 1
-            local name = Loop.portTry % 4 ~= 0 and "rpBack" or "waystoneTown"
-            local ok, done, answer = pcall(name == "rpBack" and Store.act or Store.request, name)
+            -- Patch 2026-12-27: the fountain asks "fountainGo" (rpBack is gone).
+            local name = Loop.portTry % 4 ~= 0 and "fountainGo" or "waystoneTown"
+            local ok, done, answer = pcall(name == "fountainGo" and Store.act or Store.request, name,
+                name == "fountainGo" and { zone = "Town" } or nil)
             Log.add(name .. ": " .. tostring(ok and done) .. " " .. Log.describe(ok and answer or done))
         end
         return
@@ -6508,6 +6786,10 @@ local function step()
         releaseKeys()
         setStatus("Cannot travel", "Go to Town or a map with a waystone first.")
         return
+    end
+    for _, other in ipairs(type(World.map.waystones) == "table" and World.map.waystones or {}) do -- the nearest
+        if type(other) == "table" and tonumber(other[1])
+            and distanceTo(other[1], other[2]) < distanceTo(stone[1], stone[2]) then stone = other end
     end
     setStatus("Going to Town", "Walking to the waystone.")
     if Nav.go(stone[1], stone[2], 32) and os.clock() - (Loop.stoneAt or 0) > 3 then
@@ -6572,7 +6854,7 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 96 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 42 + 10
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 96 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 34 + 8 + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -6752,7 +7034,14 @@ do
     more.MouseButton1Click:Connect(function() change(10) end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 300, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- V1.4: which rift to pick after floor 100.
+makeSwitch(300, "Rift after floor 100", function()
+    return string.upper(CONFIG.RIFT), CONFIG.RIFT ~= "off"
+end, function()
+    CONFIG.RIFT = ({ off = "Fire", Fire = "Ice", Ice = "Lightning", Lightning = "off" })[CONFIG.RIFT] or "off"
+end)
+
+UI.start = makeButton(Body, "Start", 10, 342, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running then
         if Hooks.userStop then Hooks.userStop("tower") end
@@ -6811,7 +7100,7 @@ local function updateDisplay()
     UI.start.BackgroundColor3 = running and THEME.red or THEME.gold
     UI.start.TextColor3 = running and THEME.text or THEME.goldText
 
-    local inTower = getZone() == "Tower"
+    local inTower = inTowerRun()
     if not running then Info.update(inTower) end
     UI.values["Floor"].Text = inTower and Info.floor
         and (Info.floor .. (Info.floorMax and (" / " .. Info.floorMax) or "")) or "not in the Tower"
@@ -6874,7 +7163,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Tower V1.3 module loaded")
+print("[Pixel Empire] Auto Tower V1.5 module loaded")
 
 return {
     start = startFarm,
@@ -6992,13 +7281,18 @@ local Net = require(Shared.Net)
 -- CONFIG
 --==============================================================--
 
+-- V2.9 (patch 2026-12-27): "AFK spot" CINDERDEEP (All in One): the Sea page stands in the middle
+-- of Cinderdeep Plain (UW2 1152, 1150, Lv 1,450+) and goes out for the bosses and mini-bosses of
+-- that map. All trips use the free Fountain Teleport of Town and the Roman Port.
+
 local CONFIG = {
     AFK_ZONE = "RP2",
     AFK_X = 346.06,
     AFK_Y = 787,
     -- "sunken" = the spot above. "aurelian" (All in One only, V2.2): the Sea page stands
     -- at its spot in the Aurelian Reef and only fights the Tidegrave and Aurelian bosses,
-    -- once at least 2 of them have spawned.
+    -- once at least 2 of them have spawned. "cinderdeep" (V2.9): the same in the middle of
+    -- Cinderdeep Plain, for the bosses of that map.
     SPOT = "sunken",
     FARM_MAP = "W1",           -- AFK spot MAP (V2.7): the map whose monsters are killed
     MAP_BOSSES = true,         -- AFK spot MAP: bosses and mini-bosses too
@@ -7061,7 +7355,7 @@ local MAP_NAMES = {
     O4 = "Gilded Glass", O6 = "Mossbound", O7 = "Duskhollow",
     RP1 = "Outer Port", RP2 = "Sunken", RPT = "Roman Port", Town = "Town",
     E5 = "Ashveil Badlands", S6 = "The Crimson Deep", N6 = "Rimeveil Abyss", CV1 = "Tidegrave Caverns",
-    UW1 = "Aurelian Reef", O5 = "Lightless Realm",
+    UW1 = "Aurelian Reef", UW2 = "Cinderdeep Plain", O5 = "Lightless Realm",
     W1 = "Whisperwood", W2 = "Elderwood Deep", W3 = "Mirewood Bog", W4 = "Blightwood Wastes",
     W5 = "Coralhollow Reef", W6 = "Glimmerfen Hollows",
     E1 = "Sunscar Oasis", E2 = "Dunes of Khar", E3 = "Emberfall Caldera", E4 = "Bonebleach Barrens",
@@ -7126,13 +7420,13 @@ local SeaLink = {
 -- at the Aurelian spot (spot AURELIAN). Filled in by the build; the window then
 -- shows the "AFK spot" switch.
 local SeaAfk = {
-    start = function() if Hooks.seaAfkStart then Hooks.seaAfkStart() end end,
+    start = function(spot) if Hooks.seaAfkStart then Hooks.seaAfkStart(spot) end end,
     stop = function() if Hooks.seaAfkStop then Hooks.seaAfkStop() end end,
     running = function() return Hooks.seaAfkRunning ~= nil and Hooks.seaAfkRunning() end,
     status = function() if Hooks.seaAfkStatus then return Hooks.seaAfkStatus() end return "", "" end,
 }
 local function seaAfkOn() return SeaAfk ~= nil and SeaAfk.running() == true end
-local function aurelian() return SeaAfk ~= nil and CONFIG.SPOT == "aurelian" end
+local function aurelian() return SeaAfk ~= nil and (CONFIG.SPOT == "aurelian" or CONFIG.SPOT == "cinderdeep") end
 
 --==============================================================--
 -- STATE AND LOG
@@ -7149,7 +7443,7 @@ function Settings.load()
         if type(saved.easyOnly) == "boolean" then CONFIG.EASY_ONLY = saved.easyOnly end
         if type(saved.portOnly) == "boolean" then CONFIG.PORT_ONLY = saved.portOnly end
         if CONFIG.PORT_ONLY then CONFIG.EASY_ONLY = false end
-        if saved.spot == "sunken" or saved.spot == "aurelian" or saved.spot == "map" then CONFIG.SPOT = saved.spot end
+        if saved.spot == "sunken" or saved.spot == "aurelian" or saved.spot == "cinderdeep" or saved.spot == "map" then CONFIG.SPOT = saved.spot end
         if type(saved.farmMap) == "string" and MAP_NAMES[saved.farmMap] then CONFIG.FARM_MAP = saved.farmMap end
         if type(saved.mapBosses) == "boolean" then CONFIG.MAP_BOSSES = saved.mapBosses end
         if type(saved.statlock) == "boolean" then CONFIG.STATLOCK = saved.statlock end
@@ -7174,6 +7468,9 @@ local function stoppedText()
     if CONFIG.SPOT == "map" then
         return "Press Start. It goes to " .. tostring(MAP_NAMES[CONFIG.FARM_MAP] or CONFIG.FARM_MAP)
             .. " and kills every monster there" .. (CONFIG.MAP_BOSSES and ", bosses too." or " (no bosses).")
+    end
+    if aurelian() and CONFIG.SPOT == "cinderdeep" then
+        return "Press Start. It stands in the middle of Cinderdeep Plain and goes out for the bosses there (Lv 1,450+)."
     end
     if aurelian() then
         return "Press Start. It stands at the Aurelian Reef spot and goes out when 2 sea bosses are up."
@@ -7216,6 +7513,7 @@ end
 function Log.add(text)
     if #Log.lines >= 4000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "AFK", text) end
     Log.changed = true
 end
 
@@ -8508,34 +8806,27 @@ end
 
 local Travel = { requestAt = 0, refused = 0 }
 
-function Travel.portOpen()
-    return Player:GetAttribute("RpOpen") == true
+-- Fountain Teleport (patch 2026-12-27): the fountains of Town and the Roman Port go to every
+-- map our level allows, free: act "fountainGo" { zone } (Shared.Config.FountainWarp). The old
+-- rpGo / rpBack (and the 50,000 gold) are gone. Returns "free", or nil and why not.
+Travel.warp = nil
+pcall(function() Travel.warp = require(Shared.Config.FountainWarp) end)
+function Travel.fountain(target)
+    if type(Travel.warp) ~= "table" then return nil, "the game has no Fountain Teleport" end
+    local ok, need = pcall(Travel.warp.need, target)
+    if not ok or not need then return nil, "the fountain does not go to " .. tostring(target) end
+    local fine, open = pcall(Travel.warp.open, target, Store.data)
+    if not fine or not open then return nil, tostring(target) .. " needs Lv " .. tostring(need) end
+    return "free"
 end
-
--- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
--- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
--- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
--- Returns the way, or nil and why not.
-local PORT_FEE = 50000
-pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
-function Travel.portWarp()
-    local data = type(Store.data) == "table" and Store.data or {}
-    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
-    if not (type(data.regions) == "table" and data.regions.RPT == true) then
-        return nil, "the Roman Port was never visited: walk there once from the south"
-    end
-    if (tonumber(data.gold) or 0) < PORT_FEE then
-        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
-    end
-    return "paid"
-end
+function Travel.portWarp() return Travel.fountain("RPT") end
 
 -- A request that moves us to another map, at most once per 2.5 seconds.
-function Travel.request(name, kind)
+function Travel.request(name, kind, data)
     if os.clock() - Travel.requestAt < 2.5 then return end
     Travel.requestAt = os.clock()
     local from = place()
-    local ok, accepted, answer = pcall(Store[kind or "request"], name)
+    local ok, accepted, answer = pcall(Store[kind or "request"], name, data)
     Log.add(string.format("%s at %s: %s %s", name, from, tostring(ok and accepted),
         Log.describe(ok and answer or accepted)))
     if not (ok and accepted) then
@@ -8647,6 +8938,18 @@ function Travel.portGaveUp()
     return Travel.portEscape()
 end
 
+-- The nearest Waystone of this map (Cinderdeep Plain has two).
+function Travel.stone()
+    local best, bestDistance = World.map.waystone, math.huge
+    for _, stone in ipairs(type(World.map.waystones) == "table" and World.map.waystones or {}) do
+        if type(stone) == "table" and tonumber(stone[1]) then
+            local distance = distanceTo(stone[1], stone[2])
+            if distance < bestDistance then best, bestDistance = stone, distance end
+        end
+    end
+    return best
+end
+
 -- The waystone takes us to Town.
 function Travel.waystone()
     if getZone() == "RPT" then
@@ -8663,11 +8966,11 @@ function Travel.waystone()
         Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then Travel.request("fountainGo", "act", { zone = "Town" }) else Travel.request("waystoneTown") end
         end
         return
     end
-    local stone = World.map.waystone
+    local stone = Travel.stone()
     if type(stone) ~= "table" then
         releaseKeys()
         setStatus("Cannot travel from here", "Go to Town or to a map of the route first.")
@@ -8713,18 +9016,20 @@ function Travel.to(target)
     setStatus("Going to " .. (MAP_NAMES[target] or target), status)
 
     if zone == "Town" then
-        -- The fountain leads to the Roman Port, or back to the last waystone.
+        -- The fountain goes straight there; refused 3 times: "last map", or the Roman Port.
         local back = Player:GetAttribute("WsReturn")
-        local direct = type(back) == "string" and baseZone(back) == target and Travel.refused < 3
-        local way, why = Travel.portWarp()
-        if not direct and not way then
+        local last = type(back) == "string" and baseZone(back) == target
+        local way, why = Travel.fountain(target)
+        local go = target
+        if not way or Travel.refused >= 3 then go = not last and Travel.fountain("RPT") and "RPT" or nil end
+        if not go and not last then
             releaseKeys()
-            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
+            setStatus("Cannot travel", "Fountain: " .. tostring(why or "refused") .. ".")
             return false
         end
         setStatus(stage, "Walking to the fountain in Town.")
         if Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
-            Travel.request(direct and "wsReturn" or "rpGo")
+            if go then Travel.request("fountainGo", "act", { zone = go }) else Travel.request("wsReturn", "act") end
         end
         return false
     end
@@ -8737,7 +9042,7 @@ function Travel.to(target)
     -- Through Town when that is shorter: from Sunken to the north, and from the
     -- last two maps back to the Roman side.
     local shortcut = (zone == "RP2" and to >= 3) or (from >= 5 and to <= 3)
-    if shortcut and Travel.portOpen() then
+    if shortcut and Travel.fountain(target) then
         Travel.waystone()
     else
         Travel.walk(CHAIN[from + (to > from and 1 or -1)])
@@ -9019,10 +9324,38 @@ local STAT_BATCH = 240         -- 1 up and another due within this: wait for bot
 local STAT_MINI_WAIT = 40      -- at a mini-boss spot that is "ready": wait this long at most
 
 -- Ways out of a map for the route planner: { to, cost, how }, how = "gate", "waystone",
--- "confirm" (the cave's back gate), "rpGo" / "wsReturn" (Town's fountain). A cost of 1 is
--- about one walk across a map; the paid fountain (50,000 gold) costs more.
+-- "confirm" (the cave's back gate), "fountain" (Town, Roman Port: straight to any map our level
+-- allows) / "wsReturn" (Town's fountain, the last map). A cost of 1 is about one walk across a map.
 local Route = {}
 local WAYSTONE_COST = 0.9
+
+-- Every map the fountain takes us to.
+local function fountainWays(list, zone, cost)
+    if Travel.refused >= 3 or type(Travel.warp) ~= "table" then return end
+    local ok, zones = pcall(Travel.warp.list)
+    for _, to in ipairs(ok and type(zones) == "table" and zones or {}) do
+        if to ~= zone and Travel.fountain(to) then table.insert(list, { to = to, cost = cost, how = "fountain" }) end
+    end
+end
+
+-- In Town or the Roman Port: walk to the fountain and use it (way.how "fountain" / "wsReturn").
+local function useFountain(way, label)
+    setStatus(label, "Fountain: to " .. tostring(MAP_NAMES[way.to] or way.to) .. ".")
+    if getZone() == "RPT" then
+        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+            return
+        end
+        releaseKeys()
+    elseif not Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
+        return
+    end
+    if way.how == "fountain" then
+        Travel.request("fountainGo", "act", { zone = way.to })
+    else
+        Travel.request("wsReturn", "act")
+    end
+end
 
 function Route.ways(zone)
     local list = {}
@@ -9030,17 +9363,18 @@ function Route.ways(zone)
         table.insert(list, { to = to, cost = 1, how = "gate" })
     end
     if zone == "Town" then
-        local way = Travel.portWarp()
-        if way then table.insert(list, { to = "RPT", cost = way == "free" and 1 or 2.5, how = "rpGo" }) end
+        fountainWays(list, zone, 1)
         local back = Player:GetAttribute("WsReturn")
         back = type(back) == "string" and baseZone(back) or nil
-        if back and back ~= "Town" and MAP_LINKS[back] and Travel.refused < 3 then
+        if back and back ~= "Town" and MAP_LINKS[back] and Travel.refused >= 3 and Travel.refused < 6 then
             table.insert(list, { to = back, cost = 1, how = "wsReturn" })
         end
+    elseif zone == "RPT" then
+        fountainWays(list, zone, 1.1)
     elseif zone == "CV1" then
         table.insert(list, { to = "RPT", cost = 1, how = "confirm" })
         table.insert(list, { to = "Town", cost = WAYSTONE_COST, how = "waystone" })
-    elseif zone == "UW1" or MAP_LINKS[zone] then
+    elseif zone == "UW1" or zone == "UW2" or MAP_LINKS[zone] then
         table.insert(list, { to = "Town", cost = WAYSTONE_COST, how = "waystone" })
     end
     return list
@@ -9231,13 +9565,8 @@ function Stat.travel(target)
         if not Stat.confirmGate(way.to) then Travel.waystone() end
     elseif way.how == "waystone" then
         Travel.waystone()
-    else -- in Town: the fountain
-        setStatus("Statlock trip", way.how == "wsReturn"
-            and ("Fountain: back to the Waystone of " .. tostring(MAP_NAMES[way.to] or way.to) .. ".")
-            or (way.cost > 1 and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).") or "Fountain: to the Roman Port."))
-        if Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
-            Travel.request(way.how)
-        end
+    else -- the fountain
+        useFountain(way, "Statlock trip")
     end
     return false
 end
@@ -9415,13 +9744,8 @@ function MapFarm.travel(target)
         if not Stat.confirmGate(way.to, label) then Travel.waystone() end
     elseif way.how == "waystone" then
         Travel.waystone()
-    else -- in Town: the fountain
-        setStatus(label, way.how == "wsReturn"
-            and ("Fountain: back to the Waystone of " .. tostring(MAP_NAMES[way.to] or way.to) .. ".")
-            or (way.cost > 1 and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).") or "Fountain: to the Roman Port."))
-        if Nav.go(FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.reach) then
-            Travel.request(way.how)
-        end
+    else -- the fountain
+        useFountain(way, label)
     end
     return false
 end
@@ -9760,8 +10084,8 @@ local function startFarm(trip)
     -- Spot AURELIAN: the Sea page stands at the reef spot and fights the sea bosses.
     if aurelian() and not Stat.trip then
         if not seaAfkOn() then
-            Log.add("start at the Aurelian spot (the Sea page does it)")
-            SeaAfk.start()
+            Log.add("start at the " .. CONFIG.SPOT .. " spot (the Sea page does it)")
+            SeaAfk.start(CONFIG.SPOT)
         end
         return
     end
@@ -10041,7 +10365,7 @@ end
 -- All in One: trips to the bosses of Tidegrave Caverns and the Aurelian Reef.
 if SeaLink then
     local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92, WINDOW_WIDTH - 20, 34)
-    makeText(card, "Tidegrave + Aurelian bosses", 12, 0, 186, 34, 12, THEME.text)
+    makeText(card, "Sea bosses (all sea maps)", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
     local function show()
         local on = SeaLink.get() == true
@@ -10062,24 +10386,25 @@ end
 
 -- Where to AFK. SUNKEN = the land route above, MAP = every monster of one map (V2.7),
 -- AURELIAN (All in One) = the reef spot (the Sea page, only the Tidegrave and Aurelian
--- bosses, at least 2 up).
+-- bosses, at least 2 up), CINDERDEEP (All in One, V2.9) = the middle of Cinderdeep Plain.
 do
     local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW, WINDOW_WIDTH - 20, 34)
     makeText(card, "AFK spot", 12, 0, 186, 34, 12, THEME.text)
     local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
     local function show()
         local spot = CONFIG.SPOT
-        switch.Text = spot == "aurelian" and "AURELIAN" or spot == "map" and "MAP" or "SUNKEN"
+        switch.Text = spot == "aurelian" and "AURELIAN" or spot == "cinderdeep" and "CINDERDEEP" or spot == "map" and "MAP" or "SUNKEN"
         switch.BackgroundColor3 = spot == "sunken" and THEME.green or THEME.gold
         switch.TextColor3 = THEME.goldText
     end
     show()
     UI.showSpot = show
-    -- Click: SUNKEN -> MAP -> AURELIAN (only with the Sea page) -> SUNKEN
+    -- Click: SUNKEN -> MAP -> AURELIAN -> CINDERDEEP (these two only with the Sea page) -> SUNKEN
     switch.MouseButton1Click:Connect(function()
         local wasOn = running or seaAfkOn()
         if wasOn then stopFarm() end
-        CONFIG.SPOT = CONFIG.SPOT == "sunken" and "map" or (CONFIG.SPOT == "map" and SeaAfk) and "aurelian" or "sunken"
+        CONFIG.SPOT = CONFIG.SPOT == "sunken" and "map" or (CONFIG.SPOT == "map" and SeaAfk) and "aurelian"
+            or (CONFIG.SPOT == "aurelian" and SeaAfk) and "cinderdeep" or "sunken"
         Log.add("AFK spot " .. CONFIG.SPOT)
         show()
         Settings.save()
@@ -10247,7 +10572,7 @@ local function updateDisplay()
     UI.light.BackgroundColor3 = on and THEME.green or THEME.muted
     if reefOn then
         local seaStage, seaStatus = SeaAfk.status()
-        UI.stage.Text = "Aurelian: " .. tostring(seaStage)
+        UI.stage.Text = (CONFIG.SPOT == "cinderdeep" and "Cinderdeep: " or "Aurelian: ") .. tostring(seaStage)
         UI.status.Text = tostring(seaStatus)
     else
         UI.stage.Text = stage
@@ -10313,7 +10638,7 @@ Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
 -- The Mine tab shows the statlock timers under its switch.
 Hooks.statStatus = function() return Stat.status() end
 Hooks.statNeedRead = function() return Timer.updatedAt == nil end
-print("[Pixel Empire] AFK Farm V2.8 module loaded")
+print("[Pixel Empire] AFK Farm V2.9 module loaded")
 
 return {
     start = startFarm,
@@ -10406,6 +10731,16 @@ local SeaMod = (function()
 --     there), fights and dodges. Not enough points: mines in the cave (switch
 --     "Mine while waiting"); no eyes or Tialis resting: waits at Tialis.
 --
+-- V2.5 (patch 2026-12-27, Cinderdeep Plain = UW2, Lv 1,450+):
+--   * Travel: the fountains of Town and the Roman Port take us straight to any sea map, free
+--     ("fountainGo" { zone }, Shared.Config.FountainWarp). rpGo / rpBack are gone.
+--   * Three more bosses, up at the same time, each on its own ground: Anchorback Leviathan,
+--     Emperor Siphonophore, The Gyre Weaver, and three mini-bosses. Switch "Maps": ALL, CAVE+REEF,
+--     CAVE, REEF, CINDERDEEP. Their timers come from Leefaan (Town) or Rhea (on the map: "u2Times").
+--   * Their attacks are dodged (DODGE_DEEP below).
+--   * AFK Farm spot CINDERDEEP: stands in the middle of the map and goes out as soon as one of
+--     its bosses (or mini-bosses, switch "Mini-bosses") is up.
+--
 -- V2.3: Roman Port bridge walked with the analog touch stick on a computed lane (it got
 -- stuck there); the Town fountain may use the paid warp (50,000 gold). All in One: statlock
 -- trip from the Mine tab ("Dangerous areas" on): startFarm("stat") hunts every boss,
@@ -10473,7 +10808,7 @@ local Ritual = require(Shared.Config.GW03Defs)
 --==============================================================--
 
 local CONFIG = {
-    MAPS = "both",             -- "both", "cave" (CV1) or "reef" (UW1); window switch
+    MAPS = "all",              -- "all", "both" (cave + reef), "cave" (CV1), "reef" (UW1), "deep" (UW2); window switch
     KILL_MINIS = true,
     EYE_MOBS = true,           -- also Goldvein Mole and Gilded Hippocamp (eyes)
     ROAMING = true,            -- also the roaming reef bosses
@@ -10497,6 +10832,8 @@ local CONFIG = {
     SWITCH_MAP = 300,          -- "both": nothing seen for this long, try the other map
 
     MIN_LEVEL = 800,
+    DEEP_LEVEL = 1450,         -- Cinderdeep Plain (UW2)
+    RHEA = { id = "Uw2Rhea", x = 1264, y = 236 },   -- tells the boss times on Cinderdeep Plain
     NERIO = { id = "CaveGuide", x = 1170, y = 660, reach = 50 },   -- Roman Port
     FOUNTAIN = { x = 736, y = 726, reach = 80 },                   -- Town
     GATE_REACH = 40,           -- the game allows 52 from a confirm gate
@@ -10576,8 +10913,11 @@ local CONFIG = {
     -- Aurelian Reef (the monsters there are farmed) and only goes out for the bosses
     -- (cave boss, reef boss, roaming reef boss; no minis, eyes or ritual) once
     -- AFK_MIN_BOSSES of them have spawned. It comes back when none is left.
-    AFK_SPOT = { zone = "UW1", x = 768.852, y = 853.416 },
-    AFK_MIN_BOSSES = 2,
+    -- "cinderdeep" (V2.5): the middle of Cinderdeep Plain, for the bosses of that map only.
+    AFK_SPOTS = {
+        aurelian = { zone = "UW1", x = 768.852, y = 853.416, min = 2, name = "Aurelian" },
+        cinderdeep = { zone = "UW2", x = 1152, y = 1150, min = 1, name = "Cinderdeep" },
+    },
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AFK_NUDGE = 240,           -- seconds between small steps while AFK
     AFK_OUT_IDLE = 300,        -- out for bosses but no fight this long: back to the spot
@@ -10599,8 +10939,8 @@ pcall(function()
     if type(f) == "table" and tonumber(f[1]) and tonumber(f[2]) then CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y = tonumber(f[1]), tonumber(f[2]) end
 end)
 
-local SEA = { CV1 = true, UW1 = true }
-local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
+local SEA = { CV1 = true, UW1 = true, UW2 = true }
+local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", UW2 = "Cinderdeep Plain", RPT = "Roman Port", Town = "Town" }
 local EXTRA_NAMES = { AureliaCourt_SQ20 = "Illumera the Pelagic Empress",
     [Ritual.DEF or "RitualGW03"] = "Crimson Devil-Ray Wyrm" }
 local EYE_DEFS = { CvGoldveinMole = true, UwGildedHippocamp = true }
@@ -10625,6 +10965,32 @@ end
 for def in pairs(EYE_DEFS) do KIND[def] = "eye" end
 KIND[WYRM] = "wyrm"
 
+-- Cinderdeep Plain (V2.5): its bosses in order, their grounds, and which arena id is whose.
+local Deep = { bosses = {}, own = {}, spots = {}, arenas = {} }
+for _, def in ipairs(Mobs.BOSSES and Mobs.BOSSES.UW2 or {}) do
+    table.insert(Deep.bosses, def)
+    Deep.own[def] = true
+end
+for _, def in ipairs(Mobs.SPAWNS and Mobs.SPAWNS.UW2 and Mobs.SPAWNS.UW2.miniBosses or {}) do Deep.own[def] = true end
+Deep.spots = { SeaCave2_SU23 = { x = 430, y = 1340 }, SeaCave2_SU22 = { x = 1874, y = 1340 },
+    SeaCaveBoss_BU03 = { x = 1152, y = 1930 } }
+Deep.arenas = { ground_anchor = "SeaCave2_SU23", ground_ember = "SeaCave2_SU22", ground_gyre = "SeaCaveBoss_BU03" }
+pcall(function()
+    local map = require(Shared.Maps:WaitForChild("UW2", 5))
+    for _, arena in ipairs(map.arenas or {}) do
+        if arena.boss and tonumber(arena.x) then
+            Deep.spots[arena.boss] = { x = arena.x, y = arena.y }
+            Deep.arenas[tostring(arena.id)] = arena.boss
+        end
+    end
+end)
+
+-- Cinderdeep Plain is open to us (level).
+function Deep.open()
+    local data = type(Store.data) == "table" and Store.data or {}
+    return (tonumber(data.level) or 0) >= CONFIG.DEEP_LEVEL
+end
+
 local function bossName(def)
     local d = Mobs.DEFS and Mobs.DEFS[def or ""]
     if d and type(d.name) == "table" and d.name.en then return d.name.en end
@@ -10635,6 +11001,8 @@ local function wanted(kind)
     -- Statlock trip from the Mine tab (V2.3): every boss, mini-boss and roaming boss.
     if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
+    -- At the Cinderdeep spot also its mini-bosses (by their switch): they are on the same map.
+    if Link.afk == "cinderdeep" then return kind == "boss" or (kind == "mini" and CONFIG.KILL_MINIS) end
     if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
     if CONFIG.RAHU_ONLY then return kind == "wyrm" end
     if kind == "boss" then return true end
@@ -10646,7 +11014,12 @@ local function wanted(kind)
 end
 
 local function mapAllowed(zone)
+    if Link.afk == "cinderdeep" then return zone == "UW2" end
+    if zone == "UW2" then
+        return not Link.afk and (CONFIG.MAPS == "all" or CONFIG.MAPS == "deep") and Deep.open()
+    end
     if Link.stat then return SEA[zone] == true end
+    if CONFIG.MAPS == "deep" and not Link.afk then return false end
     if CONFIG.MAPS == "cave" then return zone == "CV1" end
     if CONFIG.MAPS == "reef" then return zone == "UW1" end
     return SEA[zone] == true
@@ -10662,7 +11035,11 @@ function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
         local saved = HttpService:JSONDecode(readfile(Settings.file))
-        if saved.maps == "both" or saved.maps == "cave" or saved.maps == "reef" then CONFIG.MAPS = saved.maps end
+        -- "maps2" (V2.5): the old "both" meant every sea map, so it becomes "all" once.
+        local maps = saved.maps2 or (saved.maps == "both" and "all") or saved.maps
+        if maps == "all" or maps == "both" or maps == "cave" or maps == "reef" or maps == "deep" then
+            CONFIG.MAPS = maps
+        end
         if type(saved.minis) == "boolean" then CONFIG.KILL_MINIS = saved.minis end
         if type(saved.eyes) == "boolean" then CONFIG.EYE_MOBS = saved.eyes end
         if type(saved.roam) == "boolean" then CONFIG.ROAMING = saved.roam end
@@ -10681,7 +11058,7 @@ end
 
 function Settings.save()
     pcall(function()
-        writefile(Settings.file, HttpService:JSONEncode({ maps = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
+        writefile(Settings.file, HttpService:JSONEncode({ maps2 = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
             eyes = CONFIG.EYE_MOBS, roam = CONFIG.ROAMING, timers = CONFIG.READ_TIMERS,
             ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE,
             sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK }))
@@ -10715,6 +11092,7 @@ end
 function Log.add(text)
     if #Log.lines >= 4000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Sea", text) end
     Log.changed = true
 end
 
@@ -11316,6 +11694,42 @@ function Travel.portEscape()
     return false
 end
 
+-- Fountain Teleport (V2.5): the fountains of Town and the Roman Port go to every map our level
+-- allows, free. Returns "free", or nil and why not.
+Travel.warp = nil
+pcall(function() Travel.warp = require(Shared.Config.FountainWarp) end)
+function Travel.fountain(target)
+    if type(Travel.warp) ~= "table" then return nil, "the game has no Fountain Teleport" end
+    local ok, need = pcall(Travel.warp.need, target)
+    if not ok or not need then return nil, "the fountain does not go to " .. (MAP_NAMES[target] or tostring(target)) end
+    local fine, open = pcall(Travel.warp.open, target, Store.data)
+    if not fine or not open then return nil, (MAP_NAMES[target] or target) .. " needs Lv " .. tostring(need) end
+    return "free"
+end
+
+-- At the statue of the Roman Port? Walks there else.
+function Travel.portStatue()
+    if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return false end
+    if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+        Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+        return false
+    end
+    releaseKeys()
+    return true
+end
+
+-- The nearest Waystone of this map (Cinderdeep Plain has two).
+function Travel.stone()
+    local best, bestDistance = World.map.waystone, math.huge
+    for _, stone in ipairs(type(World.map.waystones) == "table" and World.map.waystones or {}) do
+        if type(stone) == "table" and tonumber(stone[1]) then
+            local distance = distanceTo(stone[1], stone[2])
+            if distance < bestDistance then best, bestDistance = stone, distance end
+        end
+    end
+    return best
+end
+
 -- True while the statue is given up and we walk to O4 instead.
 function Travel.portGaveUp()
     local now = os.clock()
@@ -11341,20 +11755,15 @@ function Travel.waystone()
             return
         end
         setStatus("Travelling", "Roman Port: the fountain back to Town.")
-        if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
-        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
-            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
-            return
-        end
-        releaseKeys()
+        if not Travel.portStatue() then return end
         Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 3 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 4 ~= 0 then request("act", "rpBack") else request("request", "waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then request("act", "fountainGo", { zone = "Town" }) else request("request", "waystoneTown") end
         end
         return
     end
-    local stone = World.map.waystone
+    local stone = Travel.stone()
     if type(stone) ~= "table" then
         releaseKeys()
         setStatus("Cannot travel from here", "Go to Town, the Roman Port or a sea map first.")
@@ -11365,7 +11774,7 @@ function Travel.waystone()
     if Nav.go(stone[1], stone[2], 32) then request("request", "waystoneTown") end
 end
 
--- Through a gate that asks for a confirm (CV1 <-> UW1).
+-- Through a gate that asks for a confirm (CV1 <-> UW1 <-> UW2).
 function Travel.gate(to)
     local map = World.map
     for index, warp in ipairs(map.warps or {}) do
@@ -11398,52 +11807,71 @@ function Travel.nerio()
     if Nav.go(x, y, CONFIG.NERIO.reach) then request("request", "caveEnter") end
 end
 
--- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
--- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
--- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
--- Returns the way, or nil and why not.
-local PORT_FEE = 50000
-pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
+-- The Town fountain to the Roman Port. Returns "free", or nil and why not.
 function Travel.portWarp()
-    local data = type(Store.data) == "table" and Store.data or {}
-    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
-    if not (type(data.regions) == "table" and data.regions.RPT == true) then
-        return nil, "the Roman Port was never visited: walk there once from the south"
+    return Travel.fountain("RPT")
+end
+
+-- From one sea map to another (V2.5): the gates (cave - reef - Cinderdeep), or the Waystone and
+-- the Town fountain when that walk is clearly shorter. Decided once per map we stand on.
+function Travel.between(zone, target)
+    local key = zone .. ">" .. target
+    if Travel.wayKey == key then return Travel.wayTown end
+    local step = (zone == "CV1" or zone == "UW2") and "UW1" or target
+    local gate = math.huge
+    for _, warp in ipairs(World.map.warps or {}) do
+        if type(warp) == "table" and warp.to == step and tonumber(warp.x) then gate = distanceTo(warp.x, warp.y) end
     end
-    if (tonumber(data.gold) or 0) < PORT_FEE then
-        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
-    end
-    return "paid"
+    if step ~= target then gate = gate + 1500 end
+    local stone = Travel.stone()
+    local town = type(stone) == "table" and Travel.fountain(target) and distanceTo(stone[1], stone[2]) + 700 or math.huge
+    Travel.wayKey, Travel.wayTown, Travel.wayStep = key, town < gate, step
+    return Travel.wayTown
 end
 
 -- One step towards a sea map. Returns true when we are there.
 function Travel.to(target)
     local zone = getZone()
-    if zone == target then return true end
+    if zone == target then
+        Travel.wayKey = nil
+        return true
+    end
 
-    if zone == "CV1" or zone == "UW1" then
-        Travel.gate(target)
+    if SEA[zone] then
+        if Travel.between(zone, target) then Travel.waystone() else Travel.gate(Travel.wayStep) end
         return false
     end
+    Travel.wayKey = nil
+    local way, why = Travel.fountain(target)
     if zone == "RPT" then
-        Travel.nerio()
+        -- Nerio (the cave) when he is nearer, or when the fountain refuses.
+        local nerio = target == "CV1" and distanceTo(CONFIG.NERIO.x, CONFIG.NERIO.y) < distanceTo(PORT_STATUE.x, PORT_STATUE.y)
+        if not way or nerio or Travel.refused >= 3 then
+            Travel.nerio()
+            return false
+        end
+        setStatus("Travelling", "Roman Port: the fountain to " .. (MAP_NAMES[target] or target) .. ".")
+        if Travel.portStatue() then request("act", "fountainGo", { zone = target }) end
         return false
     end
     if zone == "Town" then
         local back = Player:GetAttribute("WsReturn")
-        local direct = type(back) == "string" and SEA[baseZone(back)] and Travel.refused < 3
-        local way, why = Travel.portWarp()
-        if not direct and not way then
-            releaseKeys()
-            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
-            return false
+        local last = type(back) == "string" and baseZone(back) == target
+        -- Refused again and again: "last map" when it is that one, else over the Roman Port.
+        local call, data = "fountainGo", { zone = target }
+        if not way or Travel.refused >= 3 then
+            if last then
+                call, data = "wsReturn", nil
+            elseif Travel.fountain("RPT") then
+                data = { zone = "RPT" }
+            else
+                releaseKeys()
+                setStatus("Cannot travel", tostring(why or "the fountain refused") .. ".")
+                return false
+            end
         end
-        setStatus("Travelling", direct and "Fountain: back to the sea Waystone."
-            or (way == "paid" and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).")
-            or "Fountain: to the Roman Port."))
-        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
-            request("request", direct and "wsReturn" or "rpGo")
-        end
+        setStatus("Travelling", "Fountain: to " .. (MAP_NAMES[data and data.zone or target] or target) .. ".")
+        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then request("act", call, data) end
         return false
     end
     Travel.waystone()
@@ -11451,7 +11879,7 @@ function Travel.to(target)
 end
 
 -- All in One (Shop tab, V4.5): one step towards a spot on any map, used by the Director
--- while this page is stopped. Roman Port: the Town fountain (rpGo, never wsReturn), the
+-- while this page is stopped. From Town: the fountain (V2.5: to any map it goes to), the
 -- cave's gate, gates from the land maps; else the Waystone to Town first. On the map it
 -- walks the Roman Port bridge with Travel.lane like the trips to Nerio.
 -- Returns true once within reach; nil + why when it cannot go on.
@@ -11462,18 +11890,19 @@ function Travel.errand(target, x, y, reach)
         setStatus("Errand", string.format("Walking, %.0f away.", distanceTo(x, y)))
         return Nav.go(x, y, reach or 30)
     end
-    if zone == "Town" and target == "RPT" then
-        local way, why = Travel.portWarp()
+    if zone == "Town" and (target == "RPT" or Travel.fountain(target)) then
+        local way, why = Travel.fountain(target)
         if not way then
             releaseKeys()
-            return nil, "fountain to the Roman Port: " .. tostring(why)
+            return nil, "fountain: " .. tostring(why)
         end
-        setStatus("Errand", "Fountain: to the Roman Port.")
-        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then request("request", "rpGo") end
+        setStatus("Errand", "Fountain: to " .. (MAP_NAMES[target] or target) .. ".")
+        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
+            request("act", "fountainGo", { zone = target })
+        end
         return false
     end
     local via = target
-    if zone == "UW1" then via = "CV1" end
     -- V4.8: from the maps next to the Roman Port walk over the gates (no Waystone + paid fountain).
     if target == "RPT" then via = ({ RP2 = "RP1", O6 = "O4", O7 = "O6" })[zone] or via end
     -- A gate straight to the target (or to the cave from the reef): walk onto it.
@@ -11508,7 +11937,7 @@ end
 -- LEARNED SPOTS (shared by every account on this PC)
 --==============================================================--
 
-local Spots = { file = "pe_seaboss_spots.json", list = { CV1 = {}, UW1 = {} }, dirty = false, savedAt = 0,
+local Spots = { file = "pe_seaboss_spots.json", list = { CV1 = {}, UW1 = {}, UW2 = {} }, dirty = false, savedAt = 0,
     visited = {} }
 
 function Spots.load()
@@ -11577,6 +12006,12 @@ end
 
 Spots.load()
 
+-- Where a boss of a Cinderdeep slot stands (its ground), or the learned spot of that kind.
+function Spots.forSlot(slot)
+    if slot.only then return Deep.spots[slot.only] end
+    return Spots.forKind(slot.zone, slot.kind)
+end
+
 --==============================================================--
 -- BOSS TIMERS (like the AFK farm of autofull.lua)
 -- The sea maps are "timed zones": one boss slot per map, rolled when it
@@ -11607,12 +12042,42 @@ addSlot("CV1", "mini", "Cave mini-boss", "mini", CONFIG.MINI_COOLDOWN)
 addSlot("UW1", "boss", "Reef boss", "boss", CONFIG.BOSS_COOLDOWN)
 addSlot("UW1", "roam", "Reef roaming boss", "roam", CONFIG.BOSS_COOLDOWN)
 addSlot("UW1", "mini", "Reef mini-boss", "mini", CONFIG.MINI_COOLDOWN)
+-- Cinderdeep Plain: one slot per boss (all three can be up), slot.only = its monster id.
+for _, def in ipairs(Deep.bosses) do
+    local slot = addSlot("UW2", def, bossName(def), "boss", CONFIG.BOSS_COOLDOWN)
+    slot.only, slot.def = def, def
+end
+addSlot("UW2", "mini", "Cinderdeep mini-boss", "mini", CONFIG.MINI_COOLDOWN)
 
-function Timer.slot(zone, kind)
+-- def: needed for the bosses of Cinderdeep Plain (nil: no slot).
+function Timer.slot(zone, kind, def)
     for _, slot in ipairs(Timer.slots) do
-        if slot.zone == zone and slot.kind == kind then return slot end
+        if slot.zone == zone and slot.kind == kind and (not slot.only or slot.only == def) then return slot end
     end
     return nil
+end
+
+-- The three bosses of Cinderdeep Plain: rows { id = ground, s, l, hp, bs = { { d, hp, x } } }, from
+-- Leefaan (g of the UW2 row) and Rhea ("u2Times", the same rows).
+function Timer.deepRows(groups)
+    local found = 0
+    for index, group in ipairs(type(groups) == "table" and groups or {}) do
+        if type(group) == "table" then
+            local def = Deep.arenas[tostring(group.id)]
+            if not def and Deep.own[group.id or ""] then def = group.id end
+            if not def and Deep.own[group.d or ""] then def = group.d end
+            for _, boss in ipairs(type(group.bs) == "table" and group.bs or {}) do
+                if not def and type(boss) == "table" and Deep.own[boss.d or ""] then def = boss.d end
+            end
+            local slot = Timer.slot("UW2", "boss", def or Deep.bosses[index])
+            if slot then
+                Timer.fill(slot, group)
+                found = found + 1
+            end
+        end
+    end
+    if found > 0 then Timer.deepAt = os.clock() end
+    return found
 end
 
 -- "alive", "soon", "due", "waiting" or "unknown".
@@ -11635,7 +12100,7 @@ function Timer.fill(slot, data)
     if slot.killedAt and os.clock() - slot.killedAt < 10 and state ~= "cd" then return end
     slot.state = state
     slot.hp = tonumber(data.hp)
-    slot.def = type(data.d) == "string" and data.d or nil
+    slot.def = slot.only or (type(data.d) == "string" and data.d) or nil
     slot.readyAt = state == "cd" and os.clock() + (tonumber(data.l) or 0) or nil
     slot.dueSince = nil
 end
@@ -11651,6 +12116,10 @@ function Timer.read(rows)
             Timer.fill(Timer.slot(zone, "mini"), row.m)
             -- Groups: the first is the boss when there is no b, the next the roaming slot.
             local groups = type(row.g) == "table" and row.g or {}
+            if zone == "UW2" then
+                Timer.deepRows(groups)
+                groups = {}
+            end
             local order = { "boss", "roam" }
             local start = row.b and 2 or 1
             for index, group in ipairs(groups) do
@@ -11667,6 +12136,38 @@ function Timer.read(rows)
     end
     Timer.logged = Timer.logged or found > 0
     return found
+end
+
+-- On Cinderdeep Plain: walk to Rhea and ask her (V2.5). Returns true while busy.
+function Timer.rhea()
+    local x, y = CONFIG.RHEA.x, CONFIG.RHEA.y
+    for _, npc in pairs(World.map and World.map.npcs or {}) do
+        if type(npc) == "table" and npc.id == CONFIG.RHEA.id and tonumber(npc.x) then x, y = npc.x, npc.y end
+    end
+    setStatus("Reading boss timers", "Cinderdeep Plain: walking to Rhea.")
+    if not Nav.go(x, y, 24) then return true end
+    setStatus("Reading boss timers", "Asking Rhea.")
+    local now = os.clock()
+    if now - (Timer.rheaAsk or -math.huge) < 11 then return true end -- the game allows one per 10 s
+    Timer.rheaAsk = now
+    local ok, accepted, rows = pcall(Store.request, "u2Times")
+    local found = ok and accepted and Timer.deepRows(rows) or 0
+    Timer.rheaTries = (Timer.rheaTries or 0) + 1
+    if not Timer.rheaSaid or found == 0 then
+        Timer.rheaSaid = true
+        Log.add("u2Times: " .. found .. " bosses, " .. Log.describe(ok and accepted and rows or accepted))
+    end
+    if found > 0 then
+        Timer.rheaTries = 0
+        return false
+    end
+    return Timer.rheaTries < 3
+end
+
+-- Do we want to ask Rhea? Only on her map; the Boss events keep the timers right after that.
+function Timer.wantRhea()
+    if not CONFIG.READ_TIMERS or getZone() ~= "UW2" or (Timer.rheaTries or 0) >= 3 then return false end
+    return not Timer.deepAt or os.clock() - Timer.deepAt > CONFIG.REREAD * 1.5
 end
 
 function Timer.nearNpc()
@@ -11710,7 +12211,9 @@ end
 
 -- Do we want a trip to Leefaan now?
 function Timer.wantRead()
-    if not CONFIG.READ_TIMERS or Timer.giveUpRead then return false end
+    if not CONFIG.READ_TIMERS or Timer.giveUpRead or Link.afk == "cinderdeep" then return false end
+    -- Only Cinderdeep Plain: Rhea on that map tells the times, no trip to Town.
+    if CONFIG.MAPS == "deep" and not Link.stat and not Link.afk and (Timer.rheaTries or 0) < 3 then return false end
     if not Timer.updatedAt then return true end
     -- A trip of the AFK Farm: the AFK Farm reads them whenever it passes Town.
     if Link.trip then return false end
@@ -11727,14 +12230,15 @@ end
 
 -- A Boss event for one of our monsters.
 function Timer.onEvent(def, kind, zone, t)
-    local slot = Timer.slot(baseZone(zone), kind == "eye" and "none" or kind)
+    local slot = Timer.slot(baseZone(zone), kind == "eye" and "none" or kind, def)
     if not slot then return end
     if t == "warn" then
         slot.state, slot.readyAt, slot.dueSince = "warn", nil, nil
     elseif t == "spawn" then
         slot.state, slot.def, slot.dueSince = "up", def, nil
     elseif t == "dead" then
-        slot.state, slot.hp, slot.def, slot.dueSince = "cd", nil, nil, nil
+        slot.state, slot.hp, slot.def, slot.dueSince = "cd", nil, slot.only, nil
+        if slot.zone == "UW2" then Timer.deepAt = os.clock() end
         slot.readyAt = os.clock() + slot.cooldown
         slot.killedAt = os.clock()
     end
@@ -11746,9 +12250,23 @@ function Timer.best()
     local zone, best, bestScore, bestState = getZone(), nil, math.huge, nil
     local now = os.clock()
     for _, slot in ipairs(Timer.slots) do
-        if Timer.wantedSlot(slot) then
+        if Timer.wantedSlot(slot) and not (slot.only and Timer.skipped and Timer.skipped(slot.only)) then
             local state = Timer.state(slot)
             local score
+            -- Cinderdeep boss: how far its ground is (three of them can be up: the nearest first).
+            local ground = slot.only and slot.zone == zone and Deep.spots[slot.only]
+            local far = ground and distanceTo(ground.x, ground.y) or 0
+            -- "Up", but nobody on its ground while we stand there: someone else killed it.
+            if ground and (state == "alive" or state == "soon") and far <= 160 then
+                slot.lookSince = slot.lookSince or now
+                if now - slot.lookSince > 30 then
+                    Log.add(slot.title .. " is not on its ground, forgotten")
+                    slot.state, slot.readyAt, slot.dueSince, slot.lookSince = "unknown", nil, nil, nil
+                    state = "unknown"
+                end
+            elseif ground then
+                slot.lookSince = nil
+            end
             if state == "alive" or state == "soon" then
                 score = 0
             elseif slot.kind == "mini" then
@@ -11756,7 +12274,7 @@ function Timer.best()
                 -- not worth waiting for. Its warn event (state "soon") brings us there.
                 score = nil
             elseif state == "due" then
-                if slot.zone == zone then slot.dueSince = slot.dueSince or now end
+                if slot.zone == zone and far <= 250 then slot.dueSince = slot.dueSince or now end
                 -- A "ready" boss shows up the moment we walk in: no warn soon after = someone killed it.
                 local patience = slot.state == "ready" and CONFIG.READY_WAIT or CONFIG.DUE_WAIT
                 local stale = slot.dueSince and now - slot.dueSince > patience
@@ -11775,6 +12293,7 @@ function Timer.best()
             if score then
                 if slot.kind == "mini" then score = score + 50 end
                 if slot.zone ~= zone then score = score + 30 end
+                score = score + far / 100
                 if score < bestScore then best, bestScore, bestState = slot, score, state end
             end
         end
@@ -12046,6 +12565,7 @@ function Dodge.add(from, to, distance, options)
         soft = options.soft or 8,
         step = options.step or 0.2,
         kind = Dodge.kind or "?",
+        u = Dodge.eventU,
     }
     table.insert(Dodge.hazards, hazard)
     -- When it lands: how far from its edge were we?
@@ -12294,6 +12814,282 @@ Dodge.SEA = {
 Dodge.SEA_INFO = { shieldOn = true, shieldOff = true, aura = true, cloneIn = true, cast = true, pground = true,
     doomBlast = true, ringBoom = true, bar = true }
 
+local function circles(points, radius)
+    local list = {}
+    for _, point in ipairs(type(points) == "table" and points or {}) do
+        if type(point) == "table" and num(point[1]) and num(point[2]) then
+            table.insert(list, Dodge.circle(point[1], point[2], radius))
+        end
+    end
+    return list
+end
+
+-- Cinderdeep Plain (V2.5) ------------------------------------------
+-- Its three bosses send the same "sbfx" events with an art key uk = "uw2b_<name>". Shapes from
+-- Client.Uw2Boss_SU23 / SU22 / BU03 and Shared.Config.Uw2Bosses. An event with a `u` is taken
+-- back by k = "off" with the same u. Not dodged: projectiles, the Gyre Weaver's turning
+-- currents, the Leviathan's front armor.
+local DODGE_DEEP, DEEP_INFO = {}, {}
+Dodge.DEEP, Dodge.water, Dodge.path = DODGE_DEEP, nil, nil
+for _, name in ipairs({ "su23_stake_land", "su23_stake_break", "su23_anchor_land", "su23_anchor", "su23_dive",
+    "su23_breach", "su23_slam", "su23_hull", "su23_crack", "su23_fathom", "su22_split", "su22_zooid_break",
+    "su22_zooid_link", "su22_vanish", "su22_ignite", "su22_print_burst", "su22_bell_break", "su22_quench",
+    "su22_crown", "bu03_snap", "bu03_arms", "bu03_land", "bu03_post", "bu03_clash", "bu03_vanish", "bu03_turn",
+    "bu03_burst", "bu03_eye_close" }) do
+    DEEP_INFO[name] = true
+end
+
+-- An end of a rope: an entity id, a point { x, y } or a table with x / y.
+local function ropeEnd(value)
+    if type(value) == "table" then
+        local x, y = num(value[1]) or num(value.x), num(value[2]) or num(value.y)
+        return function() return x, y end
+    end
+    local lastX, lastY
+    return function()
+        local x, y = entityPosition(value ~= nil and Entities.get(value) or nil)
+        if x then lastX, lastY = x, y end
+        return lastX, lastY
+    end
+end
+
+-- Direction of an event in radians (dx, dy).
+local function eventAngle(e)
+    return math.atan2(num(e.dy, 0), num(e.dx, 1))
+end
+
+function DODGE_DEEP.warn(e)
+    -- The whole-arena attacks: their safe places come in their own event (cover, eye, water).
+    if (e.sk == "su23Fathom" or e.sk == "bu03Eye") and e.shape ~= "line" then return end
+    if e.sk == "su23Net" and num(e.r, 0) > 100 then return end
+    if e.sk == "su22Veil" then return end -- the smoke event knows the clear path
+    if e.shape == "cone" and num(e.angle) and not num(e.half) then
+        local cone = table.clone(e)
+        cone.half = math.rad(num(e.angle)) / 2
+        Dodge.telegraph(cone)
+        return
+    end
+    Dodge.telegraph(e)
+end
+local function deepSpots(e)
+    local list = circles(e.pts, num(e.r, 22))
+    if #list > 0 then Dodge.addHit(num(e.d, 1), Dodge.union(list)) end
+end
+DODGE_DEEP.su23_stake_mark = deepSpots
+DODGE_DEEP.su22_prints = deepSpots
+DODGE_DEEP.su23_chain = function(e)
+    local from, to, half = ropeEnd(e.a), ropeEnd(e.b), num(e.w, 12) / 2 + CONFIG.BODY
+    Dodge.add(num(e.arm, 0), num(e.d, 12), function(px, py)
+        local x0, y0 = from()
+        local x1, y1 = to()
+        if not x0 or not x1 then return 999 end
+        return Dodge.segment(x0, y0, x1, y1, half)(px, py)
+    end, { step = 0.4, margin = 6 })
+end
+DODGE_DEEP.su23_sweep = function(e)
+    local x, y, a, rate, length = num(e.x), num(e.y), num(e.a), num(e.rate), num(e.len, 180)
+    if not x or not y or not a or not rate then return end
+    local start, duration = os.clock(), num(e.d, 0.5)
+    rate = math.rad(rate)
+    Dodge.add(0, duration, function(px, py, clock)
+        local angle = a + rate * math.clamp(clock - start, 0, duration)
+        return Dodge.segment(x, y, x + math.cos(angle) * length, y + math.sin(angle) * length, 14)(px, py)
+    end, { step = 0.08 })
+end
+DODGE_DEEP.su23_shadow = function(e)
+    if num(e.x2) and num(e.y2) then Dodge.addHit(num(e.d, 1.6), Dodge.circle(num(e.x2), num(e.y2), num(e.r, 72))) end
+end
+DODGE_DEEP.su23_tail = function(e)
+    local wave = table.clone(e)
+    if num(e.gh) and not num(e.gn) then wave.gn = 1 end
+    Dodge.wave(wave)
+end
+DODGE_DEEP.su23_net = function(e)
+    -- It drags us to the middle and slams there: walk out from the start.
+    local x, y = num(e.x), num(e.y)
+    if x and y then Dodge.add(0, num(e.d, 2.5) + 0.15, Dodge.circle(x, y, 58), { step = 0.3, hit = num(e.d, 2.5) }) end
+end
+-- Only the marked spots are safe. Far away from all of them (more than `far`) we are out of it.
+local function onlySpots(points, radius, far)
+    local zones, cx, cy = {}, 0, 0
+    for _, point in ipairs(type(points) == "table" and points or {}) do
+        local x, y = num(point[1]), num(point[2])
+        if x and y then table.insert(zones, { x, y, num(point[3], radius) }) end
+    end
+    if #zones == 0 then return nil end
+    for _, zone in ipairs(zones) do cx, cy = cx + zone[1] / #zones, cy + zone[2] / #zones end
+    return function(px, py)
+        local best = math.sqrt((px - cx)^2 + (py - cy)^2) - far
+        for _, zone in ipairs(zones) do
+            best = math.max(best, zone[3] - math.sqrt((px - zone[1])^2 + ((py - zone[2]) / 0.8)^2))
+        end
+        return best
+    end
+end
+DODGE_DEEP.su23_cover = function(e)
+    local shape = onlySpots(e.pts, 30, 560)
+    local delay = num(e.d, 2.8)
+    if shape then Dodge.add(0, delay + 0.4, shape, { step = 0.25, hit = delay, margin = 6 }) end
+end
+DODGE_DEEP.su22_burnline = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local angle, length = eventAngle(e), num(e.len, 200)
+    Dodge.add(num(e.arm, 0), num(e.d, 4), Dodge.segment(x, y, x + math.cos(angle) * length,
+        y + math.sin(angle) * length, num(e.w, 22) / 2 + CONFIG.BODY), { step = 0.4, margin = 6 })
+end
+DODGE_DEEP.su22_lane = function(e)
+    Dodge.beam({ x = e.x, y = e.y, dx = e.dx, dy = e.dy, len = num(e.len, 480), w = num(e.w, 27), d = num(e.d, 0.5) })
+end
+DODGE_DEEP.su22_bell_mark = function(e)
+    if type(e.pts) ~= "table" or #e.pts == 0 then return end
+    if num(e.dx) then
+        -- The wall of bells: drifts along (dx, dy) for 8 s after the mark.
+        local start, delay, speed = os.clock(), num(e.d, 1), 40
+        local dx, dy, radius = num(e.dx), num(e.dy, 0), num(e.r, 20) + CONFIG.BODY
+        Dodge.add(math.max(0, delay - 0.3), delay + 8, function(px, py, clock)
+            local moved = speed * math.max(0, clock - start - delay)
+            local best = 999
+            for _, point in ipairs(e.pts) do
+                best = math.min(best, math.sqrt((px - point[1] - dx * moved)^2 + (py - point[2] - dy * moved)^2) - radius)
+            end
+            return best
+        end, { step = 0.3, margin = 6 })
+        return
+    end
+    -- Ember rings: the dark bells mark the four gaps, seen from the middle of the bells.
+    local cx, cy, angles = 0, 0, {}
+    for _, point in ipairs(e.pts) do cx, cy = cx + point[1] / #e.pts, cy + point[2] / #e.pts end
+    for _, point in ipairs(e.pts) do table.insert(angles, math.atan2(point[2] - cy, point[1] - cx)) end
+    Dodge.add(0, num(e.d, 3.5), function(px, py)
+        local ddx, ddy = px - cx, py - cy
+        local distance = math.sqrt(ddx * ddx + ddy * ddy)
+        if distance > 380 then return distance - 380 end
+        local angle, off = math.atan2(ddy, ddx), math.pi
+        for _, gap in ipairs(angles) do
+            off = math.min(off, math.abs(math.atan2(math.sin(angle - gap), math.cos(angle - gap))))
+        end
+        return (math.rad(11) - off) * math.max(distance, 20)
+    end, { step = 0.4, margin = 3 })
+end
+DODGE_DEEP.su22_path = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local angle, length = eventAngle(e), num(e.len, 150)
+    Dodge.path = { at = os.clock(), shape = Dodge.segment(x, y, x + math.cos(angle) * length,
+        y + math.sin(angle) * length, num(e.w, 40) / 2) }
+end
+DODGE_DEEP.su22_smoke = function(e)
+    local x, y, r = num(e.x), num(e.y), num(e.r, 150)
+    if not x or not y then return end
+    local delay, born = num(e.d, 3), os.clock()
+    Dodge.add(0, delay + 0.6, function(px, py)
+        local outside = math.sqrt((px - x)^2 + ((py - y) / 0.8)^2) - r
+        local path = Dodge.path
+        if path and math.abs(path.at - born) < 4 then outside = math.max(outside, -path.shape(px, py)) end
+        return outside
+    end, { step = 0.3, hit = delay })
+end
+DODGE_DEEP.su22_thread = function(e)
+    -- Run from the boss to snap it (reach 160).
+    if e.b ~= Entities.localId() then return end
+    local boss = ropeEnd(e.a)
+    Dodge.add(num(e.arm, 0.5), num(e.d, 5), function(px, py)
+        local x, y = boss()
+        if not x then return 999 end
+        return math.sqrt((px - x)^2 + (py - y)^2) - 165
+    end, { step = 0.5, margin = 4 })
+end
+DODGE_DEEP.su22_water = function(e)
+    Dodge.water = { at = os.clock(), shape = onlySpots(e.pts, 26, 1e5) }
+end
+DODGE_DEEP.su22_column = function(e)
+    -- Fire on one player: that one into a water dome, the others away from them.
+    local delay, born = num(e.d, 3), os.clock()
+    if e.id == Entities.localId() then
+        Dodge.add(0, delay + 0.4, function(px, py)
+            local water = Dodge.water
+            if not water or not water.shape or math.abs(water.at - born) > 4 then return 999 end
+            return water.shape(px, py)
+        end, { step = 0.25, hit = delay, margin = 5 })
+        return
+    end
+    local target = ropeEnd(e.id)
+    Dodge.add(math.max(0, delay - 1.5), delay + 0.4, function(px, py)
+        local x, y = target()
+        if not x then return 999 end
+        return math.sqrt((px - x)^2 + (py - y)^2) - num(e.r, 51) - 14
+    end, { step = 0.3, hit = delay })
+end
+DODGE_DEEP.bu03_silt = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local length = num(e.len, 0)
+    Dodge.addHit(num(e.d, 1.1), Dodge.circle(x + num(e.dx, 0) * length, y + num(e.dy, 0) * length, 42))
+end
+DODGE_DEEP.bu03_cage = function(e)
+    -- A ring with gaps closing in from r to r1: the middle stays free.
+    local x, y, r0, r1 = num(e.x), num(e.y), num(e.r, 110), num(e.r1, 50)
+    if not x or not y then return end
+    local arm, life, start = num(e.arm, 1), num(e.d, 4), os.clock()
+    local gn, ga, gh, half = num(e.gn), num(e.ga, 0), num(e.gh, 0), num(e.w, 10) / 2 + CONFIG.BODY
+    Dodge.add(math.max(0, arm - 0.3), life, function(px, py, clock)
+        local radius = r0 + (r1 - r0) * math.clamp((clock - start - arm) / math.max(0.1, life - arm), 0, 1)
+        local dx, dy = px - x, (py - y) / 0.8
+        local outside = math.abs(math.sqrt(dx * dx + dy * dy) - radius) - half
+        if gn and gn > 0 and outside < 0 then
+            local off = gapOff(math.atan2(dy, dx), gn, ga)
+            if off <= gh then return (gh - off) * radius end
+        end
+        return outside
+    end, { step = 0.2, margin = 4 })
+end
+DODGE_DEEP.bu03_tie = function(e)
+    -- Tied to a player or a post: walk apart until it snaps (140).
+    local me = Entities.localId()
+    local other
+    if e.a == me then
+        other = e.b ~= nil and ropeEnd(e.b) or ropeEnd({ e.x2, e.y2 })
+    elseif e.b == me then
+        other = ropeEnd(e.a)
+    end
+    if not other then return end
+    Dodge.add(0, num(e.d, 5), function(px, py)
+        local x, y = other()
+        if not x then return 999 end
+        return math.sqrt((px - x)^2 + (py - y)^2) - 145
+    end, { step = 0.5, margin = 4 })
+end
+DODGE_DEEP.bu03_outflow = function(e)
+    -- The current pushes outwards onto a ring of threads: stay well inside (or outside) of it.
+    local x, y, r = num(e.x), num(e.y), num(e.r, 190)
+    if not x or not y then return end
+    Dodge.add(0, num(e.d, 4), Dodge.band(x, y, r - 30, r + 14), { step = 0.4 })
+end
+DODGE_DEEP.bu03_eye = function(e)
+    -- The storm: only the calm circle, which walks along pts, is safe.
+    local pts, radius, life = e.pts, num(e.r, 60), num(e.d, 3)
+    if type(pts) ~= "table" or #pts == 0 then return end
+    local x, y, storm, start = num(e.x, pts[1][1]), num(e.y, pts[1][2]), num(e.R, 240), os.clock()
+    Dodge.add(0, life + 0.4, function(px, py, clock)
+        local at = math.clamp((clock - start) / math.max(0.1, life), 0, 1) * (#pts - 1)
+        local index = math.clamp(math.floor(at) + 1, 1, math.max(1, #pts - 1))
+        local a, b = pts[index], pts[math.min(index + 1, #pts)]
+        local part = at - index + 1
+        local cx, cy = a[1] + (b[1] - a[1]) * part, a[2] + (b[2] - a[2]) * part
+        return math.max(radius - math.sqrt((px - cx)^2 + ((py - cy) / 0.8)^2),
+            math.sqrt((px - x)^2 + (py - y)^2) - storm - 20)
+    end, { step = 0.2, hit = life, margin = 14 })
+end
+
+-- k = "off": the attack with this u is over.
+function Dodge.off(u)
+    if u == nil then return end
+    for index = #Dodge.hazards, 1, -1 do
+        if Dodge.hazards[index].u == u then table.remove(Dodge.hazards, index) end
+    end
+end
+
 -- The Wyrm ------------------------------------------------------
 
 local W = type(Ritual.K) == "table" and Ritual.K or {}
@@ -12314,16 +13110,6 @@ function Dodge.slapShape(x, y, f, rx, ry, off)
 end
 
 -- A list of points { x, y } in e.p, each a circle of radius r.
-local function circles(points, radius)
-    local list = {}
-    for _, point in ipairs(type(points) == "table" and points or {}) do
-        if type(point) == "table" and num(point[1]) and num(point[2]) then
-            table.insert(list, Dodge.circle(point[1], point[2], radius))
-        end
-    end
-    return list
-end
-
 Dodge.WYRM = {
     slap = function(e)
         local x, y = num(e.x), num(e.y)
@@ -12633,7 +13419,15 @@ function Dodge.onEvent(e)
     if t ~= "gw03" and Dodge.fromPlayer(e) then return end
     Recorder.add(e)
     local kind, handler
-    if t == "gw03" then
+    local deep = type(e.uk) == "string" and string.match(e.uk, "^uw2b_(.+)$")
+    if deep and (e.k == "off" or t == "off") then
+        Dodge.off(e.u)
+        return
+    end
+    if deep and (Dodge.DEEP[deep] or DEEP_INFO[deep]) then
+        kind = "deep/" .. deep .. (deep == "warn" and ("/" .. tostring(e.shape) .. "/" .. tostring(e.sk)) or "")
+        handler = Dodge.DEEP[deep]
+    elseif t == "gw03" then
         kind = "gw03/" .. tostring(e.k)
         handler = Dodge.WYRM[e.k]
     elseif t == "sbfx" and type(e.k) == "string" then
@@ -12650,7 +13444,10 @@ function Dodge.onEvent(e)
     if handler then
         Dodge.kind = kind
         Dodge.dodged = Dodge.dodged + 1
-        handler(e)
+        Dodge.eventU = deep and e.u or nil
+        local ok, problem = pcall(handler, e)
+        Dodge.eventU = nil
+        if not ok then error(problem, 0) end
     end
 end
 
@@ -12867,6 +13664,8 @@ function Hunt.skipDef(def, why)
     Log.add("skipping " .. bossName(def) .. " for " .. CONFIG.SKIP_FOR .. " s: " .. why)
 end
 
+function Timer.skipped(def) return (Hunt.skip[def] or 0) > os.clock() end
+
 -- The target we fight, or the most useful one we can see on this map.
 function Hunt.find()
     local now, best, bestScore = os.clock(), nil, math.huge
@@ -12877,6 +13676,8 @@ function Hunt.find()
             local bossId = Rite.info and Rite.info.bossId
             if bossId ~= nil and tostring(bossId) == key then def = WYRM end
             local kind = KIND[def] or (truthyFlag(entity.boss) and "boss") or (truthyFlag(entity.mini) and "mini")
+            -- Cinderdeep Plain: its bosses throw things that look like other sea bosses (bells): not a target.
+            if kind and not Deep.own[def] and getZone() == "UW2" then kind = nil end
             local x, y = entityPosition(entity)
             if kind and wanted(kind) and x and (Hunt.skip[def] or 0) <= now then
                 local score = distanceTo(x, y) + (kind == "eye" and 500 or 0)
@@ -13699,7 +14500,8 @@ local State = { zone = nil, wasDead = false, home = nil, seenAt = os.clock() }
 local function homeZone()
     if CONFIG.MAPS == "cave" then return "CV1" end
     if CONFIG.MAPS == "reef" then return "UW1" end
-    if not State.home then State.home = getZone() == "UW1" and "UW1" or "CV1" end
+    if CONFIG.MAPS == "deep" then return Deep.open() and "UW2" or "CV1" end
+    if not State.home or not mapAllowed(State.home) then State.home = mapAllowed(getZone()) and getZone() or "CV1" end
     return State.home
 end
 
@@ -13729,24 +14531,33 @@ local LINK_STAT_IDLE = 240 -- statlock trip: nothing to fight this long, back to
 -- The big boss of both sea maps (only the allowed ones). Returns
 -- "up" (all alive or announced), "due" (all alive or past their timer: ask Leefaan)
 -- or nil, and the boss we still wait for.
+-- V2.5: two groups: cave + reef (both must be up), or two of the three Cinderdeep bosses.
 Link.checkedAt, Link.verify = -math.huge, false
 local function mainBosses()
-    local now, count, allUp, allDue, waitFor = os.clock(), 0, true, true, nil
+    local now, waitFor = os.clock(), nil
+    local groups = { sea = { count = 0, up = 0, due = 0 }, deep = { count = 0, up = 0, due = 0 } }
     for _, slot in ipairs(Timer.slots) do
         if slot.kind == "boss" and Timer.wantedSlot(slot) then
-            count = count + 1
+            local group = slot.zone == "UW2" and groups.deep or groups.sea
+            group.count = group.count + 1
             local state = Timer.state(slot)
             -- Leefaan "ready": the boss appears as soon as someone walks into its map.
             if state == "due" and slot.state == "ready" then state = "alive" end
             if (Hunt.skip[slot.def or ""] or 0) > now then state = "skipped" end
-            if state ~= "alive" and state ~= "soon" then
-                allUp = false
-                if state ~= "due" then allDue, waitFor = false, waitFor or slot end
+            if state == "alive" or state == "soon" then
+                group.up, group.due = group.up + 1, group.due + 1
+            elseif state == "due" then
+                group.due = group.due + 1
+            else
+                waitFor = waitFor or slot
             end
         end
     end
-    if count == 0 then return nil end
-    return (allUp and "up") or (allDue and "due") or nil, waitFor
+    local sea, deep = groups.sea, groups.deep
+    if sea.count == 0 and deep.count == 0 then return nil end
+    if (sea.count > 0 and sea.up == sea.count) or deep.up >= 2 then return "up", waitFor end
+    if (sea.count > 0 and sea.due == sea.count) or deep.due >= 2 then return "due", waitFor end
+    return nil, waitFor
 end
 
 -- During a trip: anything to fight right now (no waiting for timers)?
@@ -13777,12 +14588,12 @@ function Link.statWants()
     for def, info in pairs(Track.info) do
         local kind = info.kind
         if Track.fresh(info) and (kind == "boss" or kind == "mini" or kind == "roam") and SEA[info.zone or ""]
-            and (Hunt.skip[def] or 0) <= now then
+            and (info.zone ~= "UW2" or mapAllowed("UW2")) and (Hunt.skip[def] or 0) <= now then
             return true, bossName(def) .. (info.state == "warn" and " is coming" or " is up")
         end
     end
     for _, slot in ipairs(Timer.slots) do
-        if (Hunt.skip[slot.def or ""] or 0) <= now then
+        if (Hunt.skip[slot.def or ""] or 0) <= now and (slot.zone ~= "UW2" or mapAllowed("UW2")) then
             local state = Timer.state(slot)
             if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
                 return true, slot.title .. " is up"
@@ -13809,10 +14620,10 @@ function Link.wants()
     if not state then return false end
     local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead
     local fresh = Timer.updatedAt and now - Timer.updatedAt <= CONFIG.LINK_FRESH
-    if state == "up" and (fresh or not canRead) then return true, "both bosses are up" end
+    if state == "up" and (fresh or not canRead) then return true, "enough sea bosses are up" end
     if not canRead then return false end -- no Leefaan: never guess from a timer
     if now - Link.checkedAt < CONFIG.LINK_CHECK then return false end
-    return true, "both bosses should be up: checking at Leefaan"
+    return true, "enough sea bosses should be up: checking at Leefaan"
 end
 
 -- Started on its own (not a trip) and only waiting for a timer that is not near:
@@ -13856,9 +14667,10 @@ local function tripOver()
 end
 
 --==============================================================--
--- AFK FARM AT THE AURELIAN SPOT (All in One, V2.1)
--- Started from the AFK Farm page (spot AURELIAN). Stands at CONFIG.AFK_SPOT and
--- farms there. Goes out only once AFK_MIN_BOSSES bosses have spawned (alive,
+-- AFK FARM AT A SEA SPOT (All in One, V2.1; V2.5: two spots)
+-- Started from the AFK Farm page (spot AURELIAN or CINDERDEEP; Link.afk = which one).
+-- Stands at its spot (CONFIG.AFK_SPOTS) and farms there. Goes out only once `min` bosses
+-- have spawned (Aurelian 2 over both maps, Cinderdeep 1, all on its own map; alive,
 -- announced, or "ready" at Leefaan: it appears when someone walks in), fights
 -- all of them (the normal hunt), then walks back to the spot.
 --==============================================================--
@@ -13867,15 +14679,19 @@ local AfkReef = { engaged = false, atSpot = false, nudgeAt = 0 }
 
 -- Bosses up right now, and bosses whose timer ran out on the other map (maybe up:
 -- ask Leefaan). On our own map a spawn comes as an event, so no event = not up.
+function AfkReef.spot()
+    return CONFIG.AFK_SPOTS[Link.afk or ""] or CONFIG.AFK_SPOTS.aurelian
+end
+
 function AfkReef.count()
     local now, zone, up, maybe = os.clock(), getZone(), 0, 0
     for _, slot in ipairs(Timer.slots) do
-        if (slot.kind == "boss" or slot.kind == "roam") and Timer.wantedSlot(slot)
+        if Timer.wantedSlot(slot)
             and (Hunt.skip[slot.def or ""] or 0) <= now then
             local state = Timer.state(slot)
-            if state == "alive" or state == "soon" or slot.state == "ready" then
+            if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
                 up = up + 1
-            elseif state == "due" and slot.zone ~= zone then
+            elseif state == "due" and slot.kind ~= "mini" and slot.zone ~= zone then
                 maybe = maybe + 1
             end
         end
@@ -13884,7 +14700,7 @@ function AfkReef.count()
 end
 
 function AfkReef.text(up, maybe)
-    return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", CONFIG.AFK_MIN_BOSSES,
+    return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", AfkReef.spot().min,
         maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "")
 end
 
@@ -13902,30 +14718,36 @@ function AfkReef.step(zone)
                     slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil
                 end
             end
-            Log.add("AFK reef: no boss found for " .. CONFIG.AFK_OUT_IDLE .. " s, back to the spot")
+            Log.add("AFK sea spot: no boss found for " .. CONFIG.AFK_OUT_IDLE .. " s, back to the spot")
             busy = false
         end
         if busy then return false end
         AfkReef.engaged, AfkReef.atSpot = false, false
-        Log.add("AFK reef: no boss left, back to the spot")
+        Log.add("AFK sea spot: no boss left, back to the spot")
         Nav.reset()
-    elseif up >= CONFIG.AFK_MIN_BOSSES then
+    elseif up >= AfkReef.spot().min and (Link.afk ~= "cinderdeep" or zone == "UW2") then
         AfkReef.engaged = true
         Link.activeAt = now
-        Log.add("AFK reef: " .. up .. " bosses up, going")
+        Log.add("AFK sea spot: " .. up .. " bosses up, going")
         Nav.reset()
         return false
     end
 
     -- Timers: the first read, a check at Leefaan when enough bosses may be up, or a re-read.
-    local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead
-    local check = canRead and up + maybe >= CONFIG.AFK_MIN_BOSSES and now - Link.checkedAt >= CONFIG.LINK_CHECK
+    -- Cinderdeep: Rhea on the same map, and after that the Boss events; never a trip to Town.
+    local deep = Link.afk == "cinderdeep"
+    if deep and Timer.wantRhea() then
+        AfkReef.atSpot = false
+        if Timer.rhea() then return true end
+    end
+    local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead and not deep
+    local check = canRead and up + maybe >= AfkReef.spot().min and now - Link.checkedAt >= CONFIG.LINK_CHECK
     if canRead and (not Timer.updatedAt or check or Timer.wantRead()) then
         if zone == "Town" then
             if Travel.readTimers() then return true end
             Link.checkedAt = os.clock()
             local nowUp = AfkReef.count()
-            Log.add("AFK reef: timers read, " .. nowUp .. " bosses up")
+            Log.add("AFK sea spot: timers read, " .. nowUp .. " bosses up")
         else
             AfkReef.atSpot = false
             Travel.waystone()
@@ -13934,10 +14756,16 @@ function AfkReef.step(zone)
         end
     end
 
-    local spot = CONFIG.AFK_SPOT
+    local spot = AfkReef.spot()
+    if deep and not Deep.open() then
+        releaseKeys()
+        setStatus("Level too low", "Cinderdeep Plain needs Lv " .. CONFIG.DEEP_LEVEL .. ".")
+        task.wait(1)
+        return true
+    end
     if zone ~= spot.zone then
         AfkReef.atSpot = false
-        if not Travel.to(spot.zone) then setStatus("Going to the AFK spot", "Aurelian Reef. " .. AfkReef.text(up, maybe)) end
+        if not Travel.to(spot.zone) then setStatus("Going to the AFK spot", (MAP_NAMES[spot.zone] or spot.zone) .. ". " .. AfkReef.text(up, maybe)) end
         return true
     end
     local distance = distanceTo(spot.x, spot.y)
@@ -13952,7 +14780,7 @@ function AfkReef.step(zone)
         return true
     end
     releaseKeys()
-    setStatus("AFK farming (Aurelian)", AfkReef.text(up, maybe))
+    setStatus("AFK farming (" .. spot.name .. ")", AfkReef.text(up, maybe))
     if now - AfkReef.nudgeAt >= CONFIG.AFK_NUDGE then
         AfkReef.nudgeAt = now
         moveToward(100, 0)
@@ -14133,7 +14961,8 @@ local function step()
         Shelter.zones, Escape.untilAt, Reflect.untilAt, Retreat.on = {}, 0, 0, false
         Nav.reset()
         Dig.current, Dig.target = nil, nil
-        Travel.refused = 0
+        Travel.refused, Travel.wayKey = 0, nil
+        if zone == "UW2" then Timer.rheaTries = 0 end
         State.seenAt = os.clock()
     end
 
@@ -14198,22 +15027,22 @@ local function step()
             Link.verify = false
         else
             Travel.waystone()
-            setStatus("Going to Town", "Asking Leefaan if both sea bosses are up.")
+            setStatus("Going to Town", "Asking Leefaan if the sea bosses are up.")
             return
         end
         if not Link.verify and not ritual then
             Link.checkedAt = os.clock()
             local state, waitFor = mainBosses()
             if state == "up" then
-                Log.add("both sea bosses are up: going")
+                Log.add("enough sea bosses are up: going")
             else
                 local left = waitFor and waitFor.readyAt and math.max(0, waitFor.readyAt - os.clock())
-                Log.add("not both sea bosses up yet" .. (waitFor and (": " .. waitFor.title .. " "
+                Log.add("not enough sea bosses up yet" .. (waitFor and (": " .. waitFor.title .. " "
                     .. Timer.state(waitFor) .. (left and string.format(" (%d s)", left) or "")) or "")
                     .. ", back to the AFK Farm")
                 Link.done = true
                 releaseKeys()
-                setStatus("Trip done", "Not both bosses up yet. Going back to the AFK Farm.")
+                setStatus("Trip done", "Not enough bosses up yet. Going back to the AFK Farm.")
                 task.wait(0.3)
                 return
             end
@@ -14222,6 +15051,9 @@ local function step()
 
     if tripOver() then return end
     if Link.afk and AfkReef.step(zone) then return end
+
+    -- On Cinderdeep Plain: Rhea tells the times of its bosses (once; then the events do).
+    if mapAllowed("UW2") and Timer.wantRhea() and not freshBoss() and Timer.rhea() then return end
 
     -- The boss timers are only told in Town.
     if Timer.wantRead() then
@@ -14299,7 +15131,7 @@ local function step()
         else
             text = slot.title .. (state == "alive" and " is up, looking for it." or " should come any moment.")
         end
-        local spot = Spots.next(zone)
+        local spot = not slot.only and Spots.next(zone)
         if spot and state ~= "waiting" then
             setStatus("Patrolling", text)
             if Nav.go(spot.x, spot.y, 80) then Spots.visited[spot.key] = now end
@@ -14307,7 +15139,7 @@ local function step()
         end
         -- Wait where it showed up before (the middle of the map when unknown).
         local map = World.map
-        local at = Spots.forKind(zone, slot.kind)
+        local at = Spots.forSlot(slot)
         local x, y = at and at.x or (map.w or 1536) / 2, at and at.y or (map.h or 1536) / 2
         if state == "waiting" then Link.waitAt = now end
         setStatus(state == "waiting" and "Waiting for the timer" or "Waiting for a boss",
@@ -14317,8 +15149,8 @@ local function step()
     end
 
     -- No timers known: patrol learned spots, then switch maps.
-    if CONFIG.MAPS == "both" and now - State.seenAt > CONFIG.SWITCH_MAP then
-        State.home = zone == "CV1" and "UW1" or "CV1"
+    if (CONFIG.MAPS == "both" or CONFIG.MAPS == "all") and now - State.seenAt > CONFIG.SWITCH_MAP then
+        State.home = zone == "CV1" and "UW1" or (zone == "UW1" and mapAllowed("UW2") and "UW2") or "CV1"
         State.seenAt = now
         Log.add("nothing on " .. zone .. " for " .. CONFIG.SWITCH_MAP .. " s, going to " .. State.home)
     end
@@ -14352,10 +15184,10 @@ local function stopFarm()
 end
 
 -- trip: started by the All in One from the AFK Farm; it ends by itself (Link.done).
--- trip == "afk": the AFK Farm at the Aurelian spot (runs until stopped).
+-- trip == "afk" / "afkdeep": the AFK Farm at the Aurelian / Cinderdeep spot (runs until stopped).
 local function startFarm(trip)
     if running then return end
-    if Hooks.claim then Hooks.claim(trip == "afk" and "afk" or "sea") end
+    if Hooks.claim then Hooks.claim((trip == "afk" or trip == "afkdeep") and "afk" or "sea") end
     session = session + 1
     local mySession = session
     running = true
@@ -14363,7 +15195,7 @@ local function startFarm(trip)
     Timer.giveUpRead, Travel.npcAt = false, nil
     Link.trip, Link.done, Link.activeAt, Link.reason = trip == true or trip == "stat", false, os.clock(), nil
     Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
-    Link.afk = trip == "afk"
+    Link.afk = (trip == "afk" and "aurelian") or (trip == "afkdeep" and "cinderdeep") or false
     AfkReef.engaged, AfkReef.atSpot = false, false
     Link.waitAt, Link.verify = nil, trip == true
     Rite.searchAt, Rite.askAt = nil, -math.huge
@@ -14371,7 +15203,7 @@ local function startFarm(trip)
     Nav.reset()
     Hunt.startedAt = Hunt.startedAt or os.clock()
     Log.add("start at " .. place() .. " level " .. level() .. " maps " .. CONFIG.MAPS .. " ritual " .. CONFIG.RITUAL
-        .. (Link.trip and " (trip from the AFK Farm)" or "") .. (Link.afk and " (AFK Farm at the Aurelian spot)" or ""))
+        .. (Link.trip and " (trip from the AFK Farm)" or "") .. (Link.afk and (" (AFK Farm at the " .. AfkReef.spot().name .. " spot)") or ""))
 
     task.spawn(function()
         while running and session == mySession do
@@ -14422,7 +15254,7 @@ local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ROW = 38
 local SWITCHES = Link.full and 11 or 10
-local TIMER_HEIGHT = 28 + 5 * 18 + 6
+local TIMER_HEIGHT = 28 + #Timer.slots * 18 + 6
 local SWITCH_TOP = 178 + TIMER_HEIGHT + 8
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 100 + 8 + TIMER_HEIGHT + 8 + ROW * SWITCHES + 42 + 10
 
@@ -14599,9 +15431,11 @@ local function switchRow(index, label, values, get, set)
 end
 
 switchRow(1, "Maps", {
-    { value = "both", text = "BOTH", color = THEME.green },
+    { value = "all", text = "ALL", color = THEME.green },
+    { value = "both", text = "CAVE+REEF", color = THEME.gold },
     { value = "cave", text = "CAVE", color = THEME.gold },
     { value = "reef", text = "REEF", color = THEME.gold },
+    { value = "deep", text = "CINDERDEEP", color = THEME.gold },
 }, function() return CONFIG.MAPS end, function(v) CONFIG.MAPS, State.home = v, nil end)
 
 local onOff = {
@@ -14727,8 +15561,8 @@ local function updateDisplay()
     UI.ritual.Text = ritualText
     UI.ritual.TextColor3 = ritualReady and THEME.green or THEME.gold
     local graded = Dig.perf + Dig.good + Dig.miss
-    UI.spots.Text = string.format("Mined %d rocks, %d ore%s  |  boss spots: cave %d, reef %d", Dig.rocks, Dig.ores,
-        graded > 0 and string.format(" (%.0f%% perfect)", Dig.perf / graded * 100) or "", #Spots.list.CV1, #Spots.list.UW1)
+    UI.spots.Text = string.format("Mined %d rocks, %d ore%s  |  boss spots: cave %d, reef %d, deep %d", Dig.rocks, Dig.ores,
+        graded > 0 and string.format(" (%.0f%% perfect)", Dig.perf / graded * 100) or "", #Spots.list.CV1, #Spots.list.UW1, #Spots.list.UW2)
 
     if Timer.updatedAt then
         local age = math.floor(os.clock() - Timer.updatedAt)
@@ -14756,7 +15590,7 @@ local function updateDisplay()
         else
             text, color = "Unknown", THEME.muted
         end
-        slot.label.Text = slot.def and (slot.title .. ": " .. bossName(slot.def)) or slot.title
+        slot.label.Text = slot.def and not slot.only and (slot.title .. ": " .. bossName(slot.def)) or slot.title
         slot.value.Text, slot.value.TextColor3 = text, color
     end
 end
@@ -14802,18 +15636,18 @@ Hooks.seaLinkSet = function(on)
 end
 Link.onChange = function() if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end end
 if Hooks.afkSeaShow then pcall(Hooks.afkSeaShow) end
--- The AFK Farm at the Aurelian spot (AFK page, spot AURELIAN) runs here.
-Hooks.seaAfkStart = function() startFarm("afk") end
+-- The AFK Farm at a sea spot (AFK page, spot AURELIAN / CINDERDEEP) runs here.
+Hooks.seaAfkStart = function(spot) startFarm(spot == "cinderdeep" and "afkdeep" or "afk") end
 Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
-Hooks.seaAfkRunning = function() return running and Link.afk == true end
+Hooks.seaAfkRunning = function() return running and Link.afk ~= nil and Link.afk ~= false end
 Hooks.seaAfkStatus = function() return stage, status end
-print("[Pixel Empire] Sea Boss Farm V2.4 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.5 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
     stop = function() if running then stopFarm() end end,
     running = function() return running end,
-    afk = function() return running and Link.afk == true end,
+    afk = function() return running and Link.afk ~= nil and Link.afk ~= false end,
     wants = function() return Link.wants() end,
     statWants = function() return Link.statWants() end,
     tripDone = function() return Link.done end,
@@ -14850,7 +15684,7 @@ local RahuMod = (function()
 -- The switches Maps, Mini-bosses, Roaming, Eye monsters, Read timers do nothing here.
 -- Its own settings (pe_rahu_<id>.json) and logs (autorahu_*.txt).
 --
--- Sea Boss Farm V2.4 notes:
+-- Sea Boss Farm V2.5 notes:
 -- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
 --   we fought it) while we are dead or respawning: after the respawn we go back to the
 --   spot where Rahu was last seen and stand there RAHU_LOOT_WAIT (2) s to pick up the
@@ -14913,6 +15747,16 @@ local RahuMod = (function()
 --     Walks to the reef, offers at Tialis (ore up to the "Ritual" switch, COMMON
 --     there), fights and dodges. Not enough points: mines in the cave (switch
 --     "Mine while waiting"); no eyes or Tialis resting: waits at Tialis.
+--
+-- V2.5 (patch 2026-12-27, Cinderdeep Plain = UW2, Lv 1,450+):
+--   * Travel: the fountains of Town and the Roman Port take us straight to any sea map, free
+--     ("fountainGo" { zone }, Shared.Config.FountainWarp). rpGo / rpBack are gone.
+--   * Three more bosses, up at the same time, each on its own ground: Anchorback Leviathan,
+--     Emperor Siphonophore, The Gyre Weaver, and three mini-bosses. Switch "Maps": ALL, CAVE+REEF,
+--     CAVE, REEF, CINDERDEEP. Their timers come from Leefaan (Town) or Rhea (on the map: "u2Times").
+--   * Their attacks are dodged (DODGE_DEEP below).
+--   * AFK Farm spot CINDERDEEP: stands in the middle of the map and goes out as soon as one of
+--     its bosses (or mini-bosses, switch "Mini-bosses") is up.
 --
 -- V2.3: Roman Port bridge walked with the analog touch stick on a computed lane (it got
 -- stuck there); the Town fountain may use the paid warp (50,000 gold). All in One: statlock
@@ -14981,7 +15825,7 @@ local Ritual = require(Shared.Config.GW03Defs)
 --==============================================================--
 
 local CONFIG = {
-    MAPS = "both",             -- "both", "cave" (CV1) or "reef" (UW1); window switch
+    MAPS = "all",              -- "all", "both" (cave + reef), "cave" (CV1), "reef" (UW1), "deep" (UW2); window switch
     KILL_MINIS = true,
     EYE_MOBS = true,           -- also Goldvein Mole and Gilded Hippocamp (eyes)
     ROAMING = true,            -- also the roaming reef bosses
@@ -15005,6 +15849,8 @@ local CONFIG = {
     SWITCH_MAP = 300,          -- "both": nothing seen for this long, try the other map
 
     MIN_LEVEL = 800,
+    DEEP_LEVEL = 1450,         -- Cinderdeep Plain (UW2)
+    RHEA = { id = "Uw2Rhea", x = 1264, y = 236 },   -- tells the boss times on Cinderdeep Plain
     NERIO = { id = "CaveGuide", x = 1170, y = 660, reach = 50 },   -- Roman Port
     FOUNTAIN = { x = 736, y = 726, reach = 80 },                   -- Town
     GATE_REACH = 40,           -- the game allows 52 from a confirm gate
@@ -15084,8 +15930,11 @@ local CONFIG = {
     -- Aurelian Reef (the monsters there are farmed) and only goes out for the bosses
     -- (cave boss, reef boss, roaming reef boss; no minis, eyes or ritual) once
     -- AFK_MIN_BOSSES of them have spawned. It comes back when none is left.
-    AFK_SPOT = { zone = "UW1", x = 768.852, y = 853.416 },
-    AFK_MIN_BOSSES = 2,
+    -- "cinderdeep" (V2.5): the middle of Cinderdeep Plain, for the bosses of that map only.
+    AFK_SPOTS = {
+        aurelian = { zone = "UW1", x = 768.852, y = 853.416, min = 2, name = "Aurelian" },
+        cinderdeep = { zone = "UW2", x = 1152, y = 1150, min = 1, name = "Cinderdeep" },
+    },
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AFK_NUDGE = 240,           -- seconds between small steps while AFK
     AFK_OUT_IDLE = 300,        -- out for bosses but no fight this long: back to the spot
@@ -15107,8 +15956,8 @@ pcall(function()
     if type(f) == "table" and tonumber(f[1]) and tonumber(f[2]) then CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y = tonumber(f[1]), tonumber(f[2]) end
 end)
 
-local SEA = { CV1 = true, UW1 = true }
-local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", RPT = "Roman Port", Town = "Town" }
+local SEA = { CV1 = true, UW1 = true, UW2 = true }
+local MAP_NAMES = { CV1 = "Tidegrave Caverns", UW1 = "Aurelian Reef", UW2 = "Cinderdeep Plain", RPT = "Roman Port", Town = "Town" }
 local EXTRA_NAMES = { AureliaCourt_SQ20 = "Illumera the Pelagic Empress",
     [Ritual.DEF or "RitualGW03"] = "Crimson Devil-Ray Wyrm" }
 local EYE_DEFS = { CvGoldveinMole = true, UwGildedHippocamp = true }
@@ -15133,6 +15982,32 @@ end
 for def in pairs(EYE_DEFS) do KIND[def] = "eye" end
 KIND[WYRM] = "wyrm"
 
+-- Cinderdeep Plain (V2.5): its bosses in order, their grounds, and which arena id is whose.
+local Deep = { bosses = {}, own = {}, spots = {}, arenas = {} }
+for _, def in ipairs(Mobs.BOSSES and Mobs.BOSSES.UW2 or {}) do
+    table.insert(Deep.bosses, def)
+    Deep.own[def] = true
+end
+for _, def in ipairs(Mobs.SPAWNS and Mobs.SPAWNS.UW2 and Mobs.SPAWNS.UW2.miniBosses or {}) do Deep.own[def] = true end
+Deep.spots = { SeaCave2_SU23 = { x = 430, y = 1340 }, SeaCave2_SU22 = { x = 1874, y = 1340 },
+    SeaCaveBoss_BU03 = { x = 1152, y = 1930 } }
+Deep.arenas = { ground_anchor = "SeaCave2_SU23", ground_ember = "SeaCave2_SU22", ground_gyre = "SeaCaveBoss_BU03" }
+pcall(function()
+    local map = require(Shared.Maps:WaitForChild("UW2", 5))
+    for _, arena in ipairs(map.arenas or {}) do
+        if arena.boss and tonumber(arena.x) then
+            Deep.spots[arena.boss] = { x = arena.x, y = arena.y }
+            Deep.arenas[tostring(arena.id)] = arena.boss
+        end
+    end
+end)
+
+-- Cinderdeep Plain is open to us (level).
+function Deep.open()
+    local data = type(Store.data) == "table" and Store.data or {}
+    return (tonumber(data.level) or 0) >= CONFIG.DEEP_LEVEL
+end
+
 local function bossName(def)
     local d = Mobs.DEFS and Mobs.DEFS[def or ""]
     if d and type(d.name) == "table" and d.name.en then return d.name.en end
@@ -15143,6 +16018,8 @@ local function wanted(kind)
     -- Statlock trip from the Mine tab (V2.3): every boss, mini-boss and roaming boss.
     if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
+    -- At the Cinderdeep spot also its mini-bosses (by their switch): they are on the same map.
+    if Link.afk == "cinderdeep" then return kind == "boss" or (kind == "mini" and CONFIG.KILL_MINIS) end
     if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
     if CONFIG.RAHU_ONLY then return kind == "wyrm" end
     if kind == "boss" then return true end
@@ -15154,7 +16031,12 @@ local function wanted(kind)
 end
 
 local function mapAllowed(zone)
+    if Link.afk == "cinderdeep" then return zone == "UW2" end
+    if zone == "UW2" then
+        return not Link.afk and (CONFIG.MAPS == "all" or CONFIG.MAPS == "deep") and Deep.open()
+    end
     if Link.stat then return SEA[zone] == true end
+    if CONFIG.MAPS == "deep" and not Link.afk then return false end
     if CONFIG.MAPS == "cave" then return zone == "CV1" end
     if CONFIG.MAPS == "reef" then return zone == "UW1" end
     return SEA[zone] == true
@@ -15170,7 +16052,11 @@ function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
         local saved = HttpService:JSONDecode(readfile(Settings.file))
-        if saved.maps == "both" or saved.maps == "cave" or saved.maps == "reef" then CONFIG.MAPS = saved.maps end
+        -- "maps2" (V2.5): the old "both" meant every sea map, so it becomes "all" once.
+        local maps = saved.maps2 or (saved.maps == "both" and "all") or saved.maps
+        if maps == "all" or maps == "both" or maps == "cave" or maps == "reef" or maps == "deep" then
+            CONFIG.MAPS = maps
+        end
         if type(saved.minis) == "boolean" then CONFIG.KILL_MINIS = saved.minis end
         if type(saved.eyes) == "boolean" then CONFIG.EYE_MOBS = saved.eyes end
         if type(saved.roam) == "boolean" then CONFIG.ROAMING = saved.roam end
@@ -15189,7 +16075,7 @@ end
 
 function Settings.save()
     pcall(function()
-        writefile(Settings.file, HttpService:JSONEncode({ maps = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
+        writefile(Settings.file, HttpService:JSONEncode({ maps2 = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
             eyes = CONFIG.EYE_MOBS, roam = CONFIG.ROAMING, timers = CONFIG.READ_TIMERS,
             ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE,
             sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK }))
@@ -15223,6 +16109,7 @@ end
 function Log.add(text)
     if #Log.lines >= 4000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Rahu", text) end
     Log.changed = true
 end
 
@@ -15824,6 +16711,42 @@ function Travel.portEscape()
     return false
 end
 
+-- Fountain Teleport (V2.5): the fountains of Town and the Roman Port go to every map our level
+-- allows, free. Returns "free", or nil and why not.
+Travel.warp = nil
+pcall(function() Travel.warp = require(Shared.Config.FountainWarp) end)
+function Travel.fountain(target)
+    if type(Travel.warp) ~= "table" then return nil, "the game has no Fountain Teleport" end
+    local ok, need = pcall(Travel.warp.need, target)
+    if not ok or not need then return nil, "the fountain does not go to " .. (MAP_NAMES[target] or tostring(target)) end
+    local fine, open = pcall(Travel.warp.open, target, Store.data)
+    if not fine or not open then return nil, (MAP_NAMES[target] or target) .. " needs Lv " .. tostring(need) end
+    return "free"
+end
+
+-- At the statue of the Roman Port? Walks there else.
+function Travel.portStatue()
+    if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return false end
+    if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
+        Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
+        return false
+    end
+    releaseKeys()
+    return true
+end
+
+-- The nearest Waystone of this map (Cinderdeep Plain has two).
+function Travel.stone()
+    local best, bestDistance = World.map.waystone, math.huge
+    for _, stone in ipairs(type(World.map.waystones) == "table" and World.map.waystones or {}) do
+        if type(stone) == "table" and tonumber(stone[1]) then
+            local distance = distanceTo(stone[1], stone[2])
+            if distance < bestDistance then best, bestDistance = stone, distance end
+        end
+    end
+    return best
+end
+
 -- True while the statue is given up and we walk to O4 instead.
 function Travel.portGaveUp()
     local now = os.clock()
@@ -15849,20 +16772,15 @@ function Travel.waystone()
             return
         end
         setStatus("Travelling", "Roman Port: the fountain back to Town.")
-        if Travel.lane(PORT_HOME.x, PORT_HOME.y) then return end
-        if distanceTo(PORT_STATUE.x, PORT_STATUE.y) > PORT_STATUE.reach then
-            Nav.go(PORT_HOME.x, PORT_HOME.y, 20)
-            return
-        end
-        releaseKeys()
+        if not Travel.portStatue() then return end
         Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 3 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 4 ~= 0 then request("act", "rpBack") else request("request", "waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then request("act", "fountainGo", { zone = "Town" }) else request("request", "waystoneTown") end
         end
         return
     end
-    local stone = World.map.waystone
+    local stone = Travel.stone()
     if type(stone) ~= "table" then
         releaseKeys()
         setStatus("Cannot travel from here", "Go to Town, the Roman Port or a sea map first.")
@@ -15873,7 +16791,7 @@ function Travel.waystone()
     if Nav.go(stone[1], stone[2], 32) then request("request", "waystoneTown") end
 end
 
--- Through a gate that asks for a confirm (CV1 <-> UW1).
+-- Through a gate that asks for a confirm (CV1 <-> UW1 <-> UW2).
 function Travel.gate(to)
     local map = World.map
     for index, warp in ipairs(map.warps or {}) do
@@ -15906,52 +16824,71 @@ function Travel.nerio()
     if Nav.go(x, y, CONFIG.NERIO.reach) then request("request", "caveEnter") end
 end
 
--- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
--- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
--- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
--- Returns the way, or nil and why not.
-local PORT_FEE = 50000
-pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
+-- The Town fountain to the Roman Port. Returns "free", or nil and why not.
 function Travel.portWarp()
-    local data = type(Store.data) == "table" and Store.data or {}
-    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
-    if not (type(data.regions) == "table" and data.regions.RPT == true) then
-        return nil, "the Roman Port was never visited: walk there once from the south"
+    return Travel.fountain("RPT")
+end
+
+-- From one sea map to another (V2.5): the gates (cave - reef - Cinderdeep), or the Waystone and
+-- the Town fountain when that walk is clearly shorter. Decided once per map we stand on.
+function Travel.between(zone, target)
+    local key = zone .. ">" .. target
+    if Travel.wayKey == key then return Travel.wayTown end
+    local step = (zone == "CV1" or zone == "UW2") and "UW1" or target
+    local gate = math.huge
+    for _, warp in ipairs(World.map.warps or {}) do
+        if type(warp) == "table" and warp.to == step and tonumber(warp.x) then gate = distanceTo(warp.x, warp.y) end
     end
-    if (tonumber(data.gold) or 0) < PORT_FEE then
-        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
-    end
-    return "paid"
+    if step ~= target then gate = gate + 1500 end
+    local stone = Travel.stone()
+    local town = type(stone) == "table" and Travel.fountain(target) and distanceTo(stone[1], stone[2]) + 700 or math.huge
+    Travel.wayKey, Travel.wayTown, Travel.wayStep = key, town < gate, step
+    return Travel.wayTown
 end
 
 -- One step towards a sea map. Returns true when we are there.
 function Travel.to(target)
     local zone = getZone()
-    if zone == target then return true end
+    if zone == target then
+        Travel.wayKey = nil
+        return true
+    end
 
-    if zone == "CV1" or zone == "UW1" then
-        Travel.gate(target)
+    if SEA[zone] then
+        if Travel.between(zone, target) then Travel.waystone() else Travel.gate(Travel.wayStep) end
         return false
     end
+    Travel.wayKey = nil
+    local way, why = Travel.fountain(target)
     if zone == "RPT" then
-        Travel.nerio()
+        -- Nerio (the cave) when he is nearer, or when the fountain refuses.
+        local nerio = target == "CV1" and distanceTo(CONFIG.NERIO.x, CONFIG.NERIO.y) < distanceTo(PORT_STATUE.x, PORT_STATUE.y)
+        if not way or nerio or Travel.refused >= 3 then
+            Travel.nerio()
+            return false
+        end
+        setStatus("Travelling", "Roman Port: the fountain to " .. (MAP_NAMES[target] or target) .. ".")
+        if Travel.portStatue() then request("act", "fountainGo", { zone = target }) end
         return false
     end
     if zone == "Town" then
         local back = Player:GetAttribute("WsReturn")
-        local direct = type(back) == "string" and SEA[baseZone(back)] and Travel.refused < 3
-        local way, why = Travel.portWarp()
-        if not direct and not way then
-            releaseKeys()
-            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
-            return false
+        local last = type(back) == "string" and baseZone(back) == target
+        -- Refused again and again: "last map" when it is that one, else over the Roman Port.
+        local call, data = "fountainGo", { zone = target }
+        if not way or Travel.refused >= 3 then
+            if last then
+                call, data = "wsReturn", nil
+            elseif Travel.fountain("RPT") then
+                data = { zone = "RPT" }
+            else
+                releaseKeys()
+                setStatus("Cannot travel", tostring(why or "the fountain refused") .. ".")
+                return false
+            end
         end
-        setStatus("Travelling", direct and "Fountain: back to the sea Waystone."
-            or (way == "paid" and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).")
-            or "Fountain: to the Roman Port."))
-        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
-            request("request", direct and "wsReturn" or "rpGo")
-        end
+        setStatus("Travelling", "Fountain: to " .. (MAP_NAMES[data and data.zone or target] or target) .. ".")
+        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then request("act", call, data) end
         return false
     end
     Travel.waystone()
@@ -15959,7 +16896,7 @@ function Travel.to(target)
 end
 
 -- All in One (Shop tab, V4.5): one step towards a spot on any map, used by the Director
--- while this page is stopped. Roman Port: the Town fountain (rpGo, never wsReturn), the
+-- while this page is stopped. From Town: the fountain (V2.5: to any map it goes to), the
 -- cave's gate, gates from the land maps; else the Waystone to Town first. On the map it
 -- walks the Roman Port bridge with Travel.lane like the trips to Nerio.
 -- Returns true once within reach; nil + why when it cannot go on.
@@ -15970,18 +16907,19 @@ function Travel.errand(target, x, y, reach)
         setStatus("Errand", string.format("Walking, %.0f away.", distanceTo(x, y)))
         return Nav.go(x, y, reach or 30)
     end
-    if zone == "Town" and target == "RPT" then
-        local way, why = Travel.portWarp()
+    if zone == "Town" and (target == "RPT" or Travel.fountain(target)) then
+        local way, why = Travel.fountain(target)
         if not way then
             releaseKeys()
-            return nil, "fountain to the Roman Port: " .. tostring(why)
+            return nil, "fountain: " .. tostring(why)
         end
-        setStatus("Errand", "Fountain: to the Roman Port.")
-        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then request("request", "rpGo") end
+        setStatus("Errand", "Fountain: to " .. (MAP_NAMES[target] or target) .. ".")
+        if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
+            request("act", "fountainGo", { zone = target })
+        end
         return false
     end
     local via = target
-    if zone == "UW1" then via = "CV1" end
     -- V4.8: from the maps next to the Roman Port walk over the gates (no Waystone + paid fountain).
     if target == "RPT" then via = ({ RP2 = "RP1", O6 = "O4", O7 = "O6" })[zone] or via end
     -- A gate straight to the target (or to the cave from the reef): walk onto it.
@@ -16016,7 +16954,7 @@ end
 -- LEARNED SPOTS (shared by every account on this PC)
 --==============================================================--
 
-local Spots = { file = "pe_seaboss_spots.json", list = { CV1 = {}, UW1 = {} }, dirty = false, savedAt = 0,
+local Spots = { file = "pe_seaboss_spots.json", list = { CV1 = {}, UW1 = {}, UW2 = {} }, dirty = false, savedAt = 0,
     visited = {} }
 
 function Spots.load()
@@ -16085,6 +17023,12 @@ end
 
 Spots.load()
 
+-- Where a boss of a Cinderdeep slot stands (its ground), or the learned spot of that kind.
+function Spots.forSlot(slot)
+    if slot.only then return Deep.spots[slot.only] end
+    return Spots.forKind(slot.zone, slot.kind)
+end
+
 --==============================================================--
 -- BOSS TIMERS (like the AFK farm of autofull.lua)
 -- The sea maps are "timed zones": one boss slot per map, rolled when it
@@ -16115,12 +17059,42 @@ addSlot("CV1", "mini", "Cave mini-boss", "mini", CONFIG.MINI_COOLDOWN)
 addSlot("UW1", "boss", "Reef boss", "boss", CONFIG.BOSS_COOLDOWN)
 addSlot("UW1", "roam", "Reef roaming boss", "roam", CONFIG.BOSS_COOLDOWN)
 addSlot("UW1", "mini", "Reef mini-boss", "mini", CONFIG.MINI_COOLDOWN)
+-- Cinderdeep Plain: one slot per boss (all three can be up), slot.only = its monster id.
+for _, def in ipairs(Deep.bosses) do
+    local slot = addSlot("UW2", def, bossName(def), "boss", CONFIG.BOSS_COOLDOWN)
+    slot.only, slot.def = def, def
+end
+addSlot("UW2", "mini", "Cinderdeep mini-boss", "mini", CONFIG.MINI_COOLDOWN)
 
-function Timer.slot(zone, kind)
+-- def: needed for the bosses of Cinderdeep Plain (nil: no slot).
+function Timer.slot(zone, kind, def)
     for _, slot in ipairs(Timer.slots) do
-        if slot.zone == zone and slot.kind == kind then return slot end
+        if slot.zone == zone and slot.kind == kind and (not slot.only or slot.only == def) then return slot end
     end
     return nil
+end
+
+-- The three bosses of Cinderdeep Plain: rows { id = ground, s, l, hp, bs = { { d, hp, x } } }, from
+-- Leefaan (g of the UW2 row) and Rhea ("u2Times", the same rows).
+function Timer.deepRows(groups)
+    local found = 0
+    for index, group in ipairs(type(groups) == "table" and groups or {}) do
+        if type(group) == "table" then
+            local def = Deep.arenas[tostring(group.id)]
+            if not def and Deep.own[group.id or ""] then def = group.id end
+            if not def and Deep.own[group.d or ""] then def = group.d end
+            for _, boss in ipairs(type(group.bs) == "table" and group.bs or {}) do
+                if not def and type(boss) == "table" and Deep.own[boss.d or ""] then def = boss.d end
+            end
+            local slot = Timer.slot("UW2", "boss", def or Deep.bosses[index])
+            if slot then
+                Timer.fill(slot, group)
+                found = found + 1
+            end
+        end
+    end
+    if found > 0 then Timer.deepAt = os.clock() end
+    return found
 end
 
 -- "alive", "soon", "due", "waiting" or "unknown".
@@ -16143,7 +17117,7 @@ function Timer.fill(slot, data)
     if slot.killedAt and os.clock() - slot.killedAt < 10 and state ~= "cd" then return end
     slot.state = state
     slot.hp = tonumber(data.hp)
-    slot.def = type(data.d) == "string" and data.d or nil
+    slot.def = slot.only or (type(data.d) == "string" and data.d) or nil
     slot.readyAt = state == "cd" and os.clock() + (tonumber(data.l) or 0) or nil
     slot.dueSince = nil
 end
@@ -16159,6 +17133,10 @@ function Timer.read(rows)
             Timer.fill(Timer.slot(zone, "mini"), row.m)
             -- Groups: the first is the boss when there is no b, the next the roaming slot.
             local groups = type(row.g) == "table" and row.g or {}
+            if zone == "UW2" then
+                Timer.deepRows(groups)
+                groups = {}
+            end
             local order = { "boss", "roam" }
             local start = row.b and 2 or 1
             for index, group in ipairs(groups) do
@@ -16175,6 +17153,38 @@ function Timer.read(rows)
     end
     Timer.logged = Timer.logged or found > 0
     return found
+end
+
+-- On Cinderdeep Plain: walk to Rhea and ask her (V2.5). Returns true while busy.
+function Timer.rhea()
+    local x, y = CONFIG.RHEA.x, CONFIG.RHEA.y
+    for _, npc in pairs(World.map and World.map.npcs or {}) do
+        if type(npc) == "table" and npc.id == CONFIG.RHEA.id and tonumber(npc.x) then x, y = npc.x, npc.y end
+    end
+    setStatus("Reading boss timers", "Cinderdeep Plain: walking to Rhea.")
+    if not Nav.go(x, y, 24) then return true end
+    setStatus("Reading boss timers", "Asking Rhea.")
+    local now = os.clock()
+    if now - (Timer.rheaAsk or -math.huge) < 11 then return true end -- the game allows one per 10 s
+    Timer.rheaAsk = now
+    local ok, accepted, rows = pcall(Store.request, "u2Times")
+    local found = ok and accepted and Timer.deepRows(rows) or 0
+    Timer.rheaTries = (Timer.rheaTries or 0) + 1
+    if not Timer.rheaSaid or found == 0 then
+        Timer.rheaSaid = true
+        Log.add("u2Times: " .. found .. " bosses, " .. Log.describe(ok and accepted and rows or accepted))
+    end
+    if found > 0 then
+        Timer.rheaTries = 0
+        return false
+    end
+    return Timer.rheaTries < 3
+end
+
+-- Do we want to ask Rhea? Only on her map; the Boss events keep the timers right after that.
+function Timer.wantRhea()
+    if not CONFIG.READ_TIMERS or getZone() ~= "UW2" or (Timer.rheaTries or 0) >= 3 then return false end
+    return not Timer.deepAt or os.clock() - Timer.deepAt > CONFIG.REREAD * 1.5
 end
 
 function Timer.nearNpc()
@@ -16218,7 +17228,9 @@ end
 
 -- Do we want a trip to Leefaan now?
 function Timer.wantRead()
-    if not CONFIG.READ_TIMERS or Timer.giveUpRead then return false end
+    if not CONFIG.READ_TIMERS or Timer.giveUpRead or Link.afk == "cinderdeep" then return false end
+    -- Only Cinderdeep Plain: Rhea on that map tells the times, no trip to Town.
+    if CONFIG.MAPS == "deep" and not Link.stat and not Link.afk and (Timer.rheaTries or 0) < 3 then return false end
     if not Timer.updatedAt then return true end
     -- A trip of the AFK Farm: the AFK Farm reads them whenever it passes Town.
     if Link.trip then return false end
@@ -16235,14 +17247,15 @@ end
 
 -- A Boss event for one of our monsters.
 function Timer.onEvent(def, kind, zone, t)
-    local slot = Timer.slot(baseZone(zone), kind == "eye" and "none" or kind)
+    local slot = Timer.slot(baseZone(zone), kind == "eye" and "none" or kind, def)
     if not slot then return end
     if t == "warn" then
         slot.state, slot.readyAt, slot.dueSince = "warn", nil, nil
     elseif t == "spawn" then
         slot.state, slot.def, slot.dueSince = "up", def, nil
     elseif t == "dead" then
-        slot.state, slot.hp, slot.def, slot.dueSince = "cd", nil, nil, nil
+        slot.state, slot.hp, slot.def, slot.dueSince = "cd", nil, slot.only, nil
+        if slot.zone == "UW2" then Timer.deepAt = os.clock() end
         slot.readyAt = os.clock() + slot.cooldown
         slot.killedAt = os.clock()
     end
@@ -16254,9 +17267,23 @@ function Timer.best()
     local zone, best, bestScore, bestState = getZone(), nil, math.huge, nil
     local now = os.clock()
     for _, slot in ipairs(Timer.slots) do
-        if Timer.wantedSlot(slot) then
+        if Timer.wantedSlot(slot) and not (slot.only and Timer.skipped and Timer.skipped(slot.only)) then
             local state = Timer.state(slot)
             local score
+            -- Cinderdeep boss: how far its ground is (three of them can be up: the nearest first).
+            local ground = slot.only and slot.zone == zone and Deep.spots[slot.only]
+            local far = ground and distanceTo(ground.x, ground.y) or 0
+            -- "Up", but nobody on its ground while we stand there: someone else killed it.
+            if ground and (state == "alive" or state == "soon") and far <= 160 then
+                slot.lookSince = slot.lookSince or now
+                if now - slot.lookSince > 30 then
+                    Log.add(slot.title .. " is not on its ground, forgotten")
+                    slot.state, slot.readyAt, slot.dueSince, slot.lookSince = "unknown", nil, nil, nil
+                    state = "unknown"
+                end
+            elseif ground then
+                slot.lookSince = nil
+            end
             if state == "alive" or state == "soon" then
                 score = 0
             elseif slot.kind == "mini" then
@@ -16264,7 +17291,7 @@ function Timer.best()
                 -- not worth waiting for. Its warn event (state "soon") brings us there.
                 score = nil
             elseif state == "due" then
-                if slot.zone == zone then slot.dueSince = slot.dueSince or now end
+                if slot.zone == zone and far <= 250 then slot.dueSince = slot.dueSince or now end
                 -- A "ready" boss shows up the moment we walk in: no warn soon after = someone killed it.
                 local patience = slot.state == "ready" and CONFIG.READY_WAIT or CONFIG.DUE_WAIT
                 local stale = slot.dueSince and now - slot.dueSince > patience
@@ -16283,6 +17310,7 @@ function Timer.best()
             if score then
                 if slot.kind == "mini" then score = score + 50 end
                 if slot.zone ~= zone then score = score + 30 end
+                score = score + far / 100
                 if score < bestScore then best, bestScore, bestState = slot, score, state end
             end
         end
@@ -16554,6 +17582,7 @@ function Dodge.add(from, to, distance, options)
         soft = options.soft or 8,
         step = options.step or 0.2,
         kind = Dodge.kind or "?",
+        u = Dodge.eventU,
     }
     table.insert(Dodge.hazards, hazard)
     -- When it lands: how far from its edge were we?
@@ -16802,6 +17831,282 @@ Dodge.SEA = {
 Dodge.SEA_INFO = { shieldOn = true, shieldOff = true, aura = true, cloneIn = true, cast = true, pground = true,
     doomBlast = true, ringBoom = true, bar = true }
 
+local function circles(points, radius)
+    local list = {}
+    for _, point in ipairs(type(points) == "table" and points or {}) do
+        if type(point) == "table" and num(point[1]) and num(point[2]) then
+            table.insert(list, Dodge.circle(point[1], point[2], radius))
+        end
+    end
+    return list
+end
+
+-- Cinderdeep Plain (V2.5) ------------------------------------------
+-- Its three bosses send the same "sbfx" events with an art key uk = "uw2b_<name>". Shapes from
+-- Client.Uw2Boss_SU23 / SU22 / BU03 and Shared.Config.Uw2Bosses. An event with a `u` is taken
+-- back by k = "off" with the same u. Not dodged: projectiles, the Gyre Weaver's turning
+-- currents, the Leviathan's front armor.
+local DODGE_DEEP, DEEP_INFO = {}, {}
+Dodge.DEEP, Dodge.water, Dodge.path = DODGE_DEEP, nil, nil
+for _, name in ipairs({ "su23_stake_land", "su23_stake_break", "su23_anchor_land", "su23_anchor", "su23_dive",
+    "su23_breach", "su23_slam", "su23_hull", "su23_crack", "su23_fathom", "su22_split", "su22_zooid_break",
+    "su22_zooid_link", "su22_vanish", "su22_ignite", "su22_print_burst", "su22_bell_break", "su22_quench",
+    "su22_crown", "bu03_snap", "bu03_arms", "bu03_land", "bu03_post", "bu03_clash", "bu03_vanish", "bu03_turn",
+    "bu03_burst", "bu03_eye_close" }) do
+    DEEP_INFO[name] = true
+end
+
+-- An end of a rope: an entity id, a point { x, y } or a table with x / y.
+local function ropeEnd(value)
+    if type(value) == "table" then
+        local x, y = num(value[1]) or num(value.x), num(value[2]) or num(value.y)
+        return function() return x, y end
+    end
+    local lastX, lastY
+    return function()
+        local x, y = entityPosition(value ~= nil and Entities.get(value) or nil)
+        if x then lastX, lastY = x, y end
+        return lastX, lastY
+    end
+end
+
+-- Direction of an event in radians (dx, dy).
+local function eventAngle(e)
+    return math.atan2(num(e.dy, 0), num(e.dx, 1))
+end
+
+function DODGE_DEEP.warn(e)
+    -- The whole-arena attacks: their safe places come in their own event (cover, eye, water).
+    if (e.sk == "su23Fathom" or e.sk == "bu03Eye") and e.shape ~= "line" then return end
+    if e.sk == "su23Net" and num(e.r, 0) > 100 then return end
+    if e.sk == "su22Veil" then return end -- the smoke event knows the clear path
+    if e.shape == "cone" and num(e.angle) and not num(e.half) then
+        local cone = table.clone(e)
+        cone.half = math.rad(num(e.angle)) / 2
+        Dodge.telegraph(cone)
+        return
+    end
+    Dodge.telegraph(e)
+end
+local function deepSpots(e)
+    local list = circles(e.pts, num(e.r, 22))
+    if #list > 0 then Dodge.addHit(num(e.d, 1), Dodge.union(list)) end
+end
+DODGE_DEEP.su23_stake_mark = deepSpots
+DODGE_DEEP.su22_prints = deepSpots
+DODGE_DEEP.su23_chain = function(e)
+    local from, to, half = ropeEnd(e.a), ropeEnd(e.b), num(e.w, 12) / 2 + CONFIG.BODY
+    Dodge.add(num(e.arm, 0), num(e.d, 12), function(px, py)
+        local x0, y0 = from()
+        local x1, y1 = to()
+        if not x0 or not x1 then return 999 end
+        return Dodge.segment(x0, y0, x1, y1, half)(px, py)
+    end, { step = 0.4, margin = 6 })
+end
+DODGE_DEEP.su23_sweep = function(e)
+    local x, y, a, rate, length = num(e.x), num(e.y), num(e.a), num(e.rate), num(e.len, 180)
+    if not x or not y or not a or not rate then return end
+    local start, duration = os.clock(), num(e.d, 0.5)
+    rate = math.rad(rate)
+    Dodge.add(0, duration, function(px, py, clock)
+        local angle = a + rate * math.clamp(clock - start, 0, duration)
+        return Dodge.segment(x, y, x + math.cos(angle) * length, y + math.sin(angle) * length, 14)(px, py)
+    end, { step = 0.08 })
+end
+DODGE_DEEP.su23_shadow = function(e)
+    if num(e.x2) and num(e.y2) then Dodge.addHit(num(e.d, 1.6), Dodge.circle(num(e.x2), num(e.y2), num(e.r, 72))) end
+end
+DODGE_DEEP.su23_tail = function(e)
+    local wave = table.clone(e)
+    if num(e.gh) and not num(e.gn) then wave.gn = 1 end
+    Dodge.wave(wave)
+end
+DODGE_DEEP.su23_net = function(e)
+    -- It drags us to the middle and slams there: walk out from the start.
+    local x, y = num(e.x), num(e.y)
+    if x and y then Dodge.add(0, num(e.d, 2.5) + 0.15, Dodge.circle(x, y, 58), { step = 0.3, hit = num(e.d, 2.5) }) end
+end
+-- Only the marked spots are safe. Far away from all of them (more than `far`) we are out of it.
+local function onlySpots(points, radius, far)
+    local zones, cx, cy = {}, 0, 0
+    for _, point in ipairs(type(points) == "table" and points or {}) do
+        local x, y = num(point[1]), num(point[2])
+        if x and y then table.insert(zones, { x, y, num(point[3], radius) }) end
+    end
+    if #zones == 0 then return nil end
+    for _, zone in ipairs(zones) do cx, cy = cx + zone[1] / #zones, cy + zone[2] / #zones end
+    return function(px, py)
+        local best = math.sqrt((px - cx)^2 + (py - cy)^2) - far
+        for _, zone in ipairs(zones) do
+            best = math.max(best, zone[3] - math.sqrt((px - zone[1])^2 + ((py - zone[2]) / 0.8)^2))
+        end
+        return best
+    end
+end
+DODGE_DEEP.su23_cover = function(e)
+    local shape = onlySpots(e.pts, 30, 560)
+    local delay = num(e.d, 2.8)
+    if shape then Dodge.add(0, delay + 0.4, shape, { step = 0.25, hit = delay, margin = 6 }) end
+end
+DODGE_DEEP.su22_burnline = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local angle, length = eventAngle(e), num(e.len, 200)
+    Dodge.add(num(e.arm, 0), num(e.d, 4), Dodge.segment(x, y, x + math.cos(angle) * length,
+        y + math.sin(angle) * length, num(e.w, 22) / 2 + CONFIG.BODY), { step = 0.4, margin = 6 })
+end
+DODGE_DEEP.su22_lane = function(e)
+    Dodge.beam({ x = e.x, y = e.y, dx = e.dx, dy = e.dy, len = num(e.len, 480), w = num(e.w, 27), d = num(e.d, 0.5) })
+end
+DODGE_DEEP.su22_bell_mark = function(e)
+    if type(e.pts) ~= "table" or #e.pts == 0 then return end
+    if num(e.dx) then
+        -- The wall of bells: drifts along (dx, dy) for 8 s after the mark.
+        local start, delay, speed = os.clock(), num(e.d, 1), 40
+        local dx, dy, radius = num(e.dx), num(e.dy, 0), num(e.r, 20) + CONFIG.BODY
+        Dodge.add(math.max(0, delay - 0.3), delay + 8, function(px, py, clock)
+            local moved = speed * math.max(0, clock - start - delay)
+            local best = 999
+            for _, point in ipairs(e.pts) do
+                best = math.min(best, math.sqrt((px - point[1] - dx * moved)^2 + (py - point[2] - dy * moved)^2) - radius)
+            end
+            return best
+        end, { step = 0.3, margin = 6 })
+        return
+    end
+    -- Ember rings: the dark bells mark the four gaps, seen from the middle of the bells.
+    local cx, cy, angles = 0, 0, {}
+    for _, point in ipairs(e.pts) do cx, cy = cx + point[1] / #e.pts, cy + point[2] / #e.pts end
+    for _, point in ipairs(e.pts) do table.insert(angles, math.atan2(point[2] - cy, point[1] - cx)) end
+    Dodge.add(0, num(e.d, 3.5), function(px, py)
+        local ddx, ddy = px - cx, py - cy
+        local distance = math.sqrt(ddx * ddx + ddy * ddy)
+        if distance > 380 then return distance - 380 end
+        local angle, off = math.atan2(ddy, ddx), math.pi
+        for _, gap in ipairs(angles) do
+            off = math.min(off, math.abs(math.atan2(math.sin(angle - gap), math.cos(angle - gap))))
+        end
+        return (math.rad(11) - off) * math.max(distance, 20)
+    end, { step = 0.4, margin = 3 })
+end
+DODGE_DEEP.su22_path = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local angle, length = eventAngle(e), num(e.len, 150)
+    Dodge.path = { at = os.clock(), shape = Dodge.segment(x, y, x + math.cos(angle) * length,
+        y + math.sin(angle) * length, num(e.w, 40) / 2) }
+end
+DODGE_DEEP.su22_smoke = function(e)
+    local x, y, r = num(e.x), num(e.y), num(e.r, 150)
+    if not x or not y then return end
+    local delay, born = num(e.d, 3), os.clock()
+    Dodge.add(0, delay + 0.6, function(px, py)
+        local outside = math.sqrt((px - x)^2 + ((py - y) / 0.8)^2) - r
+        local path = Dodge.path
+        if path and math.abs(path.at - born) < 4 then outside = math.max(outside, -path.shape(px, py)) end
+        return outside
+    end, { step = 0.3, hit = delay })
+end
+DODGE_DEEP.su22_thread = function(e)
+    -- Run from the boss to snap it (reach 160).
+    if e.b ~= Entities.localId() then return end
+    local boss = ropeEnd(e.a)
+    Dodge.add(num(e.arm, 0.5), num(e.d, 5), function(px, py)
+        local x, y = boss()
+        if not x then return 999 end
+        return math.sqrt((px - x)^2 + (py - y)^2) - 165
+    end, { step = 0.5, margin = 4 })
+end
+DODGE_DEEP.su22_water = function(e)
+    Dodge.water = { at = os.clock(), shape = onlySpots(e.pts, 26, 1e5) }
+end
+DODGE_DEEP.su22_column = function(e)
+    -- Fire on one player: that one into a water dome, the others away from them.
+    local delay, born = num(e.d, 3), os.clock()
+    if e.id == Entities.localId() then
+        Dodge.add(0, delay + 0.4, function(px, py)
+            local water = Dodge.water
+            if not water or not water.shape or math.abs(water.at - born) > 4 then return 999 end
+            return water.shape(px, py)
+        end, { step = 0.25, hit = delay, margin = 5 })
+        return
+    end
+    local target = ropeEnd(e.id)
+    Dodge.add(math.max(0, delay - 1.5), delay + 0.4, function(px, py)
+        local x, y = target()
+        if not x then return 999 end
+        return math.sqrt((px - x)^2 + (py - y)^2) - num(e.r, 51) - 14
+    end, { step = 0.3, hit = delay })
+end
+DODGE_DEEP.bu03_silt = function(e)
+    local x, y = num(e.x), num(e.y)
+    if not x or not y then return end
+    local length = num(e.len, 0)
+    Dodge.addHit(num(e.d, 1.1), Dodge.circle(x + num(e.dx, 0) * length, y + num(e.dy, 0) * length, 42))
+end
+DODGE_DEEP.bu03_cage = function(e)
+    -- A ring with gaps closing in from r to r1: the middle stays free.
+    local x, y, r0, r1 = num(e.x), num(e.y), num(e.r, 110), num(e.r1, 50)
+    if not x or not y then return end
+    local arm, life, start = num(e.arm, 1), num(e.d, 4), os.clock()
+    local gn, ga, gh, half = num(e.gn), num(e.ga, 0), num(e.gh, 0), num(e.w, 10) / 2 + CONFIG.BODY
+    Dodge.add(math.max(0, arm - 0.3), life, function(px, py, clock)
+        local radius = r0 + (r1 - r0) * math.clamp((clock - start - arm) / math.max(0.1, life - arm), 0, 1)
+        local dx, dy = px - x, (py - y) / 0.8
+        local outside = math.abs(math.sqrt(dx * dx + dy * dy) - radius) - half
+        if gn and gn > 0 and outside < 0 then
+            local off = gapOff(math.atan2(dy, dx), gn, ga)
+            if off <= gh then return (gh - off) * radius end
+        end
+        return outside
+    end, { step = 0.2, margin = 4 })
+end
+DODGE_DEEP.bu03_tie = function(e)
+    -- Tied to a player or a post: walk apart until it snaps (140).
+    local me = Entities.localId()
+    local other
+    if e.a == me then
+        other = e.b ~= nil and ropeEnd(e.b) or ropeEnd({ e.x2, e.y2 })
+    elseif e.b == me then
+        other = ropeEnd(e.a)
+    end
+    if not other then return end
+    Dodge.add(0, num(e.d, 5), function(px, py)
+        local x, y = other()
+        if not x then return 999 end
+        return math.sqrt((px - x)^2 + (py - y)^2) - 145
+    end, { step = 0.5, margin = 4 })
+end
+DODGE_DEEP.bu03_outflow = function(e)
+    -- The current pushes outwards onto a ring of threads: stay well inside (or outside) of it.
+    local x, y, r = num(e.x), num(e.y), num(e.r, 190)
+    if not x or not y then return end
+    Dodge.add(0, num(e.d, 4), Dodge.band(x, y, r - 30, r + 14), { step = 0.4 })
+end
+DODGE_DEEP.bu03_eye = function(e)
+    -- The storm: only the calm circle, which walks along pts, is safe.
+    local pts, radius, life = e.pts, num(e.r, 60), num(e.d, 3)
+    if type(pts) ~= "table" or #pts == 0 then return end
+    local x, y, storm, start = num(e.x, pts[1][1]), num(e.y, pts[1][2]), num(e.R, 240), os.clock()
+    Dodge.add(0, life + 0.4, function(px, py, clock)
+        local at = math.clamp((clock - start) / math.max(0.1, life), 0, 1) * (#pts - 1)
+        local index = math.clamp(math.floor(at) + 1, 1, math.max(1, #pts - 1))
+        local a, b = pts[index], pts[math.min(index + 1, #pts)]
+        local part = at - index + 1
+        local cx, cy = a[1] + (b[1] - a[1]) * part, a[2] + (b[2] - a[2]) * part
+        return math.max(radius - math.sqrt((px - cx)^2 + ((py - cy) / 0.8)^2),
+            math.sqrt((px - x)^2 + (py - y)^2) - storm - 20)
+    end, { step = 0.2, hit = life, margin = 14 })
+end
+
+-- k = "off": the attack with this u is over.
+function Dodge.off(u)
+    if u == nil then return end
+    for index = #Dodge.hazards, 1, -1 do
+        if Dodge.hazards[index].u == u then table.remove(Dodge.hazards, index) end
+    end
+end
+
 -- The Wyrm ------------------------------------------------------
 
 local W = type(Ritual.K) == "table" and Ritual.K or {}
@@ -16822,16 +18127,6 @@ function Dodge.slapShape(x, y, f, rx, ry, off)
 end
 
 -- A list of points { x, y } in e.p, each a circle of radius r.
-local function circles(points, radius)
-    local list = {}
-    for _, point in ipairs(type(points) == "table" and points or {}) do
-        if type(point) == "table" and num(point[1]) and num(point[2]) then
-            table.insert(list, Dodge.circle(point[1], point[2], radius))
-        end
-    end
-    return list
-end
-
 Dodge.WYRM = {
     slap = function(e)
         local x, y = num(e.x), num(e.y)
@@ -17141,7 +18436,15 @@ function Dodge.onEvent(e)
     if t ~= "gw03" and Dodge.fromPlayer(e) then return end
     Recorder.add(e)
     local kind, handler
-    if t == "gw03" then
+    local deep = type(e.uk) == "string" and string.match(e.uk, "^uw2b_(.+)$")
+    if deep and (e.k == "off" or t == "off") then
+        Dodge.off(e.u)
+        return
+    end
+    if deep and (Dodge.DEEP[deep] or DEEP_INFO[deep]) then
+        kind = "deep/" .. deep .. (deep == "warn" and ("/" .. tostring(e.shape) .. "/" .. tostring(e.sk)) or "")
+        handler = Dodge.DEEP[deep]
+    elseif t == "gw03" then
         kind = "gw03/" .. tostring(e.k)
         handler = Dodge.WYRM[e.k]
     elseif t == "sbfx" and type(e.k) == "string" then
@@ -17158,7 +18461,10 @@ function Dodge.onEvent(e)
     if handler then
         Dodge.kind = kind
         Dodge.dodged = Dodge.dodged + 1
-        handler(e)
+        Dodge.eventU = deep and e.u or nil
+        local ok, problem = pcall(handler, e)
+        Dodge.eventU = nil
+        if not ok then error(problem, 0) end
     end
 end
 
@@ -17375,6 +18681,8 @@ function Hunt.skipDef(def, why)
     Log.add("skipping " .. bossName(def) .. " for " .. CONFIG.SKIP_FOR .. " s: " .. why)
 end
 
+function Timer.skipped(def) return (Hunt.skip[def] or 0) > os.clock() end
+
 -- The target we fight, or the most useful one we can see on this map.
 function Hunt.find()
     local now, best, bestScore = os.clock(), nil, math.huge
@@ -17385,6 +18693,8 @@ function Hunt.find()
             local bossId = Rite.info and Rite.info.bossId
             if bossId ~= nil and tostring(bossId) == key then def = WYRM end
             local kind = KIND[def] or (truthyFlag(entity.boss) and "boss") or (truthyFlag(entity.mini) and "mini")
+            -- Cinderdeep Plain: its bosses throw things that look like other sea bosses (bells): not a target.
+            if kind and not Deep.own[def] and getZone() == "UW2" then kind = nil end
             local x, y = entityPosition(entity)
             if kind and wanted(kind) and x and (Hunt.skip[def] or 0) <= now then
                 local score = distanceTo(x, y) + (kind == "eye" and 500 or 0)
@@ -18207,7 +19517,8 @@ local State = { zone = nil, wasDead = false, home = nil, seenAt = os.clock() }
 local function homeZone()
     if CONFIG.MAPS == "cave" then return "CV1" end
     if CONFIG.MAPS == "reef" then return "UW1" end
-    if not State.home then State.home = getZone() == "UW1" and "UW1" or "CV1" end
+    if CONFIG.MAPS == "deep" then return Deep.open() and "UW2" or "CV1" end
+    if not State.home or not mapAllowed(State.home) then State.home = mapAllowed(getZone()) and getZone() or "CV1" end
     return State.home
 end
 
@@ -18237,24 +19548,33 @@ local LINK_STAT_IDLE = 240 -- statlock trip: nothing to fight this long, back to
 -- The big boss of both sea maps (only the allowed ones). Returns
 -- "up" (all alive or announced), "due" (all alive or past their timer: ask Leefaan)
 -- or nil, and the boss we still wait for.
+-- V2.5: two groups: cave + reef (both must be up), or two of the three Cinderdeep bosses.
 Link.checkedAt, Link.verify = -math.huge, false
 local function mainBosses()
-    local now, count, allUp, allDue, waitFor = os.clock(), 0, true, true, nil
+    local now, waitFor = os.clock(), nil
+    local groups = { sea = { count = 0, up = 0, due = 0 }, deep = { count = 0, up = 0, due = 0 } }
     for _, slot in ipairs(Timer.slots) do
         if slot.kind == "boss" and Timer.wantedSlot(slot) then
-            count = count + 1
+            local group = slot.zone == "UW2" and groups.deep or groups.sea
+            group.count = group.count + 1
             local state = Timer.state(slot)
             -- Leefaan "ready": the boss appears as soon as someone walks into its map.
             if state == "due" and slot.state == "ready" then state = "alive" end
             if (Hunt.skip[slot.def or ""] or 0) > now then state = "skipped" end
-            if state ~= "alive" and state ~= "soon" then
-                allUp = false
-                if state ~= "due" then allDue, waitFor = false, waitFor or slot end
+            if state == "alive" or state == "soon" then
+                group.up, group.due = group.up + 1, group.due + 1
+            elseif state == "due" then
+                group.due = group.due + 1
+            else
+                waitFor = waitFor or slot
             end
         end
     end
-    if count == 0 then return nil end
-    return (allUp and "up") or (allDue and "due") or nil, waitFor
+    local sea, deep = groups.sea, groups.deep
+    if sea.count == 0 and deep.count == 0 then return nil end
+    if (sea.count > 0 and sea.up == sea.count) or deep.up >= 2 then return "up", waitFor end
+    if (sea.count > 0 and sea.due == sea.count) or deep.due >= 2 then return "due", waitFor end
+    return nil, waitFor
 end
 
 -- During a trip: anything to fight right now (no waiting for timers)?
@@ -18285,12 +19605,12 @@ function Link.statWants()
     for def, info in pairs(Track.info) do
         local kind = info.kind
         if Track.fresh(info) and (kind == "boss" or kind == "mini" or kind == "roam") and SEA[info.zone or ""]
-            and (Hunt.skip[def] or 0) <= now then
+            and (info.zone ~= "UW2" or mapAllowed("UW2")) and (Hunt.skip[def] or 0) <= now then
             return true, bossName(def) .. (info.state == "warn" and " is coming" or " is up")
         end
     end
     for _, slot in ipairs(Timer.slots) do
-        if (Hunt.skip[slot.def or ""] or 0) <= now then
+        if (Hunt.skip[slot.def or ""] or 0) <= now and (slot.zone ~= "UW2" or mapAllowed("UW2")) then
             local state = Timer.state(slot)
             if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
                 return true, slot.title .. " is up"
@@ -18317,10 +19637,10 @@ function Link.wants()
     if not state then return false end
     local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead
     local fresh = Timer.updatedAt and now - Timer.updatedAt <= CONFIG.LINK_FRESH
-    if state == "up" and (fresh or not canRead) then return true, "both bosses are up" end
+    if state == "up" and (fresh or not canRead) then return true, "enough sea bosses are up" end
     if not canRead then return false end -- no Leefaan: never guess from a timer
     if now - Link.checkedAt < CONFIG.LINK_CHECK then return false end
-    return true, "both bosses should be up: checking at Leefaan"
+    return true, "enough sea bosses should be up: checking at Leefaan"
 end
 
 -- Started on its own (not a trip) and only waiting for a timer that is not near:
@@ -18364,9 +19684,10 @@ local function tripOver()
 end
 
 --==============================================================--
--- AFK FARM AT THE AURELIAN SPOT (All in One, V2.1)
--- Started from the AFK Farm page (spot AURELIAN). Stands at CONFIG.AFK_SPOT and
--- farms there. Goes out only once AFK_MIN_BOSSES bosses have spawned (alive,
+-- AFK FARM AT A SEA SPOT (All in One, V2.1; V2.5: two spots)
+-- Started from the AFK Farm page (spot AURELIAN or CINDERDEEP; Link.afk = which one).
+-- Stands at its spot (CONFIG.AFK_SPOTS) and farms there. Goes out only once `min` bosses
+-- have spawned (Aurelian 2 over both maps, Cinderdeep 1, all on its own map; alive,
 -- announced, or "ready" at Leefaan: it appears when someone walks in), fights
 -- all of them (the normal hunt), then walks back to the spot.
 --==============================================================--
@@ -18375,15 +19696,19 @@ local AfkReef = { engaged = false, atSpot = false, nudgeAt = 0 }
 
 -- Bosses up right now, and bosses whose timer ran out on the other map (maybe up:
 -- ask Leefaan). On our own map a spawn comes as an event, so no event = not up.
+function AfkReef.spot()
+    return CONFIG.AFK_SPOTS[Link.afk or ""] or CONFIG.AFK_SPOTS.aurelian
+end
+
 function AfkReef.count()
     local now, zone, up, maybe = os.clock(), getZone(), 0, 0
     for _, slot in ipairs(Timer.slots) do
-        if (slot.kind == "boss" or slot.kind == "roam") and Timer.wantedSlot(slot)
+        if Timer.wantedSlot(slot)
             and (Hunt.skip[slot.def or ""] or 0) <= now then
             local state = Timer.state(slot)
-            if state == "alive" or state == "soon" or slot.state == "ready" then
+            if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
                 up = up + 1
-            elseif state == "due" and slot.zone ~= zone then
+            elseif state == "due" and slot.kind ~= "mini" and slot.zone ~= zone then
                 maybe = maybe + 1
             end
         end
@@ -18392,7 +19717,7 @@ function AfkReef.count()
 end
 
 function AfkReef.text(up, maybe)
-    return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", CONFIG.AFK_MIN_BOSSES,
+    return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", AfkReef.spot().min,
         maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "")
 end
 
@@ -18410,30 +19735,36 @@ function AfkReef.step(zone)
                     slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil
                 end
             end
-            Log.add("AFK reef: no boss found for " .. CONFIG.AFK_OUT_IDLE .. " s, back to the spot")
+            Log.add("AFK sea spot: no boss found for " .. CONFIG.AFK_OUT_IDLE .. " s, back to the spot")
             busy = false
         end
         if busy then return false end
         AfkReef.engaged, AfkReef.atSpot = false, false
-        Log.add("AFK reef: no boss left, back to the spot")
+        Log.add("AFK sea spot: no boss left, back to the spot")
         Nav.reset()
-    elseif up >= CONFIG.AFK_MIN_BOSSES then
+    elseif up >= AfkReef.spot().min and (Link.afk ~= "cinderdeep" or zone == "UW2") then
         AfkReef.engaged = true
         Link.activeAt = now
-        Log.add("AFK reef: " .. up .. " bosses up, going")
+        Log.add("AFK sea spot: " .. up .. " bosses up, going")
         Nav.reset()
         return false
     end
 
     -- Timers: the first read, a check at Leefaan when enough bosses may be up, or a re-read.
-    local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead
-    local check = canRead and up + maybe >= CONFIG.AFK_MIN_BOSSES and now - Link.checkedAt >= CONFIG.LINK_CHECK
+    -- Cinderdeep: Rhea on the same map, and after that the Boss events; never a trip to Town.
+    local deep = Link.afk == "cinderdeep"
+    if deep and Timer.wantRhea() then
+        AfkReef.atSpot = false
+        if Timer.rhea() then return true end
+    end
+    local canRead = CONFIG.READ_TIMERS and not Timer.giveUpRead and not deep
+    local check = canRead and up + maybe >= AfkReef.spot().min and now - Link.checkedAt >= CONFIG.LINK_CHECK
     if canRead and (not Timer.updatedAt or check or Timer.wantRead()) then
         if zone == "Town" then
             if Travel.readTimers() then return true end
             Link.checkedAt = os.clock()
             local nowUp = AfkReef.count()
-            Log.add("AFK reef: timers read, " .. nowUp .. " bosses up")
+            Log.add("AFK sea spot: timers read, " .. nowUp .. " bosses up")
         else
             AfkReef.atSpot = false
             Travel.waystone()
@@ -18442,10 +19773,16 @@ function AfkReef.step(zone)
         end
     end
 
-    local spot = CONFIG.AFK_SPOT
+    local spot = AfkReef.spot()
+    if deep and not Deep.open() then
+        releaseKeys()
+        setStatus("Level too low", "Cinderdeep Plain needs Lv " .. CONFIG.DEEP_LEVEL .. ".")
+        task.wait(1)
+        return true
+    end
     if zone ~= spot.zone then
         AfkReef.atSpot = false
-        if not Travel.to(spot.zone) then setStatus("Going to the AFK spot", "Aurelian Reef. " .. AfkReef.text(up, maybe)) end
+        if not Travel.to(spot.zone) then setStatus("Going to the AFK spot", (MAP_NAMES[spot.zone] or spot.zone) .. ". " .. AfkReef.text(up, maybe)) end
         return true
     end
     local distance = distanceTo(spot.x, spot.y)
@@ -18460,7 +19797,7 @@ function AfkReef.step(zone)
         return true
     end
     releaseKeys()
-    setStatus("AFK farming (Aurelian)", AfkReef.text(up, maybe))
+    setStatus("AFK farming (" .. spot.name .. ")", AfkReef.text(up, maybe))
     if now - AfkReef.nudgeAt >= CONFIG.AFK_NUDGE then
         AfkReef.nudgeAt = now
         moveToward(100, 0)
@@ -18641,7 +19978,8 @@ local function step()
         Shelter.zones, Escape.untilAt, Reflect.untilAt, Retreat.on = {}, 0, 0, false
         Nav.reset()
         Dig.current, Dig.target = nil, nil
-        Travel.refused = 0
+        Travel.refused, Travel.wayKey = 0, nil
+        if zone == "UW2" then Timer.rheaTries = 0 end
         State.seenAt = os.clock()
     end
 
@@ -18706,22 +20044,22 @@ local function step()
             Link.verify = false
         else
             Travel.waystone()
-            setStatus("Going to Town", "Asking Leefaan if both sea bosses are up.")
+            setStatus("Going to Town", "Asking Leefaan if the sea bosses are up.")
             return
         end
         if not Link.verify and not ritual then
             Link.checkedAt = os.clock()
             local state, waitFor = mainBosses()
             if state == "up" then
-                Log.add("both sea bosses are up: going")
+                Log.add("enough sea bosses are up: going")
             else
                 local left = waitFor and waitFor.readyAt and math.max(0, waitFor.readyAt - os.clock())
-                Log.add("not both sea bosses up yet" .. (waitFor and (": " .. waitFor.title .. " "
+                Log.add("not enough sea bosses up yet" .. (waitFor and (": " .. waitFor.title .. " "
                     .. Timer.state(waitFor) .. (left and string.format(" (%d s)", left) or "")) or "")
                     .. ", back to the AFK Farm")
                 Link.done = true
                 releaseKeys()
-                setStatus("Trip done", "Not both bosses up yet. Going back to the AFK Farm.")
+                setStatus("Trip done", "Not enough bosses up yet. Going back to the AFK Farm.")
                 task.wait(0.3)
                 return
             end
@@ -18730,6 +20068,9 @@ local function step()
 
     if tripOver() then return end
     if Link.afk and AfkReef.step(zone) then return end
+
+    -- On Cinderdeep Plain: Rhea tells the times of its bosses (once; then the events do).
+    if mapAllowed("UW2") and Timer.wantRhea() and not freshBoss() and Timer.rhea() then return end
 
     -- The boss timers are only told in Town.
     if Timer.wantRead() then
@@ -18807,7 +20148,7 @@ local function step()
         else
             text = slot.title .. (state == "alive" and " is up, looking for it." or " should come any moment.")
         end
-        local spot = Spots.next(zone)
+        local spot = not slot.only and Spots.next(zone)
         if spot and state ~= "waiting" then
             setStatus("Patrolling", text)
             if Nav.go(spot.x, spot.y, 80) then Spots.visited[spot.key] = now end
@@ -18815,7 +20156,7 @@ local function step()
         end
         -- Wait where it showed up before (the middle of the map when unknown).
         local map = World.map
-        local at = Spots.forKind(zone, slot.kind)
+        local at = Spots.forSlot(slot)
         local x, y = at and at.x or (map.w or 1536) / 2, at and at.y or (map.h or 1536) / 2
         if state == "waiting" then Link.waitAt = now end
         setStatus(state == "waiting" and "Waiting for the timer" or "Waiting for a boss",
@@ -18825,8 +20166,8 @@ local function step()
     end
 
     -- No timers known: patrol learned spots, then switch maps.
-    if CONFIG.MAPS == "both" and now - State.seenAt > CONFIG.SWITCH_MAP then
-        State.home = zone == "CV1" and "UW1" or "CV1"
+    if (CONFIG.MAPS == "both" or CONFIG.MAPS == "all") and now - State.seenAt > CONFIG.SWITCH_MAP then
+        State.home = zone == "CV1" and "UW1" or (zone == "UW1" and mapAllowed("UW2") and "UW2") or "CV1"
         State.seenAt = now
         Log.add("nothing on " .. zone .. " for " .. CONFIG.SWITCH_MAP .. " s, going to " .. State.home)
     end
@@ -18860,7 +20201,7 @@ local function stopFarm()
 end
 
 -- trip: started by the All in One from the AFK Farm; it ends by itself (Link.done).
--- trip == "afk": the AFK Farm at the Aurelian spot (runs until stopped).
+-- trip == "afk" / "afkdeep": the AFK Farm at the Aurelian / Cinderdeep spot (runs until stopped).
 local function startFarm(trip)
     if running then return end
     if Hooks.claim then Hooks.claim("rahu") end
@@ -18871,7 +20212,7 @@ local function startFarm(trip)
     Timer.giveUpRead, Travel.npcAt = false, nil
     Link.trip, Link.done, Link.activeAt, Link.reason = trip == true or trip == "stat", false, os.clock(), nil
     Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
-    Link.afk = trip == "afk"
+    Link.afk = (trip == "afk" and "aurelian") or (trip == "afkdeep" and "cinderdeep") or false
     AfkReef.engaged, AfkReef.atSpot = false, false
     Link.waitAt, Link.verify = nil, trip == true
     Rite.searchAt, Rite.askAt = nil, -math.huge
@@ -18879,7 +20220,7 @@ local function startFarm(trip)
     Nav.reset()
     Hunt.startedAt = Hunt.startedAt or os.clock()
     Log.add("start at " .. place() .. " level " .. level() .. " maps " .. CONFIG.MAPS .. " ritual " .. CONFIG.RITUAL
-        .. (Link.trip and " (trip from the AFK Farm)" or "") .. (Link.afk and " (AFK Farm at the Aurelian spot)" or ""))
+        .. (Link.trip and " (trip from the AFK Farm)" or "") .. (Link.afk and (" (AFK Farm at the " .. AfkReef.spot().name .. " spot)") or ""))
 
     task.spawn(function()
         while running and session == mySession do
@@ -18930,7 +20271,7 @@ local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ROW = 38
 local SWITCHES = Link.full and 11 or 10
-local TIMER_HEIGHT = 28 + 5 * 18 + 6
+local TIMER_HEIGHT = 28 + #Timer.slots * 18 + 6
 local SWITCH_TOP = 178 + TIMER_HEIGHT + 8
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 100 + 8 + TIMER_HEIGHT + 8 + ROW * SWITCHES + 42 + 10
 
@@ -19107,9 +20448,11 @@ local function switchRow(index, label, values, get, set)
 end
 
 switchRow(1, "Maps", {
-    { value = "both", text = "BOTH", color = THEME.green },
+    { value = "all", text = "ALL", color = THEME.green },
+    { value = "both", text = "CAVE+REEF", color = THEME.gold },
     { value = "cave", text = "CAVE", color = THEME.gold },
     { value = "reef", text = "REEF", color = THEME.gold },
+    { value = "deep", text = "CINDERDEEP", color = THEME.gold },
 }, function() return CONFIG.MAPS end, function(v) CONFIG.MAPS, State.home = v, nil end)
 
 local onOff = {
@@ -19235,8 +20578,8 @@ local function updateDisplay()
     UI.ritual.Text = ritualText
     UI.ritual.TextColor3 = ritualReady and THEME.green or THEME.gold
     local graded = Dig.perf + Dig.good + Dig.miss
-    UI.spots.Text = string.format("Mined %d rocks, %d ore%s  |  boss spots: cave %d, reef %d", Dig.rocks, Dig.ores,
-        graded > 0 and string.format(" (%.0f%% perfect)", Dig.perf / graded * 100) or "", #Spots.list.CV1, #Spots.list.UW1)
+    UI.spots.Text = string.format("Mined %d rocks, %d ore%s  |  boss spots: cave %d, reef %d, deep %d", Dig.rocks, Dig.ores,
+        graded > 0 and string.format(" (%.0f%% perfect)", Dig.perf / graded * 100) or "", #Spots.list.CV1, #Spots.list.UW1, #Spots.list.UW2)
 
     if Timer.updatedAt then
         local age = math.floor(os.clock() - Timer.updatedAt)
@@ -19264,7 +20607,7 @@ local function updateDisplay()
         else
             text, color = "Unknown", THEME.muted
         end
-        slot.label.Text = slot.def and (slot.title .. ": " .. bossName(slot.def)) or slot.title
+        slot.label.Text = slot.def and not slot.only and (slot.title .. ": " .. bossName(slot.def)) or slot.title
         slot.value.Text, slot.value.TextColor3 = text, color
     end
 end
@@ -19301,7 +20644,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Rahu V1.2 module loaded")
+print("[Pixel Empire] Auto Rahu V1.3 module loaded")
 
 return {
     start = function() startFarm() end,
@@ -19512,6 +20855,7 @@ end
 function Log.add(text)
     if #Log.lines >= 4000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Mine", text) end
     Log.changed = true
 end
 
@@ -19925,11 +21269,11 @@ end
 
 local Travel = { requestAt = 0, refused = 0 }
 
-function Travel.request(name, kind)
+function Travel.request(name, kind, data)
     if os.clock() - Travel.requestAt < 2.5 then return end
     Travel.requestAt = os.clock()
     local from = place()
-    local ok, accepted, answer = pcall(Store[kind or "request"], name)
+    local ok, accepted, answer = pcall(Store[kind or "request"], name, data)
     Log.add(string.format("%s at %s: %s %s", name, from, tostring(ok and accepted),
         Log.describe(ok and answer or accepted)))
     if not (ok and accepted) then
@@ -20100,6 +21444,18 @@ function Travel.portGaveUp()
     return Travel.portEscape()
 end
 
+-- The nearest Waystone of this map (Cinderdeep Plain has two).
+function Travel.stone()
+    local best, bestDistance = World.map.waystone, math.huge
+    for _, stone in ipairs(type(World.map.waystones) == "table" and World.map.waystones or {}) do
+        if type(stone) == "table" and tonumber(stone[1]) then
+            local distance = distanceTo(stone[1], stone[2])
+            if distance < bestDistance then best, bestDistance = stone, distance end
+        end
+    end
+    return best
+end
+
 function Travel.waystone()
     if getZone() == "RPT" then
         if Travel.portGaveUp() then
@@ -20116,11 +21472,11 @@ function Travel.waystone()
         Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then Travel.request("fountainGo", "act", { zone = "Town" }) else Travel.request("waystoneTown") end
         end
         return
     end
-    local stone = World.map.waystone
+    local stone = Travel.stone()
     if type(stone) ~= "table" then
         releaseKeys()
         setStatus("Cannot travel from here", "Go to Town, the Roman Port or the cave first.")
@@ -20178,23 +21534,20 @@ function Travel.statRead(zone)
     return true
 end
 
--- The Town fountain to the Roman Port (Shared.Config.RomanPort, the game's own panel):
--- "free" after the offering at the Roman Port fountain (RpOpen / data.rpOpen), "paid"
--- (RETURN_COST, 50,000 gold a trip, the same rpGo) once the Roman Port was visited.
--- Returns the way, or nil and why not.
-local PORT_FEE = 50000
-pcall(function() PORT_FEE = tonumber(require(Shared.Config.RomanPort).RETURN_COST) or PORT_FEE end)
-function Travel.portWarp()
-    local data = type(Store.data) == "table" and Store.data or {}
-    if Player:GetAttribute("RpOpen") == true or data.rpOpen == true then return "free" end
-    if not (type(data.regions) == "table" and data.regions.RPT == true) then
-        return nil, "the Roman Port was never visited: walk there once from the south"
-    end
-    if (tonumber(data.gold) or 0) < PORT_FEE then
-        return nil, string.format("not enough gold for the paid warp (%d)", PORT_FEE)
-    end
-    return "paid"
+-- Fountain Teleport (patch 2026-12-27): the fountains of Town and the Roman Port go to every
+-- map our level allows, free: act "fountainGo" { zone } (Shared.Config.FountainWarp). The old
+-- rpGo / rpBack (and the 50,000 gold) are gone. Returns "free", or nil and why not.
+Travel.warp = nil
+pcall(function() Travel.warp = require(Shared.Config.FountainWarp) end)
+function Travel.fountain(target)
+    if type(Travel.warp) ~= "table" then return nil, "the game has no Fountain Teleport" end
+    local ok, need = pcall(Travel.warp.need, target)
+    if not ok or not need then return nil, "the fountain does not go to " .. tostring(target) end
+    local fine, open = pcall(Travel.warp.open, target, Store.data)
+    if not fine or not open then return nil, tostring(target) .. " needs Lv " .. tostring(need) end
+    return "free"
 end
+function Travel.portWarp() return Travel.fountain("RPT") end
 
 -- One step towards the cave. Returns true when we are there.
 function Travel.toCave()
@@ -20202,19 +21555,20 @@ function Travel.toCave()
     if zone == CONFIG.CAVE then return true end
 
     if zone == "Town" then
+        -- The fountain goes straight to the cave; refused 3 times: "last map", or Nerio's way.
         local back = Player:GetAttribute("WsReturn")
-        local direct = type(back) == "string" and baseZone(back) == CONFIG.CAVE and Travel.refused < 3
-        local way, why = Travel.portWarp()
-        if not direct and not way then
+        local last = type(back) == "string" and baseZone(back) == CONFIG.CAVE
+        local way, why = Travel.fountain(CONFIG.CAVE)
+        local go = CONFIG.CAVE
+        if not way or Travel.refused >= 3 then go = not last and Travel.fountain("RPT") and "RPT" or nil end
+        if not go and not last then
             releaseKeys()
-            setStatus("Cannot travel", "Fountain to the Roman Port: " .. tostring(why) .. ".")
+            setStatus("Cannot travel", "Fountain: " .. tostring(why or "refused") .. ".")
             return false
         end
-        setStatus("Going to the cave", direct and "Fountain: back to the cave Waystone."
-            or (way == "paid" and ("Fountain: to the Roman Port (pays " .. PORT_FEE .. " gold).")
-            or "Fountain: to the Roman Port."))
+        setStatus("Going to the cave", go == "RPT" and "Fountain: to the Roman Port." or "Fountain: to the cave.")
         if Nav.go(CONFIG.FOUNTAIN.x, CONFIG.FOUNTAIN.y, CONFIG.FOUNTAIN.reach) then
-            Travel.request(direct and "wsReturn" or "rpGo")
+            if go then Travel.request("fountainGo", "act", { zone = go }) else Travel.request("wsReturn", "act") end
         end
         return false
     end
@@ -21159,7 +22513,7 @@ task.spawn(function()
 end)
 
 Hooks.statDanger = function() return CONFIG.STATLOCK and CONFIG.STAT_DANGER end
-print("[Pixel Empire] Auto Mine V1.6 module loaded")
+print("[Pixel Empire] Auto Mine V1.7 module loaded")
 
 return {
     ores = function() return Mine.ores end,
@@ -22861,6 +24215,7 @@ end
 function Log.add(text)
     if #Log.lines >= 3000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Craft", text) end
     Log.changed = true
 end
 
@@ -25411,6 +26766,7 @@ end
 function Log.add(text)
     if #Log.lines >= 3000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Smelt", text) end
     Log.changed = true
 end
 
@@ -26278,6 +27634,7 @@ end
 function Log.add(text)
     if #Log.lines >= 3000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Shop", text) end
     Log.changed = true
 end
 
@@ -27434,7 +28791,13 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.4
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.6
+-- V1.6: Rune hunt (switch): digs for Cave Runes = the most blocks on the floor with the best rune
+--       chances. Boss gate: on floor 7, once the gem gate is found and enough players and Gold FAAN
+--       are there, everybody goes in, calls the boss, dodges, and takes the door to floors 8-10.
+--       Never called alone. Boss lost once = no more Gold FAAN into it until the Mine resets.
+-- V1.5 (patch 2026-12-27): stays on floors 1-7. The game counts 10 floors now, but floor 8 only
+--       opens after a boss that needs at least 2 players (gem gate on floor 7).
 -- V1.4: Focus sets (chosen on the website, page Mine; none = the pickaxe uses everything as
 --       before). For each chosen outfit of Flint's Forge the pickaxe keeps what the outfit
 --       still needs: its own ores plus the forge ores of the cores still missing (a GOD outfit
@@ -27528,6 +28891,12 @@ pcall(function() CaveFast = Net.unreliable("MineCaveU") end)
 local CONFIG = {
     AUTO = true,               -- upgrade the pickaxe by itself
     FLOOR = 0,                 -- 0 = AUTO, 1-7 = always this floor
+    TOP = math.min(MC.FLOORS or 7, 7), -- the deepest floor without the boss gate
+    RUNE = false,              -- Rune hunt (V1.6)
+    GATE = 3,                  -- Boss gate: 0 = off, -1 = only the free boss, 3+ = pay with this many Gold FAAN in the bag
+    PEOPLE = 4,                -- players on floor 7 / in the boss room before the boss is called
+    ROOM_WAIT = 240,           -- nobody called the boss for this long: back to digging
+    BOSS_RANGE = 100,          -- distance kept from the Mine boss
     USE_RARE = false,          -- permission: element ore CVE1_* (ore tier 2)
     USE_EPIC = false,          -- permission: element ore CVE2_* (ore tier 3)
     FOCUS = {},                -- focus sets (website): outfit set ids whose ores the pickaxe keeps
@@ -27577,7 +28946,7 @@ local BAND_NAMES = { "Common", "Uncommon", "Rare", "Epic", "Legendary" }
 
 local Settings = { file = "pe_minecave_" .. Player.UserId .. ".json",
     keys = { auto = "AUTO", rare = "USE_RARE", epic = "USE_EPIC", blast = "BLAST", speed = "SPEED", pets = "PETS",
-        chest = "CHEST" } }
+        chest = "CHEST", rune = "RUNE" } }
 
 -- A list of outfit set ids ("D06", ...) from a saved file or the website: only short names.
 function Settings.focusList(value)
@@ -27599,13 +28968,15 @@ function Settings.load()
         for key, name in pairs(Settings.keys) do
             if type(saved[key]) == "boolean" then CONFIG[name] = saved[key] end
         end
-        if tonumber(saved.floor) then CONFIG.FLOOR = math.clamp(math.floor(tonumber(saved.floor)), 0, MC.FLOORS) end
+        if tonumber(saved.floor) then CONFIG.FLOOR = math.clamp(math.floor(tonumber(saved.floor)), 0, MC.FLOORS or 7) end
+        if tonumber(saved.gate) then CONFIG.GATE = math.clamp(math.floor(tonumber(saved.gate)), -1, 50) end
+        if tonumber(saved.people) then CONFIG.PEOPLE = math.clamp(math.floor(tonumber(saved.people)), 2, 20) end
         CONFIG.FOCUS = Settings.focusList(saved.focus) or CONFIG.FOCUS
     end)
 end
 
 function Settings.table()
-    local out = { floor = CONFIG.FLOOR, focus = CONFIG.FOCUS }
+    local out = { floor = CONFIG.FLOOR, focus = CONFIG.FOCUS, gate = CONFIG.GATE, people = CONFIG.PEOPLE }
     for key, name in pairs(Settings.keys) do out[key] = CONFIG[name] end
     return out
 end
@@ -27641,6 +29012,7 @@ end
 function Log.add(text)
     if #Log.lines >= 4000 then table.remove(Log.lines, 1) end
     table.insert(Log.lines, string.format("[%8.1f] %s", os.clock() - Log.startedAt, text))
+    if Hooks.log then pcall(Hooks.log, "Mine cave", text) end
     Log.changed = true
 end
 
@@ -28050,11 +29422,11 @@ end
 
 local Travel = { requestAt = 0, refused = 0 }
 
-function Travel.request(name, kind)
+function Travel.request(name, kind, data)
     if os.clock() - Travel.requestAt < 2.5 then return end
     Travel.requestAt = os.clock()
     local from = place()
-    local ok, accepted, answer = pcall(Store[kind or "request"], name)
+    local ok, accepted, answer = pcall(Store[kind or "request"], name, data)
     Log.add(string.format("%s at %s: %s %s", name, from, tostring(ok and accepted),
         Log.describe(ok and answer or accepted)))
     if not (ok and accepted) then
@@ -28208,6 +29580,18 @@ function Travel.portGaveUp()
     return Travel.portEscape()
 end
 
+-- The nearest Waystone of this map (Cinderdeep Plain has two).
+function Travel.stone()
+    local best, bestDistance = World.map.waystone, math.huge
+    for _, stone in ipairs(type(World.map.waystones) == "table" and World.map.waystones or {}) do
+        if type(stone) == "table" and tonumber(stone[1]) then
+            local distance = distanceTo(stone[1], stone[2])
+            if distance < bestDistance then best, bestDistance = stone, distance end
+        end
+    end
+    return best
+end
+
 function Travel.waystone()
     if getZone() == "RPT" then
         if Travel.portGaveUp() then
@@ -28224,11 +29608,11 @@ function Travel.waystone()
         Travel.portSince = Travel.portSince or os.clock()
         if os.clock() - Travel.requestAt >= 2.5 then
             Travel.portTry = (Travel.portTry or 0) + 1
-            if Travel.portTry % 4 ~= 0 then Travel.request("rpBack", "act") else Travel.request("waystoneTown") end
+            if Travel.portTry % 4 ~= 0 then Travel.request("fountainGo", "act", { zone = "Town" }) else Travel.request("waystoneTown") end
         end
         return
     end
-    local stone = World.map.waystone
+    local stone = Travel.stone()
     if type(stone) ~= "table" then
         releaseKeys()
         setStatus("Cannot travel from here", "Go to Town first.")
@@ -29079,7 +30463,7 @@ end
 -- WHERE TO DIG
 --==============================================================--
 
-local Cave, Chest -- filled in further down (CHEST FOCUS, ONE STEP IN THE MINE)
+local Cave, Chest, Gate -- filled in further down (CHEST FOCUS, ONE STEP IN THE MINE)
 local Plan = { current = nil, skip = {}, empty = {}, goal = nil, goalAt = -math.huge }
 
 -- What one ore of each band is worth to us now: more when the next upgrade misses it.
@@ -29160,6 +30544,13 @@ function Plan.search(options)
     local function worthOf(c)
         local spec = S.spec[c]
         local ring = worth[Grid.ring(c)]
+        if options.rune then -- every block counts the same; ore the pickaxe misses a little more
+            if spec and spec.kind == "brittle" then return 0.01, false end
+            for _, need in ipairs(needs) do
+                if spec and spec.id and need.ids[spec.id] and not need.any then return 3, false end
+            end
+            return 1, false
+        end
         if not spec then return ring.plain, false end
         if (spec.st or 0) < 2 then return ring.ore * (options.chests and 60 or 1.5), true end -- a spark: something is there
         if spec.kind == "chest" then return ring.ore * (options.chests and 400 or 8), true end -- 3-5 ores, one band higher
@@ -29383,8 +30774,9 @@ function Plan.floorOk(floor) return Plan.empty[floor] ~= (Grid.S and Grid.S.epoc
 function Plan.floor()
     local S = Grid.S
     if CONFIG.FLOOR > 0 then
-        for floor = CONFIG.FLOOR, 1, -1 do if Plan.floorOk(floor) then return floor end end
-        return CONFIG.FLOOR
+        local wish = math.min(CONFIG.FLOOR, Gate.top()) -- 8-10: floor 7 until the gate was passed
+        for floor = wish, 1, -1 do if Plan.floorOk(floor) then return floor end end
+        return wish
     end
     -- Chest focus: floor 7 until all of it has been looked at in this reset.
     if CONFIG.CHEST and Chest.wanted() then
@@ -29392,11 +30784,17 @@ function Plan.floor()
         Plan.why = "Chest focus: floor 7 chests (Divine Core)."
         return CONFIG.CHEST_FLOOR
     end
+    if CONFIG.RUNE then
+        local goal = Gate.floor()
+        if goal ~= Plan.goal then Log.add("rune hunt: floor " .. goal) end
+        Plan.goal, Plan.goalAt = goal, -math.huge
+        return goal
+    end
     -- Once: open every floor. After that the lift goes to floor 7 and stairs up lead to 6, 5, 4.
-    if CONFIG.RUSH > 0 and (S.deep or 1) < MC.FLOORS and S.f < MC.FLOORS and Pickaxes.tierOf(Pick.worn().id) >= CONFIG.RUSH then
-        Plan.goal, Plan.goalAt = MC.FLOORS, -math.huge
+    if CONFIG.RUSH > 0 and (S.deep or 1) < CONFIG.TOP and S.f < CONFIG.TOP and Pickaxes.tierOf(Pick.worn().id) >= CONFIG.RUSH then
+        Plan.goal, Plan.goalAt = CONFIG.TOP, -math.huge
         Plan.why = "AUTO: opening the floors down to 7, once."
-        return MC.FLOORS
+        return CONFIG.TOP
     end
     local known = next(S.stairs) ~= nil
     local plus = Pick.signature() .. S.f .. tostring(known) -- think again when stairs show up
@@ -29407,7 +30805,7 @@ function Plan.floor()
     local rec, needs = Pick.worn(), Pick.needs()
     local _, count = Crew.place()
     local best, bestTime
-    for floor = 1, MC.FLOORS do
+    for floor = 1, CONFIG.TOP do
         if Plan.floorOk(floor) then
             local seconds = #needs > 0 and Plan.floorTime(floor, needs, rec, count) or 0
             local deep = math.max(S.deep or 1, S.f)
@@ -29422,7 +30820,7 @@ function Plan.floor()
             if seconds < math.huge and (not bestTime or seconds < bestTime) then best, bestTime = floor, seconds end
         end
     end
-    best = best or MC.FLOORS
+    best = best or CONFIG.TOP
     local nextStep = Pick.view().to
     Plan.why = #needs > 0 and nextStep and string.format("AUTO: floor %d is the fastest for the ore of %s.", best, nextStep)
         or "AUTO: nothing is missing, going deep."
@@ -29890,7 +31288,11 @@ function Cave.dig(stairs)
     if not plan then
         local needs = Pick.needs()
         local weights = Plan.weights(needs)
-        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = Plan.ringWorth(S.f, weights, stairs),
+        local worth = Plan.ringWorth(S.f, weights, stairs)
+        if CONFIG.RUNE and not stairs then
+            for ring = 0, 5 do worth[ring] = { plain = 1, ore = 1 } end
+        end
+        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = worth, rune = CONFIG.RUNE and not stairs,
             chests = CONFIG.CHEST and S.f == CONFIG.CHEST_FLOOR and not stairs })
         Plan.current = plan
         if not plan then
@@ -29911,7 +31313,7 @@ function Cave.dig(stairs)
     setStatus((stairs and "Looking for stairs on " or "Mining on ") .. floorName(S.f),
         string.format("%s, about %.0f s of work.", plan.what == "rock" and "Rock" or plan.what == "blast rock" and "Blast rock"
             or "A find: " .. plan.what, plan.seconds)
-        .. (CONFIG.FLOOR == 0 and Plan.why and (" " .. Plan.why) or ""))
+        .. (CONFIG.RUNE and Gate.note and (" " .. Gate.note) or CONFIG.FLOOR == 0 and Plan.why and (" " .. Plan.why) or ""))
     local result = Cave.work(plan)
     if result == "blocked" then
         Plan.skip[plan.first or plan.target] = os.clock() + 120
@@ -29931,6 +31333,10 @@ function Cave.down(goal)
             local wanted = Cave.liftFull and S.deep or math.min(goal, S.deep)
             if wanted < S.deep and Cave.tries >= 2 then Cave.liftFull = true end
             Cave.go({ k = "lift", f = wanted })
+            if wanted >= 8 and Cave.tries >= 6 then -- the round is over: the gate again
+                Gate.noLift, Cave.tries = S.epoch, 0
+                Log.add("the lift does not go to floor " .. wanted)
+            end
         end
         return
     end
@@ -29977,6 +31383,426 @@ function Cave.leave()
     if Walk.to(exit, 10) then Travel.gateGo(MC.HOME) end
 end
 
+local State = { zone = nil, wasDead = false, visited = false, exitOnly = false }
+
+--==============================================================--
+-- RUNE HUNT AND THE BOSS GATE (V1.6)
+-- Cave Runes come from digging. Chance per roll (Config.CaveRunes, in %): Rare / Legendary on
+-- every floor, Mythic and GOD only on floors 8-10. Floor 8 opens in the Summoning Cavern: the
+-- gem gate somewhere on floor 7, a boss (first one of a round free, then 3 Gold FAAN), then the
+-- door at the top. Remote event "MineBoss": t = "room" (the state), "fx" (attacks).
+--==============================================================--
+
+Gate = { state = nil, at = 0, hazards = {}, seen = {}, askedAt = -math.huge, coolUntil = 0, runes = {}, runeCount = 0, kills = 0 }
+pcall(function() Gate.cfg = require(Shared.Config.MineBoss) end)
+pcall(function() Gate.shapes = require(Shared.MineBossShapes) end)
+pcall(function() Gate.runeCfg = require(Shared.Config.CaveRunes) end)
+Gate.zone = type(Gate.cfg) == "table" and Gate.cfg.ZONE or "MCB"
+Gate.worth = { Rare = 1, Legendary = 2.5, Mythic = 10, GOD = 40 }
+
+function Gate.epoch() return MC.epochAt(workspace:GetServerTimeNow()) end
+
+-- The deepest floor we can be on now: 7 until the door to floor 8 was used in this round.
+function Gate.top()
+    local S = Grid.S
+    local deep = S and math.max(S.deep or 1, S.f) or 1
+    if deep >= 8 and Gate.noLift ~= (S and S.epoch) then return MC.FLOORS end
+    return S and S.f >= 8 and MC.FLOORS or CONFIG.TOP
+end
+
+-- Worth of one second of digging on a floor, for runes.
+function Gate.score(floor, rec)
+    local cfg, chance = MC.floorCfg(floor), 0
+    for rarity, worth in pairs(Gate.worth) do
+        local ok, value = pcall(Gate.runeCfg.chance, floor, rarity)
+        chance = chance + (ok and tonumber(value) or 0) * worth
+    end
+    local dirt = cfg.dirt[4]
+    local seconds = dirt * Grid.secondsFor(MC.blockHp(floor, MAT.DIRT), rec)
+        + (1 - dirt) * Grid.secondsFor(MC.blockHp(floor, MAT.STONE), rec) + 0.4
+    return chance / seconds
+end
+
+-- Rune hunt: which floor? Deep floors once they are open, floor 7 while we look for the gate.
+function Gate.floor()
+    local S, rec, top = Grid.S, Pick.worn(), Gate.top()
+    if top <= CONFIG.TOP and CONFIG.GATE ~= 0 and Plan.floorOk(CONFIG.TOP) then
+        Plan.why = "Rune hunt: floor 7, the gem gate is here."
+        return CONFIG.TOP
+    end
+    local best, bestScore = S.f, S.f <= top and Plan.floorOk(S.f) and Gate.score(S.f, rec) * 1.15 or 0
+    for floor = 1, top do
+        if Plan.floorOk(floor) then
+            local score = Gate.score(floor, rec)
+            if score > bestScore then best, bestScore = floor, score end
+        end
+    end
+    Plan.why = "Rune hunt: the most runes per hour."
+    return best
+end
+
+function Gate.seals() return Pick.have(Gate.cfg.COIN.id) end
+
+function Gate.left()
+    local state = Gate.state
+    return state and tonumber(state.left) and state.left - (os.clock() - Gate.at) or nil
+end
+
+-- Our people for the boss: on floor 7 now, or there in the last 5 minutes and still in the
+-- server without a floor (= in the boss room). Returns all, in the room.
+function Gate.people()
+    local S, now, all, gone = Grid.S, os.clock(), 1, 0
+    if getZone() == Gate.zone then
+        local here = 1 + #Crew.others()
+        return here, here
+    end
+    for _, player in ipairs(Players:GetPlayers()) do
+        local id = player.UserId
+        if id ~= Player.UserId then
+            local floor = S and S.mates and S.mates[id]
+            if floor == 7 then
+                Gate.seen[id] = now
+                all = all + 1
+            elseif floor == nil and Gate.seen[id] and now - Gate.seen[id] < 300 then
+                all, gone = all + 1, gone + 1
+            end
+        end
+    end
+    return all, gone
+end
+
+-- Enough stock to call a boss ourselves?
+function Gate.canPay() return CONFIG.GATE >= Gate.cfg.COIN.need and Gate.seals() >= CONFIG.GATE end
+
+function Gate.position()
+    local gate = Gate.state and Gate.state.gate
+    if gate then return gate.x, gate.y end
+    local x, y -- found before this script was started: the game knows it
+    pcall(function() x, y = require(Client:WaitForChild("MineBoss", 2)).gateAt() end)
+    return x, y
+end
+
+-- On floor 7: go through the gate now? Returns the reason or nil.
+function Gate.want()
+    if CONFIG.GATE == 0 or not Gate.cfg or not Gate.cfg.ON or Gate.top() > CONFIG.TOP then return nil end
+    local all, gone = Gate.people()
+    if not Gate.position() then return nil end
+    local state, now = Gate.state or {}, os.clock()
+    if (tonumber(state.kills) or 0) > 0 then return "the way to floor 8 is open" end
+    if now < Gate.coolUntil or Gate.lostEpoch == Gate.epoch() then return nil end
+    if state.st == "FIGHT" or state.st == "ARRIVE" then return "helping against the boss" end
+    local left = Gate.left()
+    if left and left < 120 then return nil end
+    if all < CONFIG.PEOPLE then
+        Gate.note = string.format("Gate found. %d of %d players on floor 7.", all, CONFIG.PEOPLE)
+        return nil
+    end
+    if state.free or gone > 0 or (tonumber(state.n) or 0) > 0 or Gate.canPay() then return "everybody is here" end
+    Gate.note = CONFIG.GATE < 0 and "Gate found, the free boss is used up."
+        or string.format("Gate found. %d of %d Gold FAAN.", Gate.seals(), CONFIG.GATE)
+    return nil
+end
+
+function Gate.ask(name, data)
+    if os.clock() - Gate.askedAt < 1.5 then return nil end
+    Gate.askedAt = os.clock()
+    local ok, done, answer = pcall(Store.request, name, data or {})
+    Log.add(string.format("%s %s: %s %s", name, Log.describe(data or {}), tostring(ok and done), Log.describe(ok and answer or done)))
+    return ok and done and true or false, answer
+end
+
+-- On floor 7. True while busy with the way to the gate.
+function Gate.step()
+    Gate.note = nil
+    local why = Gate.want()
+    if not why then return false end
+    local x, y = Gate.position()
+    if Gate.why ~= why then
+        Gate.why = why
+        Log.add("to the gem gate: " .. why .. " (" .. Log.describe(Gate.state) .. ")")
+    end
+    setStatus("To the gem gate", string.format("%.0f away: %s.", distanceTo(x, y), why))
+    if distanceTo(x, y) <= (Gate.cfg.GATE.reach or 40) - 5 then
+        Dig.path = nil
+        Walk.stop()
+        if Gate.ask("mbEnter") == false then
+            Gate.refused = (Gate.refused or 0) + 1
+            if Gate.refused >= 6 then Gate.refused, Gate.coolUntil = 0, os.clock() + 300 end
+        end
+        return true
+    end
+    local cell = Grid.at(x, y)
+    if not cell then return false end
+    if Plan.current and Plan.current.target ~= cell then Plan.current = nil end
+    if Walk.to(cell, 20) == nil and not Cave.route(cell) then
+        Gate.coolUntil = os.clock() + 60
+        return false
+    end
+    if not Plan.current then Dig.path = nil end
+    return true
+end
+
+-- The attacks -----------------------------------------------------
+
+function Gate.onWarn(e)
+    local now, delay = os.clock(), tonumber(e.d) or 1
+    for _, packed in ipairs(type(e.l) == "table" and e.l or {}) do
+        local s, raw = Gate.shapes.unpack(packed), Gate.shapes.unpack(packed)
+        -- A little larger than drawn: our body and the lag.
+        s.rx, s.ry, s.w, s.len = (s.rx or 0) + 9, (s.ry or 0) + 9, (s.w or 0) + 18, (s.len or 0) + 10
+        s.l0, s.l1 = (s.l0 or 0) - 9, (s.l1 or 0) + 9
+        if s.k == "cone" then s.deg = math.min(360, (s.deg or 90) + 14) end
+        if s.k == "wall" then s.rx, s.ry = s.rx - 9, s.ry - 9 end
+        local sweep = s.k == "lane" and tonumber(e.sw) or nil
+        table.insert(Gate.hazards, { s = s, raw = raw, land = now + delay, sw = sweep and sweep > 0 and sweep or nil,
+            to = now + delay + 0.2 + (sweep and sweep > 0 and s.l1 / sweep or 0) })
+    end
+    while #Gate.hazards > 60 do table.remove(Gate.hazards, 1) end
+end
+
+-- How many attacks hit us on this way: `walk` seconds along (dx, dy), then stand.
+function Gate.hitsOn(px, py, dx, dy, walk, speed, dash)
+    local now, hits = os.clock(), 0
+    local function at(t)
+        local moved = math.min(t, walk) * speed + (dash and 42 or 0)
+        return px + dx * moved, py + dy * moved
+    end
+    for _, h in ipairs(Gate.hazards) do
+        local land, inside, deep = h.land - now, false, false
+        if h.sw then
+            for t = math.max(0, land - 0.1), math.min(h.to - now, 3.5), 0.1 do
+                local x, y = at(t)
+                if Gate.shapes.inside(h.s, x, y)
+                    and math.abs(land + math.max(0, Gate.shapes.along(h.s, x, y)) / h.sw - t) < 0.25 then
+                    inside = true
+                    if Gate.shapes.inside(h.raw, x, y) then deep = true break end
+                end
+            end
+        else
+            for _, t in ipairs({ land - 0.12, land, land + 0.12 }) do
+                if t > -0.05 then
+                    local x, y = at(math.max(0, t))
+                    if Gate.shapes.inside(h.s, x, y) then
+                        inside = true
+                        if Gate.shapes.inside(h.raw, x, y) then deep = true break end
+                    end
+                end
+            end
+        end
+        -- Only in the margin around it: bad, but far better than standing in it.
+        if deep then hits = hits + 1 elseif inside then hits = hits + 0.25 end
+    end
+    return hits
+end
+
+-- One move in the boss room: out of the attacks, and to `range` from (gx, gy).
+function Gate.move(gx, gy, range)
+    local px, py, now = Me.x, Me.y, os.clock()
+    for index = #Gate.hazards, 1, -1 do
+        if now > Gate.hazards[index].to then table.remove(Gate.hazards, index) end
+    end
+    local data = type(Store.data) == "table" and Store.data or {}
+    local speed = tonumber(type(data.derived) == "table" and data.derived.move) or 66
+    local box = Gate.cfg.ROOM.bounds
+    local best, bestCost
+    local function try(dx, dy, walk, dash)
+        local moved = walk * speed + (dash and 42 or 0)
+        local x, y = px + dx * moved, py + dy * moved
+        if moved > 0 and (x < box[1] + 12 or y < box[2] + 12 or x > box[3] - 12 or y > box[4] - 12) then return end
+        if moved > 0 and Nav.blocked(math.floor(x / CONFIG.CELL), math.floor(y / CONFIG.CELL)) then return end
+        local d = math.sqrt((x - gx)^2 + (y - gy)^2)
+        local cost = Gate.hitsOn(px, py, dx, dy, walk, speed, dash) * 1000
+            + math.max(0, d - range) + math.max(0, range - 25 - d) * 1.5 + moved * 0.05 + (dash and 25 or 0)
+        if not bestCost or cost < bestCost then best, bestCost = { dx = dx, dy = dy, walk = walk, dash = dash }, cost end
+    end
+    try(0, 0, 0)
+    local canDash = now >= (tonumber(Me.dodgeReady) or 0)
+    for step = 0, 7 do
+        local dx, dy = math.cos(step * math.pi / 4), math.sin(step * math.pi / 4)
+        for _, walk in ipairs({ 0.25, 0.6, 1.1, 1.8 }) do
+            try(dx, dy, walk)
+            if canDash and #Gate.hazards > 0 then try(dx, dy, walk, true) end
+        end
+    end
+    if best.walk == 0 then releaseKeys() return end
+    moveToward(best.dx * 20, best.dy * 20)
+    if best.dash then pcall(Me.dodge) end
+end
+
+function Gate.boss()
+    for _, view in pairs(Entities.views) do
+        if type(view) == "table" and view.kind == "monster" and (tonumber(view.hpFrac) or 1) > 0 then
+            local sample = view.samples and view.samples[#view.samples]
+            local x, y = tonumber(sample and sample[2] or view.x), tonumber(sample and sample[3] or view.y)
+            if x and y then return x, y, tonumber(view.hpFrac) end
+        end
+    end
+    return nil
+end
+
+-- In the Summoning Cavern -----------------------------------------
+
+function Gate.leave(why, cool)
+    local exit = Gate.cfg.ROOM.exit
+    setStatus("Leaving the boss room", why)
+    if cool and Gate.coolUntil < os.clock() then
+        Gate.coolUntil = os.clock() + cool
+        Log.add("leaving the boss room: " .. why)
+    end
+    Gate.leaving = why
+    if distanceTo(exit[1], exit[2]) <= 30 or Nav.go(exit[1], exit[2], 28) then
+        releaseKeys()
+        Gate.ask("mbExit")
+    end
+end
+
+function Gate.room()
+    local now, state, room = os.clock(), Gate.state or {}, Gate.cfg.ROOM
+    if not Gate.enteredAt then
+        Gate.enteredAt, Gate.leaving, Gate.refused, Gate.waitAt = now, nil, 0, now
+        Gate.hazards = {}
+    end
+    Dig.path = nil
+    if State.exitOnly or CONFIG.GATE == 0 and state.st ~= "FIGHT" then Gate.leave("Out of the Mine.") return end
+    if Gate.leaving then Gate.leave(Gate.leaving) return end
+    local kills = tonumber(state.kills) or 0
+    -- The door to floor 8.
+    if type(state.door) == "table" and state.st ~= "FIGHT" and state.st ~= "ARRIVE" and (state.st ~= "DEAD" or kills > 1) then
+        setStatus("The way is open", "To the door to floor 8.")
+        if distanceTo(state.door[1], state.door[2]) <= 34 or Nav.go(state.door[1], state.door[2], 32) then
+            releaseKeys()
+            if Gate.ask("mbDown") == false then
+                Gate.refused = Gate.refused + 1
+                if Gate.refused >= 8 then Gate.leave("The door refused.", 600) end
+            end
+        end
+        return
+    end
+    if state.stale and state.st ~= "FIGHT" then Gate.leave("The Mine has reset.") return end
+    if state.st == "FIGHT" then
+        Gate.waitAt = now
+        local x, y, health = Gate.boss()
+        local name = state.boss and Gate.cfg.BOSS[state.boss] and Gate.cfg.BOSS[state.boss].en or "Boss"
+        setStatus("Boss fight", string.format("%s, %.0f%% health.", name, (health or (tonumber(state.hp) or 100) / 100) * 100))
+        -- Wings folded = hold your attacks: out of reach, so the auto skills stop.
+        local range = now < (Gate.foldUntil or 0) and 260 or CONFIG.BOSS_RANGE
+        Gate.move(x or room.pillar[1], y or room.pillar[2], range)
+        return
+    end
+    if state.st == "ARRIVE" then
+        Gate.waitAt = now
+        setStatus("The boss comes", "Waiting beside the crystal.")
+        Gate.move(room.pillar[1], room.pillar[2], 150)
+        return
+    end
+    if state.st == "DEAD" then
+        setStatus("Boss down", "The door to floor 8 opens.")
+        releaseKeys()
+        return
+    end
+    if Gate.lostEpoch == Gate.epoch() then Gate.leave("The boss was too strong this round.", 600) return end
+    -- EMPTY / COLLECT: enough people, then the pillar.
+    local here = Gate.people()
+    if now - Gate.waitAt > CONFIG.ROOM_WAIT then Gate.leave("Nobody called the boss.", 600) return end
+    if here < CONFIG.PEOPLE then
+        setStatus("In the boss room", string.format("Waiting for the others, %d of %d here.", here, CONFIG.PEOPLE))
+        if Nav.go(room.pillar[1], room.pillar[2] + 150, 60) then releaseKeys() end
+        return
+    end
+    local paid = tonumber(state.n) or 0
+    local mine = Gate.seals()
+    local pays = not state.free and (Gate.canPay() or paid > 0 and CONFIG.GATE > 0 and mine > 0)
+    if state.free or pays then
+        setStatus("Summoning Pillar", state.free and "Calling the free boss." or string.format("Gold FAAN: %d of %d in.", paid, Gate.cfg.COIN.need))
+        if distanceTo(room.pillar[1], room.pillar[2]) <= 50 or Nav.go(room.pillar[1], room.pillar[2], 48) then
+            releaseKeys()
+            -- Never with alone = true: the game itself refuses when nobody else is here.
+            local done = Gate.ask("mbPay", state.free and { free = true } or { n = math.min(Gate.cfg.COIN.need - paid, mine) })
+            if done == false then
+                Gate.refused = Gate.refused + 1
+                if Gate.refused >= 8 then Gate.leave("The pillar refused.", 600) end
+            end
+        end
+        return
+    end
+    setStatus("In the boss room", string.format("Waiting for a Gold FAAN, %d of %d in.", paid, Gate.cfg.COIN.need))
+    if Nav.go(room.pillar[1], room.pillar[2] + 90, 40) then releaseKeys() end
+end
+
+function Gate.onMessage(data)
+    if type(data) ~= "table" then return end
+    if data.t == "room" then
+        local old = Gate.state
+        if not old or old.st ~= data.st or old.kills ~= data.kills or (old.gate == nil) ~= (data.gate == nil) then
+            Log.add("boss room: " .. string.sub(Log.describe(data), 1, 500))
+        end
+        if running and old and old.st == "FIGHT" and data.st ~= "FIGHT" then
+            Gate.hazards = {}
+            if data.st == "DEAD" or (tonumber(data.kills) or 0) > (tonumber(old.kills) or 0) then
+                Gate.kills = Gate.kills + 1
+                Log.add("Mine boss beaten: " .. tostring(old.boss or data.boss))
+            elseif data.st ~= "CLOSED" and getZone() == Gate.zone then
+                Gate.lostEpoch = Gate.epoch() -- time ran out: no more Gold FAAN into it this round
+                Log.add("the boss was not beaten, not again this round")
+            end
+        end
+        Gate.state, Gate.at = data, os.clock()
+        if data.st == "CLOSED" then Gate.state = nil end
+    elseif data.t == "out" then
+        Gate.hazards = {}
+    elseif data.t == "fx" and getZone() == Gate.zone then
+        if data.k == "warn" then
+            Gate.onWarn(data)
+        elseif data.k == "clear" then
+            Gate.hazards = {}
+        elseif data.k == "state" then
+            Gate.foldUntil = data.s == "fold" and os.clock() + (tonumber(data.d) or 2) or 0
+        end
+    end
+end
+
+-- Runes in the bag; new ones go to the log and the window.
+function Gate.countRunes()
+    local total, fresh = 0, {}
+    local mats, here = Pick.mats(), MC.isMine(getZone()) or getZone() == Gate.zone
+    for id in pairs(Gate.runes) do -- used up or stored: the next one is new again
+        if not mats[id] then Gate.runes[id] = 0 end
+    end
+    for id, n in pairs(mats) do
+        if type(id) == "string" and string.match(id, "^Rune_CR[PH]%d%d$") then
+            n = tonumber(n) or 0
+            total = total + n
+            if Gate.runes[id] and n > Gate.runes[id] or (Gate.runesRead and not Gate.runes[id] and n > 0) then
+                table.insert(fresh, { id = id, n = n - (Gate.runes[id] or 0) })
+            end
+            Gate.runes[id] = n
+        end
+    end
+    if type(Store.data) == "table" and type(Store.data.mats) == "table" then Gate.runesRead = true end
+    if not here then return total end -- out of the storage or a trade: not found by digging
+    for _, entry in ipairs(fresh) do
+        Gate.runeCount = Gate.runeCount + entry.n
+        Gate.lastRune = itemName(entry.id)
+        Log.add(string.format("RUNE: %dx %s (floor %s, %d blocks)", entry.n, Gate.lastRune, tostring(Grid.S and Grid.S.f), Loot.blocks))
+        if Gate.onRune then
+            local def = Gate.runeCfg and Gate.runeCfg.byId and Gate.runeCfg.byId[string.sub(entry.id, 6)]
+            pcall(Gate.onRune, entry.id, Gate.lastRune, def and def.rarity, entry.n)
+        end
+    end
+    return total
+end
+
+if Gate.cfg and Gate.shapes then
+    pcall(function()
+        table.insert(UI.connections, Net.event(Gate.cfg.EVENT or "MineBoss").OnClientEvent:Connect(function(data)
+            local ok, problem = pcall(Gate.onMessage, data)
+            if not ok then Log.add("boss room message: " .. tostring(problem)) end
+        end))
+    end)
+else
+    Gate.cfg = nil
+end
+
 function Cave.step()
     local S = CaveView.state()
     if not S or not S.ready then
@@ -30020,6 +31846,7 @@ function Cave.step()
         return
     end
     local goal = Plan.floor()
+    if S.f == 7 and (CONFIG.RUNE or CONFIG.FLOOR >= 8) and Gate.step() then return end
     if goal < S.f then
         setStatus("Going up", "To floor " .. goal .. ".")
         if Cave.toMiddle(status) then Cave.go({ k = "up" }) end
@@ -30033,8 +31860,6 @@ end
 --==============================================================--
 -- THE WHOLE TRIP
 --==============================================================--
-
-local State = { zone = nil, wasDead = false, visited = false, exitOnly = false }
 
 -- In Town: everything Flint can do now, then into the Mine.
 local function townStep()
@@ -30106,7 +31931,10 @@ local function step()
         Nav.reset()
         if not MC.isMine(zone) then Pets.restore() end
     end
-    if MC.isMine(zone) then
+    if zone ~= Gate.zone then Gate.enteredAt = nil end
+    if Gate.cfg and zone == Gate.zone then
+        Gate.room()
+    elseif MC.isMine(zone) then
         Cave.step()
     elseif State.exitOnly then -- out of the Mine: that was all
         running = false
@@ -30211,16 +32039,28 @@ local function report()
         floor = S and S.f or nil, resetIn = S and S.endsAt and math.max(0, math.floor(S.endsAt - workspace:GetServerTimeNow())) or nil,
         deep = S and S.deep or Cave.deep, goal = running and Plan.goal or nil,
         seals = seals, ores = ores, history = Pick.history, pets = #Pets.list(),
+        runes = { on = CONFIG.RUNE, found = Gate.runeCount, last = Gate.lastRune, bosses = Gate.kills },
         chest = { on = CONFIG.CHEST, broken = Chest.broken, cores = Chest.cores,
             left = Grid.S and Grid.S.f == CONFIG.CHEST_FLOOR and Chest.seen and #Chest.seen or nil },
         got = { items = Loot.items, blocks = Loot.blocks, bands = Loot.bands, blasts = Dig.blasts, shared = Loot.sharing(), both = Loot.both,
             perHour = math.floor(Loot.perHour()), seconds = Loot.startedAt and math.floor(os.clock() - Loot.startedAt) or 0 },
     }
+    out.runes.bag = {}
+    for id, n in pairs(Pick.mats()) do
+        if type(id) == "string" and string.match(id, "^Rune_CR[PH]%d%d$") and (tonumber(n) or 0) > 0 then
+            local def = Gate.runeCfg and Gate.runeCfg.byId and Gate.runeCfg.byId[string.sub(id, 6)]
+            table.insert(out.runes.bag, { id = id, name = itemName(id), rarity = def and def.rarity, n = tonumber(n) })
+        end
+    end
     if S and S.ready then Cave.deep = S.deep end
     return out
 end
 
 -- Settings from the website: only known keys. Returns true and a text.
+Gate.onRune = function(id, name, rarity, n)
+    if Hooks.event then Hooks.event({ kind = "rune", id = id, name = name, tier = rarity, n = n }) end
+end
+
 local function apply(wanted)
     local changed = {}
     for key, name in pairs(Settings.keys) do
@@ -30235,9 +32075,18 @@ local function apply(wanted)
         table.insert(changed, "focus sets " .. (#focus > 0 and table.concat(focus, " ") or "none"))
     end
     local floor = tonumber(wanted.floor)
-    if floor and floor >= 0 and floor <= MC.FLOORS and math.floor(floor) ~= CONFIG.FLOOR then
+    if floor and floor >= 0 and floor <= (MC.FLOORS or 7) and math.floor(floor) ~= CONFIG.FLOOR then
         CONFIG.FLOOR = math.floor(floor)
         table.insert(changed, "floor " .. (CONFIG.FLOOR == 0 and "auto" or CONFIG.FLOOR))
+    end
+    for key, limit in pairs({ gate = { "GATE", -1, 50 }, people = { "PEOPLE", 2, 20 } }) do
+        local value = tonumber(wanted[key])
+        value = value and math.floor(value)
+        if value and value >= limit[2] and value <= limit[3] and not (key == "gate" and (value == 1 or value == 2))
+            and value ~= CONFIG[limit[1]] then
+            CONFIG[limit[1]] = value
+            table.insert(changed, key .. " " .. value)
+        end
     end
     Plan.goalAt = -math.huge
     Settings.save()
@@ -30258,7 +32107,7 @@ end)
 
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
-local WINDOW_HEIGHT = HEADER_HEIGHT + 254 + 5 * 42 + 4
+local WINDOW_HEIGHT = HEADER_HEIGHT + 254 + 7 * 42 + 4
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -30433,7 +32282,7 @@ do
     floor.TextSize = 11
     local function showFloor() floor.Text = CONFIG.FLOOR == 0 and "AUTO" or "FLOOR " .. CONFIG.FLOOR end
     floor.MouseButton1Click:Connect(function()
-        CONFIG.FLOOR = (CONFIG.FLOOR + 1) % (MC.FLOORS + 1)
+        CONFIG.FLOOR = (CONFIG.FLOOR + 1) % ((MC.FLOORS or 7) + 1)
         Plan.goalAt = -math.huge
         showFloor()
         Settings.save()
@@ -30448,9 +32297,30 @@ do
     switch(6, "Digger pets", "Free dig in the Mine", "PETS")
     switch(7, "Speed re-roll", "Tier 10, Silver + gold", "SPEED")
     switch(8, "Chest focus", "Floor 7 chests, Divine Core", "CHEST")
+    switch(9, "Rune hunt", "Cave Runes, best floor", "RUNE")
+    local function cycle(index, title, note, list, key, text)
+        local slot = makeCard(Body, index % 2 == 0 and 18 + half or 10, 254 + (index - 1) // 2 * 42, half, 36)
+        makeText(slot, title, 8, 3, half - 90, 16, 11, THEME.text, true)
+        makeText(slot, note, 8, 18, half - 86, 14, 9, THEME.muted)
+        local button = makeButton(slot, "", half - 80, 6, 74, 24, THEME.gold, THEME.goldText)
+        button.TextSize = 11
+        local function show() button.Text = text(CONFIG[key]) end
+        button.MouseButton1Click:Connect(function()
+            CONFIG[key] = list[((table.find(list, CONFIG[key]) or 0) % #list) + 1]
+            show()
+            Settings.save()
+            Log.add("switch " .. key .. " " .. CONFIG[key])
+        end)
+        table.insert(shows, show)
+        show()
+    end
+    cycle(10, "Boss gate", "Go at", { 0, -1, 3, 6, 9, 15, 30 }, "GATE", function(n)
+        return n == 0 and "OFF" or n < 0 and "FREE" or n .. " GOLD"
+    end)
+    cycle(11, "Boss team", "At least", { 2, 3, 4, 5, 6, 8, 10, 15, 20 }, "PEOPLE", function(n) return n .. " HERE" end)
     UI.showSwitches = function() for _, show in ipairs(shows) do show() end end
 
-    UI.start = makeButton(Body, "Start", 10, 254 + 4 * 42, WINDOW_WIDTH - 20, 36, THEME.gold, THEME.goldText)
+    UI.start = makeButton(Body, "Start", 10, 254 + 6 * 42, WINDOW_WIDTH - 20, 36, THEME.gold, THEME.goldText)
 end
 UI.start.MouseButton1Click:Connect(function()
     if running then
@@ -30517,6 +32387,7 @@ local function updateDisplay()
     -- The bag is read here: twice a second is enough.
     if os.clock() - (UI.pickAt or 0) >= 0.5 then
         UI.pickAt = os.clock()
+        UI.runes = Gate.countRunes()
         local rec, view = Pick.worn(), Pick.view()
         UI.pick.Text = rec and string.format("%s  |  tier %d  |  %.2f s", Pick.title(rec), Pickaxes.tierOf(rec.id),
             Pickaxes.iv(rec.id, rec.s)) or "No pickaxe yet"
@@ -30539,7 +32410,8 @@ local function updateDisplay()
     end
     UI.bands.Text = (#parts > 0 and table.concat(parts, ", ") or "No ore yet")
         .. ((CONFIG.CHEST or Chest.broken > 0) and string.format("  |  Chests %d, cores: %s", Chest.broken, Chest.coreText()) or "")
-    UI.last.Text = Loot.last and ("Last: " .. Loot.last) or ""
+    UI.last.Text = CONFIG.RUNE and string.format("Runes: %d new, %d in the bag%s", Gate.runeCount, UI.runes or 0,
+        Gate.lastRune and ("  |  " .. Gate.lastRune) or "") or Loot.last and ("Last: " .. Loot.last) or ""
 end
 
 --==============================================================--
@@ -30568,7 +32440,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.4 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.7 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -30720,6 +32592,7 @@ local function log(text)
     while #D.fileLines > 400 do table.remove(D.fileLines, 1) end
     D.changed = true
     if CFG.DEBUG then print("[PE DIRECTOR] " .. text) end
+    if Hooks.log then pcall(Hooks.log, "Main", text) end
 end
 
 local function saveLog(now)
@@ -30735,8 +32608,11 @@ local function mmss(seconds)
     return string.format("%d:%02d", seconds // 60, seconds % 60)
 end
 
+-- The rift arenas of floor 100 (patch 2026-12-27) are part of the Tower run.
+local RIFT_ZONES = { RiftFire = true, RiftIce = true, RiftLt = true }
 local function baseZone()
-    return string.match(tostring(Me.zone or Store.zone or ""), "^[^#]+") or "UNKNOWN"
+    local zone = string.match(tostring(Me.zone or Store.zone or ""), "^[^#]+") or "UNKNOWN"
+    return RIFT_ZONES[zone] and "Tower" or zone
 end
 
 --==============================================================--
@@ -31671,6 +33547,30 @@ Hooks.event = function(record)
     table.insert(Web.events, record)
     while #Web.events > 200 do table.remove(Web.events, 1) end
     Web.sentAt = math.min(Web.sentAt, os.clock() - Web.EVERY + 3)
+end
+
+-- Activity log for the website (V5.24): every module's log goes through here, only the lines
+-- worth reading are sent: errors, deaths, boss kills, rifts, Mine boss, Cave Runes.
+Web.notes = { said = {}, hour = 0, count = 0 }
+Web.noteKinds = { { "^RUNE", "rune" }, { "^died", "death" }, { "^killed ", "kill" }, { "^rift %a+ won", "rift" },
+    { "^rift %a+ lost", "rift" }, { "^Mine boss beaten", "kill" }, { "^the boss was not beaten", "info" },
+    { "ERROR", "error" }, { " error", "error" } }
+Hooks.log = function(source, text)
+    text = tostring(text)
+    local level
+    for _, rule in ipairs(Web.noteKinds) do
+        if string.find(text, rule[1]) then level = rule[2] break end
+    end
+    if not level then return end
+    local notes, now = Web.notes, os.clock()
+    -- The same line again (only other numbers): once per 10 minutes. At most 60 lines an hour.
+    local same = source .. string.gsub(text, "%d+", "#")
+    if (level == "error" or level == "info") and notes.said[same] and now - notes.said[same] < 600 then return end
+    if now - notes.hour > 3600 then notes.hour, notes.count, notes.said = now, 0, {} end
+    if notes.count >= 60 and level ~= "rune" then return end
+    notes.said[same], notes.count = now, notes.count + 1
+    text = string.gsub(string.gsub(text, "https?://%S+", "[link]"), "%s+", " ")
+    Hooks.event({ kind = "log", id = source, name = string.sub(text, 1, 240), tier = level })
 end
 
 -- Special gear everywhere (V4.1): the raid module only sees loot inside raids, so gear
@@ -33027,7 +34927,7 @@ Hooks.shopAllowed = function(townStop)
     local zone = baseZone()
     if RaidMod.raidZones[zone] then return false, "in a raid" end
     if zone == "Tower" then return false, "in the Tower" end
-    if string.match(zone, "^MC1") then return false, "in the Mine" end
+    if string.match(zone, "^MC[1B]") then return false, "in the Mine" end
     return true
 end
 
@@ -33111,7 +35011,7 @@ end
 -- The Mine (MC1, MC1F2 ..) has no Waystone: the other pages cannot find a way out of it.
 -- When one of them runs in there, the Cave page walks out first (stairs up, exit to Town)
 -- and what ran starts again in Town.
-local function inMine() return string.match(baseZone(), "^MC1") ~= nil end
+local function inMine() return string.match(baseZone(), "^MC[1B]") ~= nil end
 
 local function leaveMineStep()
     local cave = ExtraMods.cave
@@ -33537,10 +35437,10 @@ UIx.info = {
     raid = { "Raid", "Floor 1, floor 2, loot, again" },
     tower = { "Tower", "Climbs floor by floor" },
     afk = { "AFK farm", "Farms EXP, leaves for bosses" },
-    sea = { "Sea bosses", "Tidegrave and the Aurelian Reef" },
+    sea = { "Sea bosses", "Tidegrave, Aurelian Reef, Cinderdeep" },
     rahu = { "Rahu", "Tialis' ritual and Rahu only" },
     mine = { "Tidegrave ore", "Rocks in Tidegrave, statlock trips" },
-    cave = { "Mine cave", "Pickaxe upgrades, floors 1 to 7" },
+    cave = { "Mine cave", "Pickaxe upgrades, rune hunt, boss gate" },
     bond = { "Craft", "Bond Stones, Retune, Hero Seal" },
     reforge = { "Reforge", "Rerolls until your stat shows up" },
     smelt = { "Smelt", "Seals from materials, runes up to V" },
@@ -34021,7 +35921,7 @@ do
     end
     simple("tower", "Tower only", "Climbs and starts again")
     simple("afk", "AFK farm", "EXP, and bosses when up")
-    simple("sea", "Sea bosses", "Tidegrave and Aurelian")
+    simple("sea", "Sea bosses", "Tidegrave, Aurelian, Cinderdeep")
     simple("rahu", "Rahu", "Ritual and Rahu only")
     simple("mine", "Tidegrave ore", "Ore and Bond Stones")
     simple("cave", "Mine cave", "Pickaxe upgrades, to floor 7")
@@ -34390,4 +36290,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.21" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.24" or "Auto Raid + Tower V1.3") .. " loaded")
