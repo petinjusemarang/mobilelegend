@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.24
+-- PIXEL EMPIRE | ALL IN ONE V5.25
+-- V5.25: Tower V1.6: Start floor HIGHEST / FLOOR 81 / FLOOR 41 / FLOOR 1. 81 and 41 are locked: it
+--       waits and says why instead of starting lower.
 -- V5.24: Tower V1.5: rift dodges fixed from a real fight (seven-cut sweep, live cables, safe slices
 --       earlier). Mine cave V1.7: gate and team size from the website, Cave Runes counted right.
 --       Activity log on the website: errors, deaths, boss kills, rifts, Cave Runes.
@@ -4673,7 +4675,7 @@ end)()
 
 local TowerMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO TOWER V1.5
+-- PIXEL EMPIRE | AUTO TOWER V1.6
 -- Climbs the Tower by itself:
 --   Town: walks to the Tower keeper, starts a solo run from the highest floor
 --         the game lets you skip to (or floor 1), pays with gold.
@@ -4681,6 +4683,9 @@ local TowerMod = (function()
 --         lasers and the meteors, keeps off the pressure plates, then walks
 --         through the door at the top when the floor is clear.
 --   After a death or the end of a run it starts a new run (Repeat ON).
+--
+-- Start floor (V1.6): HIGHEST (best one allowed, steps down when refused or gold is short),
+-- FLOOR 81 or FLOOR 41 (locked: waits and says why, never starts lower), FLOOR 1.
 --
 -- Floor and wave come from the game's own Tower text ("Floor 12/100",
 -- "Wave 2/3"). Turn on Settings > "Tower: wait between waves" > Always skip.
@@ -4740,7 +4745,7 @@ local CONFIG = {
     CHEST_X = 500,             -- chest after a boss floor
     CHEST_Y = 178,
 
-    START_HIGHEST = true,      -- start value: skip to the highest floor allowed
+    START = "highest",         -- start value: "highest", or a locked floor: 81, 41 or 1
     RIFT = "off",              -- start value: "off", "Fire", "Ice" or "Lightning" (floor 100)
     REPEAT = true,             -- start value: start a new run after it ends
     USE_GEMS = false,          -- pay the fee with diamonds when gold is short
@@ -4775,7 +4780,10 @@ function Settings.load()
     pcall(function()
         if not isfile(Settings.file) then return end
         local saved = game:GetService("HttpService"):JSONDecode(readfile(Settings.file))
-        if type(saved.highest) == "boolean" then CONFIG.START_HIGHEST = saved.highest end
+        if saved.highest == false then CONFIG.START = 1 end -- file from before V1.6
+        if saved.start == "highest" or saved.start == 81 or saved.start == 41 or saved.start == 1 then
+            CONFIG.START = saved.start
+        end
         if type(saved.again) == "boolean" then CONFIG.REPEAT = saved.again end
         if saved.rift == "off" or saved.rift == "Fire" or saved.rift == "Ice" or saved.rift == "Lightning" then
             CONFIG.RIFT = saved.rift
@@ -4787,7 +4795,7 @@ end
 function Settings.save()
     pcall(function()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
-            highest = CONFIG.START_HIGHEST, again = CONFIG.REPEAT, range = CONFIG.RANGE, rift = CONFIG.RIFT }))
+            start = CONFIG.START, again = CONFIG.REPEAT, range = CONFIG.RANGE, rift = CONFIG.RIFT }))
     end)
 end
 
@@ -6131,12 +6139,34 @@ local function towerGold()
     return Store.data and tonumber(Store.data.gold) or 0
 end
 
+-- A locked start floor (81 or 41): the skip that starts there, or nil and the reason.
+function Enter.locked(best, gold)
+    for _, key in ipairs(type(TowerCfg.SKIP_ORDER) == "table" and TowerCfg.SKIP_ORDER or {}) do
+        local ok, skip = pcall(TowerCfg.skipOf, key)
+        if ok and type(skip) == "table" and tonumber(skip.floor) == CONFIG.START then
+            local need, price = tonumber(skip.need) or 0, tonumber(skip.gold) or 0
+            if best < need then
+                return nil, string.format("Floor %d needs floor %d cleared first, your best is %d.", CONFIG.START, need, best)
+            end
+            if gold < price then
+                return nil, string.format("Floor %d costs %.1fM gold, you have %.1fM.", CONFIG.START, price / 1e6, gold / 1e6)
+            end
+            return key
+        end
+    end
+    return nil, "The game has no start at floor " .. tostring(CONFIG.START) .. "."
+end
+
 -- The best way to pay: the highest skip we may use, else the normal fee.
 function Enter.choose(info)
     local best = tonumber(info and info.best) or 0
     local gold = towerGold()
     local choice, floor = nil, 1
-    if CONFIG.START_HIGHEST and type(TowerCfg.SKIP_ORDER) == "table" and TowerCfg.skipOf then
+    if CONFIG.START == 81 or CONFIG.START == 41 then
+        local key, why = Enter.locked(best, gold)
+        return key, CONFIG.START, why
+    end
+    if CONFIG.START == "highest" and type(TowerCfg.SKIP_ORDER) == "table" and TowerCfg.skipOf then
         for _, key in ipairs(TowerCfg.SKIP_ORDER) do
             local ok, skip = pcall(TowerCfg.skipOf, key)
             local refusedAt = Enter.refused[key]
@@ -6232,9 +6262,9 @@ function Enter.step()
         return
     end
 
-    local pay, floor = Enter.choose(info)
+    local pay, floor, why = Enter.choose(info)
     if not pay then
-        setStatus("Cannot start", "Not enough gold for the Tower fee.")
+        setStatus("Cannot start", why or "Not enough gold for the Tower fee.")
         return
     end
     setStatus("Starting a run", string.format("Paying with %s, starting at floor %d.", pay, floor))
@@ -6246,7 +6276,7 @@ function Enter.step()
         Enter.runs = Enter.runs + 1
         Enter.tries = 0
     else
-        if pay ~= "gold" and pay ~= "gem" then
+        if CONFIG.START == "highest" and pay ~= "gold" and pay ~= "gem" then
             Enter.refused[pay] = os.clock()
             Enter.askedAt = 0 -- try the next choice at once
             setStatus("Start refused", errorText(answer) .. " Trying a lower floor.")
@@ -7010,8 +7040,10 @@ local function makeSwitch(y, title, getText, onClick)
 end
 
 makeSwitch(174, "Start floor", function()
-    return CONFIG.START_HIGHEST and "HIGHEST" or "FLOOR 1", CONFIG.START_HIGHEST
-end, function() CONFIG.START_HIGHEST = not CONFIG.START_HIGHEST end)
+    return CONFIG.START == "highest" and "HIGHEST" or "FLOOR " .. CONFIG.START, CONFIG.START ~= 1
+end, function()
+    CONFIG.START = ({ highest = 81, [81] = 41, [41] = 1, [1] = "highest" })[CONFIG.START] or "highest"
+end)
 
 makeSwitch(216, "New run after it ends", function()
     return CONFIG.REPEAT and "ON" or "OFF", CONFIG.REPEAT
@@ -7163,7 +7195,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Tower V1.5 module loaded")
+print("[Pixel Empire] Auto Tower V1.6 module loaded")
 
 return {
     start = startFarm,
@@ -36290,4 +36322,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.24" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.25" or "Auto Raid + Tower V1.3") .. " loaded")
