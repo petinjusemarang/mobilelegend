@@ -1,5 +1,10 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.46
+-- PIXEL EMPIRE | ALL IN ONE V5.49
+-- V5.49: Warehouse: buys slots by itself, for up to 70% of the gold, 30% stays (Home, website Settings).
+-- V5.48: Warehouse: a bag tab 80% full = stores piled up ore, fragments, stones and essences, 999 of
+--        each stay. On the spot with the Portable Storage Pass, else walks there. Switch on Home.
+-- V5.47: Catch pets: stable full = walks to the Stable Master, releases Epic and below (not locked,
+--        mutant, 2+ stars, with gear), then goes on catching. Switch on the New Year page.
 -- V5.46: Good drops: goes to each one once and on at once, taken or not; 40 s in one go at most.
 -- V5.44: AFK farm at CINDERDEEP in a party: all of them on the same boss, they meet in front of it and
 --        start together. Walks to the good drops on the sea maps: seals, boss coins, boss materials,
@@ -34360,7 +34365,11 @@ local CFG = {
     NY_BUY = -1,               -- New Year: boxes a day swapped for Gold FAAN Seals (1, 2, 4, 8 ... each; 0 = OFF,
                                -- -1 = AUTO: 3, or 4 with NY_RICH seals)
     NY_RICH = 250,
+    NY_RELEASE = true,         -- New Year: stable full while catching pets: release Epic and below (V5.47)
     NY_KEEP = 10,              -- ... and this many seals always stay
+    STORE = true,              -- Warehouse: stores piled up materials by itself (V5.48)
+    STORE_AT = 80,             -- ... when a bag tab is this many % full
+    STORE_BUY = 70,            -- Warehouse slots: buys for up to this % of the gold, the rest stays, 0 = OFF (V5.49)
     AMP = true,                -- Multiplier Stones: turn shards into stones by itself (V5.31)
     AMP_MIN = 3,               -- ... goes to the Runesmith when this many tries are possible
     AMP_FUSE = 1,              -- ... fuse stones up to this level (1 = never; each fuse costs 1 Gold FAAN Seal)
@@ -34413,7 +34422,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, nyBoxes = CFG.NY_BUY, nyKeep = CFG.NY_KEEP, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, nyRelease = CFG.NY_RELEASE, nyBoxes = CFG.NY_BUY, nyKeep = CFG.NY_KEEP, store = CFG.STORE, storeAt = CFG.STORE_AT, storeBuy = CFG.STORE_BUY, storeRest = D.storeRest, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -34449,8 +34458,13 @@ local function loadSettings()
         if type(saved.ny) == "boolean" then CFG.NY = saved.ny end
         if type(saved.nyOpen) == "boolean" then CFG.NY_OPEN = saved.nyOpen end
         if type(saved.nySalvage) == "boolean" then CFG.NY_SALVAGE = saved.nySalvage end
+        if type(saved.nyRelease) == "boolean" then CFG.NY_RELEASE = saved.nyRelease end
         if tonumber(saved.nyBoxes) then CFG.NY_BUY = math.clamp(math.floor(tonumber(saved.nyBoxes)), -1, 6) end
         if tonumber(saved.nyKeep) then CFG.NY_KEEP = math.clamp(math.floor(tonumber(saved.nyKeep)), 0, 1000) end
+        if type(saved.store) == "boolean" then CFG.STORE = saved.store end
+        if tonumber(saved.storeAt) then CFG.STORE_AT = math.clamp(math.floor(tonumber(saved.storeAt)), 50, 95) end
+        if tonumber(saved.storeBuy) then CFG.STORE_BUY = math.clamp(math.floor(tonumber(saved.storeBuy)), 0, 95) end
+        D.storeRest = tonumber(saved.storeRest)
         if type(saved.amp) == "boolean" then CFG.AMP = saved.amp end
         if tonumber(saved.ampMin) then CFG.AMP_MIN = math.clamp(math.floor(saved.ampMin), 1, 50) end
         if tonumber(saved.ampFuse) then CFG.AMP_FUSE = math.clamp(math.floor(saved.ampFuse), 1, 3) end
@@ -37863,6 +37877,8 @@ pcall(function()
     D.ny.Config = require(Shared.Config:WaitForChild("NewYear", 5))
     pcall(function() D.ny.Monsters = require(Shared.Config.Monsters) end)
     pcall(function() D.ny.Zones = require(Shared.Config.Zones).list end)
+    pcall(function() D.ny.Eggs = require(Shared.Config.Eggs) end)
+    pcall(function() D.ny.Pets = require(Shared.Config.Pets) end)
     pcall(function() D.ny.World = require(Client:WaitForChild("World")) end)
     D.ny.npc = {}
     pcall(function()
@@ -38217,6 +38233,61 @@ function D.ny.buyCrystals()
     return D.ny.crystals() > 0, "no Soul Crystals"
 end
 
+-- Stable full (V5.47). What may go: only pets in the stable that are not out, wear nothing and pass
+-- the game's own rule for "release all" (Eggs.releaseAllSkip: never locked, Legendary or better,
+-- mutant, boss, prism, 2+ stars). Released pets never come back, so anything unknown stays.
+function D.ny.stable() return type(Store.data) == "table" and type(Store.data.stable) == "table" and Store.data.stable or {} end
+function D.ny.stableFull()
+    local ok, cap = pcall(function() return D.ny.Pets.stableCap(Store.data) end)
+    return ok and tonumber(cap) ~= nil and #D.ny.stable() >= cap
+end
+function D.ny.spare()
+    local list, by, eggs = {}, {}, D.ny.Eggs
+    if not eggs or type(eggs.releaseAllSkip) ~= "function" then return list, by end
+    local pets = type(Store.data.pets) == "table" and Store.data.pets or {}
+    local out = type(Store.data.activePets) == "table" and Store.data.activePets or {}
+    local most = math.min(tonumber(eggs.RELEASE_ALL_MAX) or 120, 120)
+    for _, uid in ipairs(D.ny.stable()) do
+        local pet = pets[uid]
+        if #list >= most then break end
+        if type(pet) == "table" and pet.def and not table.find(out, uid) and next(type(pet.gear) == "table" and pet.gear or {}) == nil then
+            local known = eggs.PETS and eggs.PETS[pet.def]
+            local ok, skip = pcall(eggs.releaseAllSkip, pet)
+            if ok and skip == nil and (known or D.ny.Monsters and D.ny.Monsters[pet.def]) then
+                table.insert(list, uid)
+                local tier = known and tostring(known.tier) or "caught"
+                by[tier] = (by[tier] or 0) + 1
+            end
+        end
+    end
+    return list, by
+end
+-- Walks to the Stable Master and releases them. True when there is room again; false + why.
+function D.ny.freePets()
+    if not CFG.NY_RELEASE then return false, "the pet storage is full (the release switch is OFF)" end
+    if #D.ny.spare() < 1 then return false, "the pet storage is full and only has pets that stay (locked, Legendary+, mutant, 2+ stars, with gear)" end
+    D.ny.say("Stable full: releasing Epic and below")
+    local spot = D.ny.npc.StableMaster or { x = 338, y = 1146 }
+    local there, why = D.ny.walk("Town", spot.x, spot.y, 25)
+    if not there then return false, "could not reach the Stable Master: " .. tostring(why) end
+    task.wait(0.4)
+    local uids, by = D.ny.spare() -- read again: things may have changed on the way
+    if #uids < 1 then return false, "the pet storage is full" end
+    local before = #D.ny.stable()
+    local ok, answer = D.ny.request("petReleaseMany", { uids = uids, all = true })
+    if not ok then return false, "the Stable Master refused: " .. tostring(answer) end
+    local deadline = os.clock() + 4
+    while #D.ny.stable() >= before and os.clock() < deadline do task.wait(0.1) end
+    local parts = {}
+    for _, tier in ipairs({ "Common", "Uncommon", "Rare", "Epic", "caught" }) do
+        if by[tier] then table.insert(parts, by[tier] .. " " .. tier) end
+    end
+    log(string.format("New Year: stable full, released %d pets (%s), %d left in it",
+        type(answer) == "table" and tonumber(answer.n) or #uids, table.concat(parts, ", "), #D.ny.stable()))
+    if #D.ny.stable() >= before then return false, "released pets, but the stable did not get emptier" end
+    return true
+end
+
 function D.ny.plan(quest)
     local kind, afk, sea = quest.kind, ExtraMods.afk, ExtraMods.sea
     local function farm(job, limit)
@@ -38292,10 +38363,30 @@ function D.ny.plan(quest)
         end
         local plan, why = farm({ kind = "capture", zones = { "W1", "W2" } }, 900)
         if plan then
-            D.ny.petsFull, D.ny.petsWeak, D.ny.petSaid = nil, 0, nil
-            plan.before = D.ny.buyCrystals
+            local cleaned = 0
+            plan.before = function()
+                D.ny.petsFull, D.ny.petsWeak, D.ny.petSaid = nil, 0, nil -- not in plan(): the website report calls that too
+                local ready, problem = D.ny.buyCrystals()
+                if ready and D.ny.stableFull() and CFG.NY_RELEASE and #D.ny.spare() > 0 then
+                    cleaned = cleaned + 1
+                    return D.ny.freePets()
+                end
+                return ready, problem
+            end
             plan.stuck = function()
-                if D.ny.petsFull then return "the pet storage is full" end
+                if D.ny.petsFull then
+                    if cleaned >= 2 then return "the pet storage is full again" end
+                    cleaned = cleaned + 1
+                    pcall(plan.module.stop, "Stable full.")
+                    local free, problem = D.ny.freePets()
+                    if not free then return problem end
+                    D.ny.petsFull = nil
+                    D.ny.say(D.ny.text(quest))
+                    Hooks.fromDirector = true
+                    local ok, wrong = pcall(plan.start)
+                    Hooks.fromDirector = false
+                    if not ok then return tostring(wrong) end
+                end
                 if D.ny.petsWeak >= 3 then return "the game wants these monsters below 30% HP first" end
                 if D.ny.crystals() < 1 then return "no Lesser or Greater Soul Crystals left" end
             end
@@ -38823,6 +38914,230 @@ function D.amp.step()
     amp.go(false)
 end
 
+--==============================================================--
+-- WAREHOUSE (V5.48)
+-- Materials that pile up: the bag needs one slot per 999, the warehouse one slot per kind. A bag tab
+-- is STORE_AT % full: Store.request("storeItem", { id, n }) for the kinds in KINDS, KEEP of each stay.
+-- With the Portable Storage Pass on the spot (only secured loot), else a walk to the Warehouse Keeper.
+-- Never for nothing: first counts the slots it would free in the full tab; under 10% of the tab = stays.
+-- Not in the list on purpose: seals, boss coins, boss materials, Bond Stones, pearls, shards, potions.
+--==============================================================--
+
+D.store = { busy = false, checkAt = 0, waitUntil = 0, status = "", now = "", KEEP = 999, KINDS = {
+    "CVO01", "CVO02", "CVO03", "CVO04", "CVO05", "CVO06", "CVO07", "CVO08", "CVO09", "CVO10", "CVO11", "CVO12",
+    "RuneFragment", "XmasCandy", "EnhanceStone", "EnhanceShard", "BlessedStone", "RepairStone", "ReforgeStone", "OrbOfRegret",
+    "Essence_Shadow", "Essence_Nature", "Essence_Ice", "Essence_Holy", "Essence_Fire", "Essence_Lightning",
+    "GrandCrystal", "ArcaneDust" } }
+
+pcall(function()
+    D.store.Economy = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared").Config.Economy)
+end)
+
+function D.store.pass() return type(Store.data.passes) == "table" and Store.data.passes.StoragePass == true end
+function D.store.unsecured(id)
+    local open = Store.data.unsecured
+    return type(open) == "table" and type(open.mats) == "table" and math.max(0, tonumber(open.mats[id]) or 0) or 0
+end
+-- Room for this kind? A kind that is in there already needs no new slot.
+function D.store.room(id)
+    local storage = Store.data.storage
+    if type(storage) ~= "table" or type(storage.items) ~= "table" then return true end
+    local tab, used = tonumber(storage.tab) or 1, 0
+    for _, entry in ipairs(storage.items) do
+        if type(entry) == "table" then
+            if entry.item == nil and entry.id == id then return true end
+            if (tonumber(entry.t) or 1) == tab then used = used + 1 end
+        end
+    end
+    return used < (tonumber(storage.slots) or 0)
+end
+-- What may go: list of { id, n }, and the bag slots that frees per tab. here: only secured loot.
+function D.store.plan(here)
+    local list, frees = {}, {}
+    for _, id in ipairs(D.store.KINDS) do
+        local have = D.ny.have(id)
+        local n = math.floor(have - D.store.KEEP)
+        if here then n = math.min(n, math.floor(have - D.store.unsecured(id))) end
+        if n > 0 and D.store.room(id) then
+            local cap = math.max(1, tonumber(Web.Items.capOf(id)) or 999)
+            local slots, tab = math.ceil(have / cap) - math.ceil((have - n) / cap), Web.BagTabs.ofStack(id)
+            if slots > 0 then
+                table.insert(list, { id = id, n = n })
+                frees[tab] = (frees[tab] or 0) + slots
+            end
+        end
+    end
+    return list, frees
+end
+-- Worth it now? "here" (pass) / "walk" / nil, and the reason or the count for the log.
+function D.store.want()
+    local tabs = Web.BagTabs
+    if not tabs or not Web.Items or type(Store.data) ~= "table" then return nil, "" end
+    local size, usage = tabs.size(Store.data), tabs.usage(Store.data.slots, Store.data.items)
+    local pass, full = D.store.pass(), nil
+    local _, now = D.store.plan(true)
+    local _, all = D.store.plan(false)
+    local least = math.max(5, math.floor(size * 0.1))
+    for tab, used in pairs(usage) do
+        local share = used / math.max(1, size)
+        if share * 100 >= CFG.STORE_AT then
+            local text = string.format("%s tab %d/%d", tabs.name(tab, "en"), used, size)
+            if pass and (now[tab] or 0) >= least then return "here", text .. ", frees " .. now[tab] .. " slots" end
+            -- with the pass the loot only waits to be secured; nearly full = go to Town for it
+            if (all[tab] or 0) >= least and (not pass or share >= 0.95) then return "walk", text .. ", frees " .. all[tab] .. " slots" end
+            full = full or text .. ((all[tab] or 0) >= least and ": waits until the loot is secured."
+                or ": stays, storing would free only " .. (all[tab] or 0) .. " slots.")
+        end
+    end
+    return nil, full or "Bag tabs are below " .. CFG.STORE_AT .. "%."
+end
+
+-- Stores everything on the list. Returns kinds stored, why it stopped short.
+function D.store.work(alive)
+    local kinds, why = 0, nil
+    for _, entry in ipairs((D.store.plan(true))) do
+        if not alive() then why = "stopped" break end
+        local before = D.ny.have(entry.id)
+        local ok, answer = D.ny.request("storeItem", { id = entry.id, n = entry.n })
+        if ok then
+            local deadline = os.clock() + 3
+            while D.ny.have(entry.id) >= before and os.clock() < deadline do task.wait(0.05) end
+            if D.ny.have(entry.id) < before then kinds = kinds + 1 else why = "the game took nothing" end
+        else
+            why = tostring(answer)
+            log("Warehouse: " .. entry.id .. " refused: " .. why)
+            -- these count for every kind
+            if why == "err_storage_pass" or why == "err_storage_down" or string.find(why, "far") then break end
+        end
+        task.wait(0.55)
+    end
+    return kinds, why
+end
+
+-- Slots (V5.49): each one costs 25 % more than the last, up to 150. Whenever the next one fits
+-- into STORE_BUY % of the gold. The rest that stayed (D.storeRest, saved) is not touched by the next
+-- purchase either, so buying again and again does not eat it up; spent on other things = it shrinks.
+function D.store.slots() return type(Store.data.storage) == "table" and tonumber(Store.data.storage.slots) or nil end
+-- How many the budget pays for now, their price, the price of the next one.
+function D.store.canBuy()
+    local economy, slots, gold = D.store.Economy, D.store.slots(), tonumber(Store.data.gold) or 0
+    if CFG.STORE_BUY <= 0 or not economy or not slots or gold <= 0 or os.clock() < (D.store.buyAt or 0) then return 0, 0 end
+    if D.storeRest and D.storeRest > gold then D.storeRest = gold end
+    local n, total = 0, 0
+    local budget = math.min(gold * CFG.STORE_BUY / 100, gold - (D.storeRest or 0))
+    while slots + n < (tonumber(economy.STORAGE_MAX_SLOTS) or 0) do
+        local cost = tonumber(economy.storageSlotCost(slots + n + 1))
+        if not cost or cost <= 0 or total + cost > budget then return n, total, cost end
+        n, total = n + 1, total + cost
+    end
+    return n, total
+end
+function D.store.short(n)
+    for _, unit in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+        if n >= unit[1] then return string.format("%.2f%s", n / unit[1], unit[2]) end
+    end
+    return tostring(math.floor(n))
+end
+-- At the Keeper, or anywhere with the pass. Returns slots bought.
+function D.store.buy(alive)
+    local n = D.store.canBuy()
+    if n < 1 then return 0 end
+    local gold = tonumber(Store.data.gold) or 0
+    D.storeRest = math.max(D.storeRest or 0, math.floor(gold * (100 - CFG.STORE_BUY) / 100))
+    saveSettings()
+    local bought, spent = 0, 0
+    for _ = 1, n do
+        if not alive() then break end
+        local slots = D.store.slots()
+        local cost = D.store.Economy.storageSlotCost(slots + 1)
+        local ok, answer = D.ny.request("storageBuySlot", {})
+        if not ok then D.store.buyAt = os.clock() + 7200 log("Warehouse: slot refused: " .. tostring(answer)) break end
+        local deadline = os.clock() + 4
+        while (D.store.slots() or 0) <= slots and os.clock() < deadline do task.wait(0.05) end
+        if (D.store.slots() or 0) <= slots then D.store.buyAt = os.clock() + 7200 log("Warehouse: paid for a slot, but it did not show up, stops") break end
+        bought, spent = bought + 1, spent + cost
+        task.wait(0.55)
+    end
+    if bought > 0 then
+        log(string.format("Warehouse: bought %d slots for %s gold, now %d, %s gold left", bought, D.store.short(spent),
+            D.store.slots(), D.store.short(tonumber(Store.data.gold) or 0)))
+    end
+    return bought
+end
+-- Both jobs in one go.
+function D.store.visit(alive)
+    local bought = D.store.buy(alive)
+    local kinds, why = 0, nil
+    if CFG.STORE and alive() then kinds, why = D.store.work(alive) end
+    return kinds, why, bought
+end
+
+-- Walks to the Warehouse Keeper and back to work. Returns kinds, why, slots bought.
+function D.store.walk()
+    local was = pauseMovers("Warehouse", "Warehouse.")
+    D.shopAbort = false
+    local raider = was.director or was.raid
+    local role = { goal = "Warehouse Keeper", tag = "Warehouse", say = function(text) D.store.now = text D.paused = "Warehouse: " .. text end,
+        alive = function() return not (D.tripStopped or D.shopAbort or Trade.key or (raider and gateOpen())) end }
+    local spot = D.ny.npc and D.ny.npc.Storage or { x = 638, y = 938 }
+    local ok, kinds, why, bought = pcall(function()
+        local there, problem = Trade.goTown(role, spot.x, spot.y, 20)
+        if not there then return 0, "did not reach the Warehouse Keeper (" .. (role.alive() and tostring(problem) or "stopped") .. ")" end
+        role.say("at the Warehouse Keeper")
+        task.wait(1) -- Town secures the loot
+        return D.store.visit(role.alive)
+    end)
+    if not ok then kinds, why = 0, "error: " .. tostring(kinds) end
+    Hooks.fromDirector = false
+    resumeMovers(was)
+    return kinds, why, bought
+end
+
+-- Called from tick: by itself, only while something of ours runs.
+function D.store.step()
+    local store, now = D.store, os.clock()
+    if store.busy or not (CFG.STORE or CFG.STORE_BUY > 0) or D.dry or now < store.checkAt then return end
+    store.checkAt = now + 10
+    if now - D.loadedAt < 30 or now < store.waitUntil or not runningText() then return end
+    if type(Store.data) ~= "table" then return end
+    local how, text = nil, ""
+    if CFG.STORE then how, text = store.want() end
+    local slots, price, nextCost = store.canBuy()
+    if slots > 0 then
+        text = (how and text .. ", and " or "") .. string.format("%d new slots for %s gold", slots, store.short(price))
+        how = how or store.pass() and "here" or "walk"
+    elseif nextCost and not how then
+        text = text .. (text ~= "" and " " or "") .. "Next slot costs " .. store.short(nextCost) .. ", waits for more gold."
+    end
+    store.status = text
+    if not how then return end
+    if how == "walk" then
+        local ok, why = D.ny.allowed()
+        if ok and (D.ny.busy or D.amp.busy) then ok, why = false, "Waits for another trip." end
+        if not ok then store.status = why return end
+    else
+        if Me.dead or Trade.key or Trade.was or Web.salvageBusy then return end
+        for _, name in ipairs({ "trade", "bond", "reforge", "smelt" }) do
+            if isRunning(ExtraMods[name]) then return end
+        end
+    end
+    store.busy = true
+    task.spawn(function()
+        log("Warehouse: " .. text .. (how == "here" and ", from here" or ", going to the Warehouse Keeper"))
+        local ok, kinds, why, bought
+        if how == "here" then
+            ok, kinds, why, bought = pcall(store.visit, function() return not Me.dead and not Trade.key and not D.tripStopped end)
+        else
+            ok, kinds, why, bought = pcall(store.walk)
+            if not ok then D.paused = nil end
+        end
+        if not ok then kinds, why = 0, "error: " .. tostring(kinds) end
+        store.busy, store.now = false, ""
+        store.waitUntil = os.clock() + ((kinds > 0 or (tonumber(bought) or 0) > 0) and 300 or 1800)
+        log("Warehouse: stored " .. kinds .. " kinds" .. (why and " (" .. why .. ")" or ""))
+    end)
+end
+
 local function tick(dt)
     track()
     -- The key check (keygate.lua) sends this with its check-in every 2 minutes.
@@ -38893,6 +39208,11 @@ local function tick(dt)
     if not crafted and not D.amp.warned then
         D.amp.warned = true
         log("Multiplier Stones error: " .. tostring(problem11))
+    end
+    local stored, problem12 = pcall(D.store.step)
+    if not stored and not D.store.warned then
+        D.store.warned = true
+        log("Warehouse error: " .. tostring(problem12))
     end
     resumeStep()
     pcall(leaveMineStep)
@@ -39478,6 +39798,9 @@ do
         function() CFG.NY_OPEN = not CFG.NY_OPEN D.ny.waitUntil = CFG.NY_OPEN and 0 or D.ny.waitUntil end)
     makeSwitch(page, at + 38, "Salvage quest: cheap gear", function() return CFG.NY_SALVAGE and "ON" or "OFF", CFG.NY_SALVAGE end,
         function() CFG.NY_SALVAGE = not CFG.NY_SALVAGE D.ny.waitUntil = CFG.NY_SALVAGE and 0 or D.ny.waitUntil end)
+    makeSwitch(page, at + 76, "Stable full: release up to Epic", function() return CFG.NY_RELEASE and "ON" or "OFF", CFG.NY_RELEASE end,
+        function() CFG.NY_RELEASE = not CFG.NY_RELEASE end)
+    at = at + 38
     makeSwitch(page, at + 76, "Swap Gold FAAN for boxes", function()
         if CFG.NY_BUY < 0 then return "AUTO (" .. D.ny.limit(D.ny.state and tonumber(D.ny.state.bought)) .. ")", true end
         return CFG.NY_BUY == 0 and "OFF" or string.format("%d A DAY (%d)", CFG.NY_BUY, 2 ^ CFG.NY_BUY - 1), CFG.NY_BUY > 0
@@ -39488,12 +39811,12 @@ do
     at = at + 38
     local go = makeButton(page, "Do now", 10, at + 76, W - 20, 30, THEME.card, THEME.text)
     go.MouseButton1Click:Connect(function() UIx.press(D.ny.again) end)
-    local help = makeText(page, "Salvage takes only unlocked gear up to Rare, +0, no runes, no set. Boxes cost 1, 2, 4, 8 ... Gold FAAN, "
-        .. "back to 1 every day; " .. CFG.NY_KEEP .. " always stay (website). AUTO: 3 boxes, 4 with " .. CFG.NY_RICH .. "+ seals.", 14, at + 112, W - 28, 46, 11, THEME.muted)
+    local help = makeText(page, "Release: never locked, Legendary+, mutant, 2+ stars or with gear. Salvage takes only unlocked gear up to Rare, +0, no runes, no set. Boxes cost 1, 2, 4, 8 ... Gold FAAN, "
+        .. "back to 1 every day; " .. CFG.NY_KEEP .. " always stay (website). AUTO: 3 boxes, 4 with " .. CFG.NY_RICH .. "+ seals.", 14, at + 112, W - 28, 60, 11, THEME.muted)
     help.TextWrapped = true
     help.TextYAlignment = Enum.TextYAlignment.Top
-    UIx.pages.newyear.height = at + 164
-    page.Size = UDim2.fromOffset(W, at + 164)
+    UIx.pages.newyear.height = at + 178
+    page.Size = UDim2.fromOffset(W, at + 178)
 
     UIx.nyUpdate = function()
         local ny = D.ny
@@ -39766,6 +40089,35 @@ do
     end
     bottom = bottom + 44
 
+    -- Warehouse (V5.48).
+    local keep = makeCard(Home, 10, bottom, W - 20, 66)
+    makeText(keep, "Warehouse", 10, 0, 90, 36, 12, THEME.text)
+    local keepNote = makeText(keep, "", 10, 34, W - 40, 28, 11, THEME.muted)
+    keepNote.TextWrapped = true
+    keepNote.TextYAlignment = Enum.TextYAlignment.Top
+    local buyButton = makeButton(keep, "", W - 20 - 212, 5, 110, 26, THEME.line, THEME.text)
+    buyButton.MouseButton1Click:Connect(function()
+        CFG.STORE_BUY = CFG.STORE_BUY > 0 and 0 or 70
+        D.storeRest = nil
+        saveSettings()
+        UIx.press(UIx.homeUpdate)
+    end)
+    table.insert(settings, { button = buyButton, getText = function()
+        return CFG.STORE_BUY > 0 and "Buy slots " .. CFG.STORE_BUY .. "%" or "Buy slots OFF", CFG.STORE_BUY > 0 and THEME.green
+    end })
+    local keepButton = makeButton(keep, "", W - 20 - 98, 5, 90, 26, THEME.line, THEME.text)
+    keepButton.MouseButton1Click:Connect(function()
+        CFG.STORE = not CFG.STORE
+        saveSettings()
+        UIx.press(UIx.homeUpdate)
+    end)
+    table.insert(settings, { button = keepButton, getText = function()
+        keepNote.Text = not (CFG.STORE or CFG.STORE_BUY > 0) and "Does nothing at the warehouse" or D.store.busy and (D.store.now ~= "" and D.store.now or "Working")
+            or D.store.status ~= "" and D.store.status or "Stores materials at " .. CFG.STORE_AT .. "% bag"
+        return CFG.STORE and "Store ON" or "Store OFF", CFG.STORE and THEME.green
+    end })
+    bottom = bottom + 74
+
     -- What this session brought in.
     local stats = makeCard(Home, 10, bottom, W - 20, 88)
     for index, name in ipairs({ "Raids", "Gear", "Runes", "Bag", "Tower floors", "Bosses", "Ore", "Time running" }) do
@@ -39862,6 +40214,16 @@ do
     row("home", "demon", "Archdemon form", "DEMON", { options = { { "hard", "HARD BOSSES" }, { "all", "EVERY BOSS" }, { "off", "OFF" } } })
     row("home", "revive", "Revive our accounts", "REVIVE")
     row("home", "party", "Party with our accounts", "PARTY")
+    row("home", "store", "Store materials by itself", "STORE", { note = "Cave ore, Rune Fragments, candy, stones, essences: 999 of each stay in the bag. Only goes when that frees 10% of the full tab.", set = function(v)
+        CFG.STORE = v
+        D.store.waitUntil = 0
+    end })
+    row("home", "storeAt", "Store when a bag tab is", "STORE_AT", { min = 50, max = 95, step = 5, unit = "% full" })
+    row("home", "storeBuy", "Buy warehouse slots", "STORE_BUY", { min = 0, max = 95, step = 5, unit = "% of the gold", set = function(v)
+        CFG.STORE_BUY = v
+        D.storeRest = nil
+    end,
+        note = "0 = OFF. Buys as soon as the next slot fits into this share of the gold; the rest stays. Each slot costs 25% more than the last." })
     row("director", "tower", "Auto Tower", "TOWER", { note = "OFF = raid only." })
     row("director", "raidFirst", "Raid first (leave the Tower)", "RAID_FIRST")
     row("director", "idle", "Tower after no raid", "IDLE_MIN", { min = 1, max = 60, step = 1, unit = "minutes" })
@@ -39883,6 +40245,8 @@ do
         CFG.NY_SALVAGE = v
         if v then D.ny.waitUntil = 0 end
     end })
+    row("newyear", "nyRelease", "Stable full: release up to Epic", "NY_RELEASE", {
+        note = "Only while catching pets. Never locked, Legendary or better, mutant, 2+ stars or with gear. Released pets do not come back." })
     row("newyear", "nyBuy", "Swap Gold FAAN for boxes", "NY_BUY", { options = { { -1, "AUTO" }, { 0, "OFF" }, { 1, "1 a day (1)" },
         { 2, "2 a day (3)" }, { 3, "3 a day (7)" }, { 4, "4 a day (15)" }, { 5, "5 a day (31)" }, { 6, "6 a day (63)" } },
         note = "In brackets: Gold FAAN per day. AUTO = 3 boxes, 4 with 250 or more seals.", set = function(v)
