@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.37
+-- PIXEL EMPIRE | ALL IN ONE V5.38
+-- V5.38: less lag with very many monsters (AFK farm on the sea maps): cheaper dodge planning with a
+--        time limit, and Max no longer builds the pictures of monster attacks nobody sees.
 -- V5.37: Max dashboard: Latest drops shows only GOD drops; its button switches to every drop and back.
 -- V5.36: Max dashboard: EXP row (EXP per hour of the last 10 minutes, time to the next level and to
 --        level 5000, EXP still needed, EXP potion time). AFK page: switch EXP potion x2 (also on the
@@ -179,7 +181,9 @@ local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnl
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V15.5
+-- PIXEL EMPIRE | AUTO RAID V15.6
+-- V15.6: Max: the marks of monster attacks (sea maps) are not built any more, BodyFx and
+-- T100ProcFx slowed down.
 -- V15.5: Black could make it slower: FPS limit 240 (now: never lowered, raised to 60 at most), the
 -- game's frame connections were searched and switched twice a second (removed), errors of the
 -- game's drawing code cost time every frame (that module is stopped now). Black goes in steps and
@@ -4279,12 +4283,14 @@ end
 -- Entities, Status and UI skip frames (still 35+ times a second), that makes room for more FPS.
 Lag.EVERY = { FX = 0.25, EastFx = 0.25, B21SetFx = 0.25, AvatarFx = 0.25, FeatFx = 0.25, SeaFx = 0.25,
     GW03Fx = 0.25, World = 0.2, LootView = 0.25, ReviveMarks = 0.5, YardMeter = 0.5, RomanPort = 0.25,
-    Waystone = 0.25, Music = 1 }
+    Waystone = 0.25, Music = 1, BodyFx = 0.25, T100ProcFx = 0.25 }
+Lag.MARKS = { tele = true, wave = true, gaps = true, safe = true, beam = true, spinbeam = true,
+    ringBoom = true, doomBlast = true, pground = true, cast = true }
 Lag.CLOCK = { ReviveMarks = true, Status = true } -- update(now), not update(seconds passed)
 Lag.FULL = { Me = 0, Mining = 0, MineCave = 0, Entities = 1 / 70, Status = 1 / 70, UI = 1 / 70 } -- 0: only timed, for the log
 Lag.wrapped, Lag.guis, Lag.bad = {}, {}, {}
 Lag.cost, Lag.log, Lag.logAt, Lag.logFrames, Lag.total = {}, {}, os.clock(), 0, 0
-Lag.step, Lag.stepAt = 0, 0
+Lag.step, Lag.stepAt, Lag.events = 0, 0, {}
 
 function Lag.module(name)
     local object = Client:FindFirstChild(name)
@@ -4316,7 +4322,9 @@ function Lag.slow(name, every)
         cost.frames = cost.frames + 1
         if every > 0 then
             local now = os.clock()
-            passed = passed + (byClock and (now - (cost.last or now)) or (tonumber(value) or 0))
+            -- V15.6 real time: the game counts 0.1 s a frame at most, so below 10 FPS effects lived
+            -- longer and longer and piled up.
+            passed = passed + ((byClock or (cost.last and Lag.EVERY[name])) and math.min(now - (cost.last or now), 2) or (tonumber(value) or 0))
             cost.last = now
             if passed < every then return end
             if not byClock then value = passed end
@@ -4336,6 +4344,46 @@ function Lag.slow(name, every)
     end)
 end
 
+-- V15.6: what each kind of combat event costs in the game's effect code (lag_log.txt).
+function Lag.timeEffects(fx)
+    local readUpvalues = (type(debug) == "table" and debug.getupvalues) or getupvalues
+    if type(readUpvalues) ~= "function" or not fx or type(fx.play) ~= "function" then return end
+    local ok, values = pcall(readUpvalues, fx.play)
+    for _, handlers in pairs(ok and type(values) == "table" and values or {}) do
+        if type(handlers) == "table" and type(rawget(handlers, "tele")) == "function"
+            and type(rawget(handlers, "sbfx")) == "function" then
+            local kinds = {}
+            for kind, fn in pairs(handlers) do
+                if type(kind) == "string" and type(fn) == "function" and string.sub(kind, 1, 1) ~= "_" then kinds[kind] = fn end
+            end
+            for kind, fn in pairs(kinds) do
+                Lag.replace(handlers, kind, function(...)
+                    local start = os.clock()
+                    local row = Lag.events[kind]
+                    if not row then row = { time = 0, count = 0 } Lag.events[kind] = row end
+                    row.count = row.count + 1
+                    local result = table.pack(fn(...))
+                    row.time = row.time + os.clock() - start
+                    return table.unpack(result, 1, result.n)
+                end)
+            end
+            return
+        end
+    end
+end
+
+function Lag.eventText(seconds)
+    local rows = {}
+    for kind, row in pairs(Lag.events) do table.insert(rows, { kind = kind, time = row.time, count = row.count }) end
+    Lag.events = {}
+    table.sort(rows, function(a, b) return a.time > b.time end)
+    local parts = {}
+    for index = 1, math.min(5, #rows) do
+        table.insert(parts, string.format("%s %.1f ms (%.0f)", rows[index].kind, rows[index].time * 1000 / seconds, rows[index].count / seconds))
+    end
+    return #parts > 0 and " | combat events, ms a second (how many): " .. table.concat(parts, ", ") or ""
+end
+
 -- Black, once.
 function Lag.quiet()
     for name, every in pairs(Lag.EVERY) do Lag.slow(name, every) end
@@ -4346,6 +4394,20 @@ function Lag.quiet()
     local fx = Lag.module("FX")
     Lag.replace(fx, "enchSpark", nothing)
     Lag.replace(fx, "sparkle", nothing)
+    Lag.replace(fx, "death", nothing) -- smoke and corpse; the game removes the monster by itself
+    -- V15.6: the red marks of monster attacks were still built (6-10 pictures each) although
+    -- nothing is shown. Only kinds that just draw; the rename is kept, our dodge reads it.
+    local sea = Lag.module("SeaBossFx")
+    local play = sea and sea.play
+    Lag.timeEffects(fx)
+    Lag.replace(sea, "play", function(e)
+        if type(e) == "table" and Lag.MARKS[e.k] then
+            e.t, e.k = e.k, nil
+            Lag.marks = (Lag.marks or 0) + 1
+            return
+        end
+        return play(e)
+    end)
 end
 
 -- Max: the game's own windows and bars are not drawn either.
@@ -4510,7 +4572,8 @@ function Lag.report(frames)
     Lag.write(string.format("%s | %.0f FPS | %s MB | %s objects | %d entities%s",
         tostring(Lag.World and Lag.World.zone), Lag.logFrames / seconds, memory, objects, views,
         #parts > 0 and string.format(" | game code %.2f ms a frame (about %.2f saved): %s", total, saved,
-        table.concat(parts, ", ")) or ""))
+        table.concat(parts, ", ")) or "") .. (Lag.marks and string.format(" | %d attack marks not drawn", Lag.marks) or "") .. Lag.eventText(seconds))
+    Lag.marks = nil
     Lag.logAt, Lag.logFrames = now, 0
 end
 
@@ -11105,7 +11168,9 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V2.4
+-- PIXEL EMPIRE | SEA BOSS FARM V2.6
+-- V2.6: less lag with very many monsters: the dodge plans cheaper and never more than about a
+--   fifth of the time, attacks too far away are not kept. seaboss_dodge.txt: LOAD lines.
 -- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
 --   we fought it) while we are dead or respawning: after the respawn we go back to the
 --   spot where Rahu was last seen and stand there RAHU_LOOT_WAIT (2) s to pick up the
@@ -12962,7 +13027,8 @@ end
 --==============================================================--
 
 local Dodge = { hazards = {}, known = {}, freeCache = {}, active = false, lastDirection = 0,
-    lines = {}, changed = false, savedAt = 0, dodged = 0, hits = 0, near = 0 }
+    lines = {}, changed = false, savedAt = 0, dodged = 0, hits = 0, near = 0,
+    load = { at = 0, time = 0, plans = 0, max = 0, hazards = 0 } }
 
 Dodge.directions = {}
 for step = 0, 7 do
@@ -12989,6 +13055,7 @@ end
 
 function Dodge.clear()
     Dodge.hazards = {}
+    Dodge.held = nil
     Dodge.active = false
 end
 
@@ -13044,9 +13111,14 @@ function Dodge.circle(x, y, radius)
 end
 
 function Dodge.entityCircle(id, x, y, radius)
+    local readAt = -math.huge
     return function(px, py)
-        local ex, ey = entityPosition(Entities.get(id))
-        if ex and ey then x, y = ex, ey end
+        local now = os.clock()
+        if now - readAt > 0.03 then -- asked thousands of times per plan, it moves once a frame
+            readAt = now
+            local ex, ey = entityPosition(Entities.get(id))
+            if ex and ey then x, y = ex, ey end
+        end
         return math.sqrt((px - x)^2 + (py - y)^2) - radius
     end
 end
@@ -13111,6 +13183,12 @@ function Dodge.telegraph(e)
     local follow = e.follow or e.fol
     if follow ~= nil and follow == Entities.localId() then return end -- glued to us
     if not x or not y then return end
+    -- Too far to matter before it lands (many monsters: these filled the list of 120).
+    local px, py = getPosition()
+    if follow == nil and px and py then
+        local reach = math.max(num(e.r, 0), num(e.len, 0), e.shape == "ring" and 380 or 200) + num(e.w, 56)
+        if math.sqrt((px - x)^2 + (py - y)^2) - reach > Dodge.speed() * delay + 250 then return end
+    end
     if e.shape == "cone" then
         local half = num(e.half)
         if not half then
@@ -13988,9 +14066,10 @@ function Dodge.cost(samples, px, py, direction, walk, speed, free, dash, goal, l
             moved = speed * math.min(sample.t, walk)
         end
         moved = math.min(moved, free)
-        local ok, clearance = pcall(sample.hazard.distance, px + direction[1] * moved,
-            py + direction[2] * moved, sample.clock)
-        clearance = (ok and clearance or 0) - sample.hazard.margin
+        -- No pcall here: Dodge.samples already left out shapes that fail, and this runs
+        -- up to 18,000 times per plan.
+        local clearance = sample.hazard.distance(px + direction[1] * moved,
+            py + direction[2] * moved, sample.clock) - sample.hazard.margin
         if clearance < 0 then
             cost = cost + 400 + math.min(-clearance, 250) * 4
             if cost >= limit then return cost end
@@ -14021,7 +14100,32 @@ end
 
 -- Moves for one tick while attacks are near. goal = { x, y, hold, keep }: where we
 -- want to be (the boss and the range to keep). Returns false when nothing threatens us.
+-- V2.6: after a plan the same direction is kept for 4 times as long as the plan took
+-- (0.15 s at most), so with very many attacks the planning cannot eat every frame.
 function Dodge.step(goal)
+    local held, startedAt = Dodge.held, os.clock()
+    if held and startedAt < held and CONFIG.DODGE and Dodge.active then
+        local direction = Dodge.directions[Dodge.lastDirection]
+        if direction then moveToward(direction[1] * 100, direction[2] * 100) else releaseKeys() end
+        return true
+    end
+    local result = Dodge.plan(goal)
+    local took = os.clock() - startedAt
+    Dodge.held = result and startedAt + took + math.min(took * 4, 0.15) or nil
+    local load = Dodge.load
+    load.time, load.plans, load.max = load.time + took, load.plans + 1, math.max(load.max, took)
+    load.hazards = math.max(load.hazards, #Dodge.hazards)
+    if startedAt - load.at >= 30 then
+        if load.hazards > 0 then
+            Dodge.log(string.format("LOAD %d plans, %.1f ms each, longest %.1f ms, up to %d attacks at once",
+                load.plans, load.time * 1000 / load.plans, load.max * 1000, load.hazards))
+        end
+        Dodge.load = { at = startedAt, time = 0, plans = 0, max = 0, hazards = 0 }
+    end
+    return result
+end
+
+function Dodge.plan(goal)
     Dodge.prune()
     Dodge.active = false
     if not CONFIG.DODGE or #Dodge.hazards == 0 then return false end
@@ -16138,7 +16242,7 @@ end)()
 
 local RahuMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAHU V1.2  (built from Sea Boss Farm V2.4 by build.py)
+-- PIXEL EMPIRE | AUTO RAHU V1.2  (built from Sea Boss Farm V2.6 by build.py)
 -- Only Tialis' ritual and Rahu (the Crimson Devil-Ray Wyrm) on the Aurelian Reef:
 --   * walks to the reef by itself (Town -> Nerio -> cave -> reef gate);
 --   * Rahu not up and Tialis not resting: offers the Golden Eye, the Sky-Gold Eye
@@ -16151,6 +16255,8 @@ local RahuMod = (function()
 -- Its own settings (pe_rahu_<id>.json) and logs (autorahu_*.txt).
 --
 -- Sea Boss Farm V2.5 notes:
+-- V2.6: less lag with very many monsters: the dodge plans cheaper and never more than about a
+--   fifth of the time, attacks too far away are not kept. seaboss_dodge.txt: LOAD lines.
 -- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
 --   we fought it) while we are dead or respawning: after the respawn we go back to the
 --   spot where Rahu was last seen and stand there RAHU_LOOT_WAIT (2) s to pick up the
@@ -18007,7 +18113,8 @@ end
 --==============================================================--
 
 local Dodge = { hazards = {}, known = {}, freeCache = {}, active = false, lastDirection = 0,
-    lines = {}, changed = false, savedAt = 0, dodged = 0, hits = 0, near = 0 }
+    lines = {}, changed = false, savedAt = 0, dodged = 0, hits = 0, near = 0,
+    load = { at = 0, time = 0, plans = 0, max = 0, hazards = 0 } }
 
 Dodge.directions = {}
 for step = 0, 7 do
@@ -18034,6 +18141,7 @@ end
 
 function Dodge.clear()
     Dodge.hazards = {}
+    Dodge.held = nil
     Dodge.active = false
 end
 
@@ -18089,9 +18197,14 @@ function Dodge.circle(x, y, radius)
 end
 
 function Dodge.entityCircle(id, x, y, radius)
+    local readAt = -math.huge
     return function(px, py)
-        local ex, ey = entityPosition(Entities.get(id))
-        if ex and ey then x, y = ex, ey end
+        local now = os.clock()
+        if now - readAt > 0.03 then -- asked thousands of times per plan, it moves once a frame
+            readAt = now
+            local ex, ey = entityPosition(Entities.get(id))
+            if ex and ey then x, y = ex, ey end
+        end
         return math.sqrt((px - x)^2 + (py - y)^2) - radius
     end
 end
@@ -18156,6 +18269,12 @@ function Dodge.telegraph(e)
     local follow = e.follow or e.fol
     if follow ~= nil and follow == Entities.localId() then return end -- glued to us
     if not x or not y then return end
+    -- Too far to matter before it lands (many monsters: these filled the list of 120).
+    local px, py = getPosition()
+    if follow == nil and px and py then
+        local reach = math.max(num(e.r, 0), num(e.len, 0), e.shape == "ring" and 380 or 200) + num(e.w, 56)
+        if math.sqrt((px - x)^2 + (py - y)^2) - reach > Dodge.speed() * delay + 250 then return end
+    end
     if e.shape == "cone" then
         local half = num(e.half)
         if not half then
@@ -19033,9 +19152,10 @@ function Dodge.cost(samples, px, py, direction, walk, speed, free, dash, goal, l
             moved = speed * math.min(sample.t, walk)
         end
         moved = math.min(moved, free)
-        local ok, clearance = pcall(sample.hazard.distance, px + direction[1] * moved,
-            py + direction[2] * moved, sample.clock)
-        clearance = (ok and clearance or 0) - sample.hazard.margin
+        -- No pcall here: Dodge.samples already left out shapes that fail, and this runs
+        -- up to 18,000 times per plan.
+        local clearance = sample.hazard.distance(px + direction[1] * moved,
+            py + direction[2] * moved, sample.clock) - sample.hazard.margin
         if clearance < 0 then
             cost = cost + 400 + math.min(-clearance, 250) * 4
             if cost >= limit then return cost end
@@ -19066,7 +19186,32 @@ end
 
 -- Moves for one tick while attacks are near. goal = { x, y, hold, keep }: where we
 -- want to be (the boss and the range to keep). Returns false when nothing threatens us.
+-- V2.6: after a plan the same direction is kept for 4 times as long as the plan took
+-- (0.15 s at most), so with very many attacks the planning cannot eat every frame.
 function Dodge.step(goal)
+    local held, startedAt = Dodge.held, os.clock()
+    if held and startedAt < held and CONFIG.DODGE and Dodge.active then
+        local direction = Dodge.directions[Dodge.lastDirection]
+        if direction then moveToward(direction[1] * 100, direction[2] * 100) else releaseKeys() end
+        return true
+    end
+    local result = Dodge.plan(goal)
+    local took = os.clock() - startedAt
+    Dodge.held = result and startedAt + took + math.min(took * 4, 0.15) or nil
+    local load = Dodge.load
+    load.time, load.plans, load.max = load.time + took, load.plans + 1, math.max(load.max, took)
+    load.hazards = math.max(load.hazards, #Dodge.hazards)
+    if startedAt - load.at >= 30 then
+        if load.hazards > 0 then
+            Dodge.log(string.format("LOAD %d plans, %.1f ms each, longest %.1f ms, up to %d attacks at once",
+                load.plans, load.time * 1000 / load.plans, load.max * 1000, load.hazards))
+        end
+        Dodge.load = { at = startedAt, time = 0, plans = 0, max = 0, hazards = 0 }
+    end
+    return result
+end
+
+function Dodge.plan(goal)
     Dodge.prune()
     Dodge.active = false
     if not CONFIG.DODGE or #Dodge.hazards == 0 then return false end
@@ -39290,4 +39435,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.37" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.38" or "Auto Raid + Tower V1.3") .. " loaded")
