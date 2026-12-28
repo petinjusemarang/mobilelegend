@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.34
+-- PIXEL EMPIRE | ALL IN ONE V5.35
+-- V5.35: AFK spot CINDERDEEP moved from the middle of the map (almost no monsters spawn around it)
+--        to the Colony Hearth (1848, 1352), where they spawn on every side. Bosses as before.
 -- V5.34: Mine cave V1.8: switch Shard hunt (also on the website, page Mine): farms Multiplier Shards.
 --        Goes where the most rock and blast rocks are left (floors 8-10 after the boss gate), our
 --        accounts spread over the floors, counts the shards per hour.
@@ -7480,8 +7482,8 @@ local Net = require(Shared.Net)
 -- CONFIG
 --==============================================================--
 
--- V2.9 (patch 2026-12-27): "AFK spot" CINDERDEEP (All in One): the Sea page stands in the middle
--- of Cinderdeep Plain (UW2 1152, 1150, Lv 1,450+) and goes out for the bosses and mini-bosses of
+-- V2.9 (patch 2026-12-27): "AFK spot" CINDERDEEP (All in One): the Sea page stands at the Colony
+-- Hearth of Cinderdeep Plain (UW2 1848, 1352, most monsters, Lv 1,450+) and goes out for the bosses and mini-bosses of
 -- that map. All trips use the free Fountain Teleport of Town and the Roman Port.
 
 local CONFIG = {
@@ -7490,7 +7492,7 @@ local CONFIG = {
     AFK_Y = 787,
     -- "sunken" = the spot above. "aurelian" (All in One only, V2.2): the Sea page stands
     -- at its spot in the Aurelian Reef and only fights the Tidegrave and Aurelian bosses,
-    -- once at least 2 of them have spawned. "cinderdeep" (V2.9): the same in the middle of
+    -- once at least 2 of them have spawned. "cinderdeep" (V2.9): the same at the Colony Hearth of
     -- Cinderdeep Plain, for the bosses of that map.
     SPOT = "sunken",
     FARM_MAP = "W1",           -- AFK spot MAP (V2.7): the map whose monsters are killed
@@ -7669,7 +7671,7 @@ local function stoppedText()
             .. " and kills every monster there" .. (CONFIG.MAP_BOSSES and ", bosses too." or " (no bosses).")
     end
     if aurelian() and CONFIG.SPOT == "cinderdeep" then
-        return "Press Start. It stands in the middle of Cinderdeep Plain and goes out for the bosses there (Lv 1,450+)."
+        return "Press Start. It stands at the Colony Hearth of Cinderdeep Plain (most monsters) and goes out for the bosses there (Lv 1,450+)."
     end
     if aurelian() then
         return "Press Start. It stands at the Aurelian Reef spot and goes out when 2 sea bosses are up."
@@ -10716,7 +10718,7 @@ end
 
 -- Where to AFK. SUNKEN = the land route above, MAP = every monster of one map (V2.7),
 -- AURELIAN (All in One) = the reef spot (the Sea page, only the Tidegrave and Aurelian
--- bosses, at least 2 up), CINDERDEEP (All in One, V2.9) = the middle of Cinderdeep Plain.
+-- bosses, at least 2 up), CINDERDEEP (All in One, V2.9) = the Colony Hearth of Cinderdeep Plain.
 do
     local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW, WINDOW_WIDTH - 20, 34)
     makeText(card, "AFK spot", 12, 0, 186, 34, 12, THEME.text)
@@ -11101,7 +11103,7 @@ local SeaMod = (function()
 --     Emperor Siphonophore, The Gyre Weaver, and three mini-bosses. Switch "Maps": ALL, CAVE+REEF,
 --     CAVE, REEF, CINDERDEEP. Their timers come from Leefaan (Town) or Rhea (on the map: "u2Times").
 --   * Their attacks are dodged (DODGE_DEEP below).
---   * AFK Farm spot CINDERDEEP: stands in the middle of the map and goes out as soon as one of
+--   * AFK Farm spot CINDERDEEP: stands at the Colony Hearth (most monsters) and goes out as soon as one of
 --     its bosses (or mini-bosses, switch "Mini-bosses") is up.
 --
 -- V2.3: Roman Port bridge walked with the analog touch stick on a computed lane (it got
@@ -11276,10 +11278,13 @@ local CONFIG = {
     -- Aurelian Reef (the monsters there are farmed) and only goes out for the bosses
     -- (cave boss, reef boss, roaming reef boss; no minis, eyes or ritual) once
     -- AFK_MIN_BOSSES of them have spawned. It comes back when none is left.
-    -- "cinderdeep" (V2.5): the middle of Cinderdeep Plain, for the bosses of that map only.
+    -- "cinderdeep" (V2.5): Cinderdeep Plain, for the bosses of that map only. Spot = the Colony
+    -- Hearth (Ember Caldera): the game spawns monsters in a ring 150-250 around a player, only on
+    -- the squares of Shared.Config.SeaCaveSpawn. Here the whole ring counts; at the old spot
+    -- (1152, 1150, the middle) only 5% of it. Next best: the Loom (1160, 1896).
     AFK_SPOTS = {
         aurelian = { zone = "UW1", x = 768.852, y = 853.416, min = 2, name = "Aurelian" },
-        cinderdeep = { zone = "UW2", x = 1152, y = 1150, min = 1, name = "Cinderdeep" },
+        cinderdeep = { zone = "UW2", x = 1848, y = 1352, min = 1, name = "Cinderdeep" },
     },
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AFK_NUDGE = 240,           -- seconds between small steps while AFK
@@ -16143,7 +16148,7 @@ local RahuMod = (function()
 --     Emperor Siphonophore, The Gyre Weaver, and three mini-bosses. Switch "Maps": ALL, CAVE+REEF,
 --     CAVE, REEF, CINDERDEEP. Their timers come from Leefaan (Town) or Rhea (on the map: "u2Times").
 --   * Their attacks are dodged (DODGE_DEEP below).
---   * AFK Farm spot CINDERDEEP: stands in the middle of the map and goes out as soon as one of
+--   * AFK Farm spot CINDERDEEP: stands at the Colony Hearth (most monsters) and goes out as soon as one of
 --     its bosses (or mini-bosses, switch "Mini-bosses") is up.
 --
 -- V2.3: Roman Port bridge walked with the analog touch stick on a computed lane (it got
@@ -16318,10 +16323,13 @@ local CONFIG = {
     -- Aurelian Reef (the monsters there are farmed) and only goes out for the bosses
     -- (cave boss, reef boss, roaming reef boss; no minis, eyes or ritual) once
     -- AFK_MIN_BOSSES of them have spawned. It comes back when none is left.
-    -- "cinderdeep" (V2.5): the middle of Cinderdeep Plain, for the bosses of that map only.
+    -- "cinderdeep" (V2.5): Cinderdeep Plain, for the bosses of that map only. Spot = the Colony
+    -- Hearth (Ember Caldera): the game spawns monsters in a ring 150-250 around a player, only on
+    -- the squares of Shared.Config.SeaCaveSpawn. Here the whole ring counts; at the old spot
+    -- (1152, 1150, the middle) only 5% of it. Next best: the Loom (1160, 1896).
     AFK_SPOTS = {
         aurelian = { zone = "UW1", x = 768.852, y = 853.416, min = 2, name = "Aurelian" },
-        cinderdeep = { zone = "UW2", x = 1152, y = 1150, min = 1, name = "Cinderdeep" },
+        cinderdeep = { zone = "UW2", x = 1848, y = 1352, min = 1, name = "Cinderdeep" },
     },
     AFK_DRIFT = 25,            -- walk back when pushed this far from the spot
     AFK_NUDGE = 240,           -- seconds between small steps while AFK
@@ -39130,4 +39138,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.34" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.35" or "Auto Raid + Tower V1.3") .. " loaded")
