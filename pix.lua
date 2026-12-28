@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.35
+-- PIXEL EMPIRE | ALL IN ONE V5.36
+-- V5.36: Max dashboard: EXP row (EXP per hour of the last 10 minutes, time to the next level and to
+--        level 5000, EXP still needed, EXP potion time). AFK page: switch EXP potion x2 (also on the
+--        website): while AFK farming it drinks one, and the next when 5 minutes are left.
 -- V5.35: AFK spot CINDERDEEP moved from the middle of the map (almost no monsters spawn around it)
 --        to the Colony Hearth (1848, 1352), where they spawn on every side. Bosses as before.
 -- V5.34: Mine cave V1.8: switch Shard hunt (also on the website, page Mine): farms Multiplier Shards.
@@ -7498,6 +7501,8 @@ local CONFIG = {
     FARM_MAP = "W1",           -- AFK spot MAP (V2.7): the map whose monsters are killed
     MAP_BOSSES = true,         -- AFK spot MAP: bosses and mini-bosses too
     STATLOCK = false,          -- V2.8: statlock trips while AFK farming (switch "Statlock bosses")
+    EXP_POTION = false,        -- V3.0: drinks EXP Potion x2 while AFK farming (switch "EXP potion x2")
+    EXP_POTION_LEFT = 300,     -- seconds left when the next bottle is drunk
     MOB_RANGE = 45,            -- AFK spot MAP: stand this close to a monster
     MOB_STALL = 20,            -- AFK spot MAP: monster loses no health this long: skip it
     MOB_SKIP = 120,            -- for this many seconds
@@ -7648,6 +7653,7 @@ function Settings.load()
         if type(saved.farmMap) == "string" and MAP_NAMES[saved.farmMap] then CONFIG.FARM_MAP = saved.farmMap end
         if type(saved.mapBosses) == "boolean" then CONFIG.MAP_BOSSES = saved.mapBosses end
         if type(saved.statlock) == "boolean" then CONFIG.STATLOCK = saved.statlock end
+        if type(saved.expPotion) == "boolean" then CONFIG.EXP_POTION = saved.expPotion end
         if tonumber(saved.minMaps) then
             CONFIG.MIN_MAPS = math.clamp(math.floor(saved.minMaps), 1, #FARM - 1)
         end
@@ -7659,7 +7665,7 @@ function Settings.save()
         writefile(Settings.file, game:GetService("HttpService"):JSONEncode({
             autoBoss = CONFIG.AUTO_BOSS, easyOnly = CONFIG.EASY_ONLY, portOnly = CONFIG.PORT_ONLY, minMaps = CONFIG.MIN_MAPS,
             spot = CONFIG.SPOT, farmMap = CONFIG.FARM_MAP, mapBosses = CONFIG.MAP_BOSSES,
-            statlock = CONFIG.STATLOCK }))
+            statlock = CONFIG.STATLOCK, expPotion = CONFIG.EXP_POTION }))
     end)
 end
 
@@ -10471,7 +10477,8 @@ local SEA_ROW = SeaLink and 42 or 0 -- the switch for the sea bosses
 local SPOT_ROW = 42 -- the switch SUNKEN / MAP (/ AURELIAN with the Sea page)
 local MAP_ROW = 42 -- V2.7: the map for spot MAP + its Bosses switch
 local STAT_ROW = 42 -- V2.8: the switch "Statlock bosses"
-local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW + 42 + 10
+local POTION_ROW = 42 -- V3.0: the switch "EXP potion x2"
+local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + TIMER_HEIGHT + 8 + 34 + 8 + 34 + 8 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW + POTION_ROW + 42 + 10
 
 local THEME = {
     window = Color3.fromRGB(20, 17, 26),
@@ -10843,7 +10850,72 @@ do
     end)
 end
 
-UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
+-- V3.0: EXP Potion x2 (30 min a bottle, more bottles add time) while AFK farming, on every spot.
+-- Drinks when none works, and again when 5 minutes are left. Never two within 24 minutes, so no
+-- bottle is lost if the answer of the server comes late.
+do
+    local Potion = { nextAt = 0 }
+    function Potion.count()
+        local mats = Store.data and Store.data.mats
+        return type(mats) == "table" and tonumber(mats.ExpPotion) or 0
+    end
+    function Potion.left()
+        local boosts = Store.data and Store.data.boosts
+        return math.max(0, (type(boosts) == "table" and tonumber(boosts.xp) or 0) - workspace:GetServerTimeNow())
+    end
+    function Potion.step()
+        if not CONFIG.EXP_POTION or os.clock() < Potion.nextAt then return end
+        if not ((running and not Stat.quest) or seaAfkOn()) then return end
+        if Me.dead or baseZone(Me.zone or Store.zone) == "Town" then return end
+        if Potion.count() < 1 or Potion.left() > CONFIG.EXP_POTION_LEFT then return end
+        Potion.nextAt = os.clock() + 60 -- refused: again in a minute
+        local before = Potion.count()
+        local ok, accepted, answer = pcall(Store.request, "use", { id = "ExpPotion" })
+        if ok and accepted then
+            Potion.nextAt = os.clock() + 24 * 60
+            Log.add("EXP potion drunk, had " .. before)
+        else
+            Log.add("EXP potion refused: " .. tostring(ok and answer or accepted))
+        end
+    end
+
+    local card = makeCard(Body, 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW, WINDOW_WIDTH - 20, 34)
+    makeText(card, "EXP potion x2", 12, 2, 186, 16, 12, THEME.text)
+    local info = makeText(card, "", 12, 17, 180, 14, 10, THEME.muted)
+    info.TextTruncate = Enum.TextTruncate.AtEnd
+    local switch = makeButton(card, "", 206, 5, 92, 24, THEME.line, THEME.text)
+    local function show()
+        switch.Text = CONFIG.EXP_POTION and "ON" or "OFF"
+        switch.BackgroundColor3 = CONFIG.EXP_POTION and THEME.green or THEME.line
+        switch.TextColor3 = CONFIG.EXP_POTION and THEME.goldText or THEME.text
+    end
+    show()
+    table.insert(UI.remote, { key = "expPotion", label = "EXP potion x2", note = "While AFK farming: drinks one, and the next when 5 minutes are left.",
+        get = function() return CONFIG.EXP_POTION end, set = function(v) CONFIG.EXP_POTION = v Settings.save() end, show = show })
+    switch.MouseButton1Click:Connect(function()
+        CONFIG.EXP_POTION = not CONFIG.EXP_POTION
+        Log.add("EXP potion (AFK) " .. (CONFIG.EXP_POTION and "on" or "off"))
+        show()
+        Settings.save()
+    end)
+    task.spawn(function()
+        while info.Parent do
+            local ok, problem = pcall(Potion.step)
+            if not ok and not Potion.warned then
+                Potion.warned = true
+                Log.add("EXP potion error: " .. tostring(problem))
+            end
+            pcall(function()
+                local left, count = math.floor(Potion.left()), Potion.count()
+                info.Text = (left > 0 and string.format("%d:%02d left, ", left // 60, left % 60) or "not active, ")
+                    .. (count > 0 and count .. " in bag" or "none in bag")
+            end)
+            task.wait(1)
+        end
+    end)
+end
+
+UI.start = makeButton(Body, "Start", 10, 70 + TIMER_HEIGHT + 92 + SEA_ROW + SPOT_ROW + MAP_ROW + STAT_ROW + POTION_ROW, WINDOW_WIDTH - 20, 42, THEME.gold, THEME.goldText)
 UI.start.MouseButton1Click:Connect(function()
     if running or seaAfkOn() then
         if Hooks.userStop then Hooks.userStop("afk") end
@@ -11000,7 +11072,7 @@ Hooks.afkSeaShow = function() if UI.showSea then UI.showSea() end end
 -- The Mine tab shows the statlock timers under its switch.
 Hooks.statStatus = function() return Stat.status() end
 Hooks.statNeedRead = function() return Timer.updatedAt == nil end
-print("[Pixel Empire] AFK Farm V2.9 module loaded")
+print("[Pixel Empire] AFK Farm V3.0 module loaded")
 
 return {
     start = startFarm,
@@ -38774,7 +38846,7 @@ function D.feed.step()
 end
 
 -- EXP and gold since the script started.
-D.gain = { xp = 0, since = os.clock() }
+D.gain = { xp = 0, since = os.clock(), list = {}, WINDOW = 600, GOAL = 5000 }
 pcall(function() D.gain.formulas = require(game:GetService("ReplicatedStorage").Shared.Formulas) end)
 function D.gain.next(level)
     local ok, need = pcall(function() return D.gain.formulas.xpToNext(level) end)
@@ -38793,6 +38865,48 @@ function D.gain.step()
     end
     gain.level, gain.last = level, xp
     gain.gold = gain.gold or gold
+    -- The pace of the last 10 minutes; starts anew when something starts to run after a pause.
+    local list, now, busy = gain.list, os.clock(), runningText() ~= nil
+    if busy and not gain.busy then table.clear(list) end
+    gain.busy = busy
+    if #list == 0 or now - list[#list][1] >= 10 then table.insert(list, { now, gain.xp }) end
+    while #list > 2 and now - list[2][1] >= gain.WINDOW do table.remove(list, 1) end
+end
+
+-- EXP per hour now, nil while less than a minute was measured.
+function D.gain.pace()
+    local first = D.gain.list[1]
+    local seconds = first and os.clock() - first[1] or 0
+    if seconds < 60 then return nil end
+    return (D.gain.xp - first[2]) / seconds * 3600
+end
+
+-- EXP from here to the goal level, with the game's own table.
+function D.gain.left()
+    local gain = D.gain
+    if not gain.level or not gain.last then return nil end
+    if gain.level >= gain.GOAL then return 0 end
+    if not gain.sum then
+        local sum, total = {}, 0
+        for level = gain.GOAL - 1, 1, -1 do
+            local need = gain.next(level)
+            if not need then return nil end
+            total = total + need
+            sum[level] = total
+        end
+        gain.sum = sum
+    end
+    return math.max(0, gain.sum[gain.level] - gain.last)
+end
+
+-- "12d 4h 33m"
+function UIx.long(seconds)
+    if seconds ~= seconds or seconds >= 86400 * 36500 then return "100+ years" end
+    local minutes = math.ceil(seconds / 60)
+    local d, h, m = minutes // 1440, minutes // 60 % 24, minutes % 60
+    if d > 0 then return string.format("%dd %dh %dm", d, h, m) end
+    if h > 0 then return string.format("%dh %dm", h, m) end
+    return string.format("%dm", m)
 end
 
 function UIx.short(n)
@@ -38818,7 +38932,7 @@ end
 
 function UIx.dash.build()
     local dash = UIx.dash
-    local WIDE, HIGH = 960, 560
+    local WIDE, HIGH = 960, 628
     local gui = make("ScreenGui", CoreGui, { Name = "PE_Dashboard", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 998 })
     dash.gui = gui
     make("Frame", gui, { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(11, 9, 15), BorderSizePixel = 0, Active = false })
@@ -38902,8 +39016,17 @@ function UIx.dash.build()
         dash.bars[index] = bar
     end
 
+    -- EXP: pace, time to the next level and to level 5000, potion
+    local exp = makeCard(root, 0, 280, 960, 58)
+    for index, row in ipairs({ { "pace", "EXP per hour (last 10 min)" }, { "nextLevel", "Next level in" },
+        { "goal", "Level " .. D.gain.GOAL .. " in" }, { "expLeft", "EXP to level " .. D.gain.GOAL }, { "potion", "EXP potion x2" } }) do
+        local x = 16 + (index - 1) * 188
+        t[row[1] .. "Name"] = makeText(exp, row[2], x, 8, 180, 16, 12, THEME.muted)
+        t[row[1]] = makeText(exp, "", x, 26, 180, 24, 18, index == 3 and THEME.gold or THEME.text, true)
+    end
+
     -- Drops
-    local drops = makeCard(root, 0, 280, 372, 280)
+    local drops = makeCard(root, 0, 348, 372, 280)
     makeText(drops, "Latest drops", 16, 8, 200, 20, 14, THEME.gold, true)
     t.dropCount = right(makeText(drops, "", 216, 8, 140, 20, 12, THEME.muted))
     dash.drops = {}
@@ -38922,16 +39045,16 @@ function UIx.dash.build()
             t[name] = right(makeText(card, "", 16, top, width1 - 32, 20, 13, THEME.text, true))
         end
     end
-    local session = makeCard(root, 382, 280, 198, 280)
+    local session = makeCard(root, 382, 348, 198, 280)
     makeText(session, "This session", 16, 8, 160, 20, 14, THEME.gold, true)
-    rows(session, 198, { "Time running", "EXP per hour", "Gold", "Raids", "Tower floors", "Bosses", "Gear", "Runes", "Ore", "Deaths", "Multiplier Stones" }, 33)
-    local world = makeCard(root, 590, 280, 370, 122)
+    rows(session, 198, { "Time running", "EXP gained", "Gold", "Raids", "Tower floors", "Bosses", "Gear", "Runes", "Ore", "Deaths", "Multiplier Stones" }, 33)
+    local world = makeCard(root, 590, 348, 370, 122)
     rows(world, 185, { "Gold now", "Gold FAAN", "Silver FAAN", "Diamonds", "Bag" }, 6)
     local side = make("Frame", world, { Position = UDim2.fromOffset(185, 0), Size = UDim2.fromOffset(185, 122), BackgroundTransparency = 1 })
     rows(side, 185, { "Raid gate", "Raids now", "Party", "Website", "Server" }, 6)
 
     -- Log
-    local card = makeCard(root, 590, 412, 370, 148)
+    local card = makeCard(root, 590, 480, 370, 148)
     makeText(card, "Log", 16, 8, 200, 20, 14, THEME.gold, true)
     dash.lines = {}
     for index = 1, 6 do dash.lines[index] = makeText(card, "", 16, 13 + index * 18, 338, 18, 12, THEME.muted) end
@@ -39002,10 +39125,24 @@ function UIx.dash.update()
     end
 
     local s, bag, gain = D.stats, D.bag, D.gain
-    local hours = math.max(60, os.clock() - gain.since) / 3600
     local gold = (tonumber(data.gold) or 0) - (gain.gold or tonumber(data.gold) or 0)
     set(t["Time running"], UIx.clock(D.busyTime))
-    set(t["EXP per hour"], UIx.short(gain.xp / hours))
+    set(t["EXP gained"], UIx.short(gain.xp))
+    local pace, expLeft = gain.pace(), gain.left()
+    local function eta(amount)
+        if not amount then return "--" end
+        if amount <= 0 then return "reached" end
+        if not pace then return "measuring" end
+        return pace > 0 and UIx.long(amount / pace * 3600) or "no EXP now"
+    end
+    set(t.pace, pace and UIx.short(pace) or "measuring", pace and pace > 0 and THEME.green or THEME.muted)
+    set(t.nextLevel, expLeft == 0 and "reached" or eta(need and math.max(1, need - (tonumber(data.xp) or 0))))
+    set(t.goal, eta(expLeft))
+    set(t.expLeft, expLeft and UIx.short(expLeft) or "--")
+    local boosts = type(data.boosts) == "table" and data.boosts or {}
+    local drunk = (tonumber(boosts.xp) or 0) - workspace:GetServerTimeNow()
+    set(t.potionName, "EXP potion x2 (" .. D.ny.have("ExpPotion") .. " in bag)")
+    set(t.potion, drunk > 0 and UIx.clock(drunk) or "not active", drunk > 0 and THEME.green or THEME.muted)
     set(t.Gold, (gold > 0 and "+" or "") .. UIx.short(gold), gold < 0 and THEME.red or gold > 0 and THEME.green or THEME.text)
     set(t.Raids, s.raids or 0)
     set(t["Tower floors"], s.floors or 0)
@@ -39138,4 +39275,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.35" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.36" or "Auto Raid + Tower V1.3") .. " loaded")
