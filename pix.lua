@@ -1,5 +1,13 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.39
+-- PIXEL EMPIRE | ALL IN ONE V5.43
+-- V5.43: Catch pets: buys Lesser Soul Crystals from the Shopkeeper first (up to 5 a day, 400 gold each).
+-- V5.42: Catch pets: auto attack, pets and skills wait meanwhile, so the monster is not killed first.
+-- V5.41: New Year: box swap AUTO (3 a day, 4 with 250+ seals); the quest "Catch pets" works by itself; a
+--        quest that made progress goes on at once; Do now also leaves the Tower / Mine; website page
+--        Quests (who has what, who is done, what holds it up, Do quests now).
+-- V5.40: New Year: swaps Gold FAAN for gift boxes (3 a day, 10 seals stay). Quest fixes: ore quests go
+--        to a floor that has the ore; sea mini-boss quests ignore the Sea page switches; elites on an
+--        easy map; quest lines on the website log. Mine cave V1.9, Sea V2.6.
 -- V5.39: FPS booster Max stays complete when many monsters come at once (it could switch its biggest
 --        part off for good); Turn off Max works again; lag_log.txt keeps the runs before.
 -- V5.38: less lag with very many monsters (AFK farm on the sea maps): cheaper dodge planning with a
@@ -8874,7 +8882,7 @@ function Sprint.step(px, py, cx, cy, keep)
     if not (okAllowed and allowed) then return end
     dx, dy = dx / length, dy / length
 
-    if now >= Sprint.skillAt then
+    if now >= Sprint.skillAt and not (Stat.quest and Stat.quest.kind == "capture") then
         local skill = Sprint.skill()
         if skill and skill.distance <= room then
             Sprint.skillAt = now + 1 -- until the game shows the cooldown
@@ -10031,6 +10039,7 @@ local MapFarm = { kills = 0, skip = {}, target = nil, visited = {}, points = nil
 --       right, 3 bottom left, 4 bottom right); big = "first": bosses, minis and elites first
 --   { kind = "gather", node = "flower" / "chest" / "ore", zones }  picks or breaks those
 --   { kind = "visit", zones }  only walks there
+--   { kind = "capture", zones }  throws cheap Soul Crystals at weak monsters
 -- Nothing of it is saved; Stop clears it.
 MapFarm.list = MAP_LIST
 function MapFarm.on() return Stat.quest ~= nil or CONFIG.SPOT == "map" end
@@ -10265,6 +10274,101 @@ function MapFarm.gather(zone)
         MapFarm.skip[tostring(best)], MapFarm.node = os.clock() + 30, nil
     end
 end
+-- Quest "capture" (V5.41): a normal monster 20+ levels below us can be caught at full health. Only
+-- Lesser and Greater Soul Crystals are thrown; the server picks from the list like the game's own key.
+MapFarm.CRYSTALS = { "LesserCrystal", "GreaterCrystal" }
+pcall(function() MapFarm.Pets = require(Shared.Config.Pets) end)
+pcall(function() MapFarm.Defs = require(Shared.Config.Monsters) end)
+-- Everything of ours kills these in one hit, so while catching: the game's own AUTO ATTACK switch
+-- off (pets and helpers wait too), no automatic skills, no dash skill. All of it back afterwards; a
+-- small file remembers it when the game closes in between.
+MapFarm.PEACE_FILE = "pe_peace_" .. tostring(Player.UserId) .. ".txt"
+function MapFarm.peace(on)
+    local settings = type(Store.data) == "table" and Store.data.settings
+    if type(settings) ~= "table" then return false end
+    local was, now = MapFarm.was, os.clock()
+    if on then
+        if not was then
+            was = { attack = settings.noAutoAttack ~= true, at = now, sent = 0 }
+            MapFarm.was = was
+            if was.attack then pcall(function() writefile(MapFarm.PEACE_FILE, "1") end) end
+        end
+        if settings.autocast ~= nil then was.cast, settings.autocast = settings.autocast, nil end
+        if settings.autoAll ~= nil then was.all, settings.autoAll = settings.autoAll, nil end
+        if settings.noAutoAttack ~= true and now - was.sent > 2 then
+            was.sent, was.at, settings.noAutoAttack = now, now, true
+            task.spawn(pcall, Store.act, "setAutoAttack", { on = false })
+            Log.add("quest pets: auto attack off")
+        end
+        return now - was.at > 1.5
+    end
+    if not was then
+        local ok, left = pcall(function() return isfile(MapFarm.PEACE_FILE) end)
+        if not (ok and left) then return true end
+        was = { attack = true }
+    end
+    MapFarm.was = nil
+    if settings.autocast == nil then settings.autocast = was.cast end
+    if settings.autoAll == nil then settings.autoAll = was.all end
+    if was.attack then
+        settings.noAutoAttack = nil
+        task.spawn(function()
+            local ok, done = pcall(Store.act, "setAutoAttack", { on = true })
+            if ok and done ~= false then pcall(function() delfile(MapFarm.PEACE_FILE) end) end
+            Log.add("quest pets: auto attack on again")
+        end)
+    end
+    return true
+end
+
+-- The game closed while catching: attack on again as soon as the data is there.
+task.spawn(function()
+    for _ = 1, 90 do
+        task.wait(2)
+        if MapFarm.was then return end
+        if type(Store.data) == "table" and type(Store.data.settings) == "table" then MapFarm.peace(false) return end
+    end
+end)
+
+function MapFarm.capture(zone)
+    local calm = MapFarm.peace(true)
+    local data, now = type(Store.data) == "table" and Store.data or {}, os.clock()
+    local use, mats, level = {}, type(data.mats) == "table" and data.mats or {}, tonumber(data.level) or 1
+    for _, id in ipairs(MapFarm.CRYSTALS) do if (tonumber(mats[id]) or 0) > 0 then table.insert(use, id) end end
+    if #use == 0 then
+        releaseKeys()
+        setStatus("Quest: catch pets", "No Lesser or Greater Soul Crystal left.")
+        return
+    end
+    local pets, best, bestAway = MapFarm.Pets or {}, nil, nil
+    for id, view in pairs(Entities.views or {}) do
+        local def = type(view) == "table" and view.kind == "monster" and MapFarm.Defs and MapFarm.Defs[view.def]
+        if type(def) == "table" and def.capture == true and not view.add and not truthyFlag(view.boss) and not truthyFlag(view.mini)
+            and not truthyFlag(view.elite) and (tonumber(view.hpFrac) or 1) > 0
+            and not (pets.noCapture and pets.noCapture(view.def, def, zone))
+            and bit32.band(tonumber(view.flags) or 0, 32) == 0 and (MapFarm.skip[tostring(id)] or 0) < now
+            and (tonumber(view.level) or 1) + (tonumber(pets.CAPTURE_FREE_GAP) or 20) <= level then
+            local x, y = entityPosition(view)
+            if x and y then
+                local away = distanceTo(x, y)
+                if not best or away < bestAway then best, bestAway = { id = id, view = view, x = x, y = y }, away end
+            end
+        end
+    end
+    if not best then MapFarm.roam(zone) return end
+    local reach = 120
+    pcall(function() reach = pets.captureRange(level, tonumber(best.view.level) or 1, false) end)
+    setStatus("Quest: catch pets", string.format("%s, %.0f away. %d crystals thrown.", MapFarm.name(), bestAway, MapFarm.thrown or 0))
+    if bestAway > reach - 10 then
+        Nav.go(best.x, best.y, math.max(20, reach - 20))
+        return
+    end
+    releaseKeys()
+    if not calm or now - (MapFarm.threwAt or 0) < 1 then return end
+    MapFarm.threwAt, MapFarm.thrown = now, (MapFarm.thrown or 0) + 1
+    MapFarm.skip[tostring(best.id)] = now + 4
+    Net.event("Capture"):FireServer(best.view.id or best.id, use)
+end
 MapFarm.FLOWER_REACH = 30
 pcall(function() MapFarm.FLOWER_REACH = math.max(12, require(Shared.Config.Gather).FLOWER.reach - 4) end)
 
@@ -10281,6 +10385,9 @@ function MapFarm.step(zone)
         return
     elseif Stat.quest and Stat.quest.kind == "gather" then
         MapFarm.gather(zone)
+        return
+    elseif Stat.quest and Stat.quest.kind == "capture" then
+        MapFarm.capture(zone)
         return
     end
     local old = MapFarm.target
@@ -10486,6 +10593,7 @@ local function stopFarm()
         Stat.checkAt = math.max(Stat.checkAt, os.clock() + STAT_RECHECK)
     end
     Stat.afk, Stat.quest = false, nil
+    MapFarm.peace(false)
     running, touring = false, false
     session = session + 1
     Dodge.enabled = false
@@ -10500,6 +10608,7 @@ local function startFarm(trip)
     -- "statlock" (All in One, from the Director while mining): only the statlock trip.
     Stat.afk = false
     Stat.quest = type(trip) == "table" and trip or nil
+    if not (Stat.quest and Stat.quest.kind == "capture") then MapFarm.peace(false) end
     if trip == "statlock" then Stat.start() else Stat.trip = false end
     -- Spot AURELIAN: the Sea page stands at the reef spot and fights the sea bosses.
     if aurelian() and not Stat.trip then
@@ -11549,6 +11658,8 @@ local function bossName(def)
 end
 
 local function wanted(kind)
+    -- New Year quest (All in One): bosses and mini-bosses of that one map, whatever the switches say.
+    if Link.quest then return kind == "boss" or kind == "mini" end
     -- Statlock trip from the Mine tab (V2.3): every boss, mini-boss and roaming boss.
     if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
@@ -11565,6 +11676,7 @@ local function wanted(kind)
 end
 
 local function mapAllowed(zone)
+    if Link.quest then return zone == Link.quest end
     if Link.afk == "cinderdeep" then return zone == "UW2" end
     if zone == "UW2" then
         return not Link.afk and (CONFIG.MAPS == "all" or CONFIG.MAPS == "deep") and Deep.open()
@@ -12764,7 +12876,7 @@ end
 function Timer.wantRead()
     if not CONFIG.READ_TIMERS or Timer.giveUpRead or Link.afk == "cinderdeep" then return false end
     -- Only Cinderdeep Plain: Rhea on that map tells the times, no trip to Town.
-    if CONFIG.MAPS == "deep" and not Link.stat and not Link.afk and (Timer.rheaTries or 0) < 3 then return false end
+    if CONFIG.MAPS == "deep" and not Link.stat and not Link.afk and not Link.quest and (Timer.rheaTries or 0) < 3 then return false end
     if not Timer.updatedAt then return true end
     -- A trip of the AFK Farm: the AFK Farm reads them whenever it passes Town.
     if Link.trip then return false end
@@ -14853,7 +14965,7 @@ end
 -- Sets Dig.anchor: the spot of a cave boss that comes soon, the mining stays near it.
 function Dig.wanted(slot, state)
     Dig.anchor = nil
-    if Link.afk or Link.stat then return false end -- AFK Farm at the Aurelian spot: no mining
+    if Link.afk or Link.stat or Link.quest then return false end -- AFK Farm at the Aurelian spot: no mining
     if not CONFIG.MINE_WAIT or not mapAllowed(Dig.ZONE) then return false end
     if not slot then
         -- No timer known: every DIG_ROUND seconds one round over the learned boss spots.
@@ -15088,6 +15200,7 @@ end
 local State = { zone = nil, wasDead = false, home = nil, seenAt = os.clock() }
 
 local function homeZone()
+    if Link.quest then return Link.quest end
     if CONFIG.MAPS == "cave" then return "CV1" end
     if CONFIG.MAPS == "reef" then return "UW1" end
     if CONFIG.MAPS == "deep" then return Deep.open() and "UW2" or "CV1" end
@@ -15588,7 +15701,7 @@ local function step()
 
     Rite.poll()
     local ritual = Rite.goal()
-    if Link.afk or Link.stat then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
+    if Link.afk or Link.stat or Link.quest then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
     -- At the Aurelian spot: no fight until enough bosses are up (one already on is finished).
     local mayHunt = not Link.afk or AfkReef.engaged or Hunt.target ~= nil or Hunt.lootUntil ~= nil
     if mayHunt and (mapAllowed(zone) or (zone == Ritual.ZONE and ritual == "fight")) and Hunt.step() then
@@ -15739,7 +15852,7 @@ local function step()
     end
 
     -- No timers known: patrol learned spots, then switch maps.
-    if (CONFIG.MAPS == "both" or CONFIG.MAPS == "all") and now - State.seenAt > CONFIG.SWITCH_MAP then
+    if not Link.quest and (CONFIG.MAPS == "both" or CONFIG.MAPS == "all") and now - State.seenAt > CONFIG.SWITCH_MAP then
         State.home = zone == "CV1" and "UW1" or (zone == "UW1" and mapAllowed("UW2") and "UW2") or "CV1"
         State.seenAt = now
         Log.add("nothing on " .. zone .. " for " .. CONFIG.SWITCH_MAP .. " s, going to " .. State.home)
@@ -15767,7 +15880,7 @@ local function stopFarm()
     Hunt.reset()
     Dig.stop(true)
     Dig.target = nil
-    Link.trip, Link.afk, Link.stat = false, false, false
+    Link.trip, Link.afk, Link.stat, Link.quest = false, false, false, nil
     AfkReef.engaged, AfkReef.atSpot = false, false
     forceReleaseKeys()
     setStatus("Stopped", "Press Start. It walks to the sea maps by itself.")
@@ -15784,6 +15897,7 @@ local function startFarm(trip)
     State.zone, State.wasDead, State.home, State.seenAt = nil, false, nil, os.clock()
     Timer.giveUpRead, Travel.npcAt = false, nil
     Link.trip, Link.done, Link.activeAt, Link.reason = trip == true or trip == "stat", false, os.clock(), nil
+    Link.quest = type(trip) == "table" and trip.quest or nil -- New Year quest: only this map
     Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
     Link.afk = (trip == "afk" and "aurelian") or (trip == "afkdeep" and "cinderdeep") or false
     AfkReef.engaged, AfkReef.atSpot = false, false
@@ -16254,7 +16368,7 @@ Hooks.seaAfkStart = function(spot) startFarm(spot == "cinderdeep" and "afkdeep" 
 Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
 Hooks.seaAfkRunning = function() return running and Link.afk ~= nil and Link.afk ~= false end
 Hooks.seaAfkStatus = function() return stage, status end
-print("[Pixel Empire] Sea Boss Farm V2.5 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.6 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -16635,6 +16749,8 @@ local function bossName(def)
 end
 
 local function wanted(kind)
+    -- New Year quest (All in One): bosses and mini-bosses of that one map, whatever the switches say.
+    if Link.quest then return kind == "boss" or kind == "mini" end
     -- Statlock trip from the Mine tab (V2.3): every boss, mini-boss and roaming boss.
     if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
@@ -16651,6 +16767,7 @@ local function wanted(kind)
 end
 
 local function mapAllowed(zone)
+    if Link.quest then return zone == Link.quest end
     if Link.afk == "cinderdeep" then return zone == "UW2" end
     if zone == "UW2" then
         return not Link.afk and (CONFIG.MAPS == "all" or CONFIG.MAPS == "deep") and Deep.open()
@@ -17850,7 +17967,7 @@ end
 function Timer.wantRead()
     if not CONFIG.READ_TIMERS or Timer.giveUpRead or Link.afk == "cinderdeep" then return false end
     -- Only Cinderdeep Plain: Rhea on that map tells the times, no trip to Town.
-    if CONFIG.MAPS == "deep" and not Link.stat and not Link.afk and (Timer.rheaTries or 0) < 3 then return false end
+    if CONFIG.MAPS == "deep" and not Link.stat and not Link.afk and not Link.quest and (Timer.rheaTries or 0) < 3 then return false end
     if not Timer.updatedAt then return true end
     -- A trip of the AFK Farm: the AFK Farm reads them whenever it passes Town.
     if Link.trip then return false end
@@ -19939,7 +20056,7 @@ end
 -- Sets Dig.anchor: the spot of a cave boss that comes soon, the mining stays near it.
 function Dig.wanted(slot, state)
     Dig.anchor = nil
-    if Link.afk or Link.stat then return false end -- AFK Farm at the Aurelian spot: no mining
+    if Link.afk or Link.stat or Link.quest then return false end -- AFK Farm at the Aurelian spot: no mining
     if not CONFIG.MINE_WAIT or not mapAllowed(Dig.ZONE) then return false end
     if not slot then
         -- No timer known: every DIG_ROUND seconds one round over the learned boss spots.
@@ -20174,6 +20291,7 @@ end
 local State = { zone = nil, wasDead = false, home = nil, seenAt = os.clock() }
 
 local function homeZone()
+    if Link.quest then return Link.quest end
     if CONFIG.MAPS == "cave" then return "CV1" end
     if CONFIG.MAPS == "reef" then return "UW1" end
     if CONFIG.MAPS == "deep" then return Deep.open() and "UW2" or "CV1" end
@@ -20674,7 +20792,7 @@ local function step()
 
     Rite.poll()
     local ritual = Rite.goal()
-    if Link.afk or Link.stat then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
+    if Link.afk or Link.stat or Link.quest then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
     -- At the Aurelian spot: no fight until enough bosses are up (one already on is finished).
     local mayHunt = not Link.afk or AfkReef.engaged or Hunt.target ~= nil or Hunt.lootUntil ~= nil
     if mayHunt and (mapAllowed(zone) or (zone == Ritual.ZONE and ritual == "fight")) and Hunt.step() then
@@ -20825,7 +20943,7 @@ local function step()
     end
 
     -- No timers known: patrol learned spots, then switch maps.
-    if (CONFIG.MAPS == "both" or CONFIG.MAPS == "all") and now - State.seenAt > CONFIG.SWITCH_MAP then
+    if not Link.quest and (CONFIG.MAPS == "both" or CONFIG.MAPS == "all") and now - State.seenAt > CONFIG.SWITCH_MAP then
         State.home = zone == "CV1" and "UW1" or (zone == "UW1" and mapAllowed("UW2") and "UW2") or "CV1"
         State.seenAt = now
         Log.add("nothing on " .. zone .. " for " .. CONFIG.SWITCH_MAP .. " s, going to " .. State.home)
@@ -20853,7 +20971,7 @@ local function stopFarm()
     Hunt.reset()
     Dig.stop(true)
     Dig.target = nil
-    Link.trip, Link.afk, Link.stat = false, false, false
+    Link.trip, Link.afk, Link.stat, Link.quest = false, false, false, nil
     AfkReef.engaged, AfkReef.atSpot = false, false
     forceReleaseKeys()
     setStatus("Stopped", "Press Start. It walks to the sea maps by itself.")
@@ -20870,6 +20988,7 @@ local function startFarm(trip)
     State.zone, State.wasDead, State.home, State.seenAt = nil, false, nil, os.clock()
     Timer.giveUpRead, Travel.npcAt = false, nil
     Link.trip, Link.done, Link.activeAt, Link.reason = trip == true or trip == "stat", false, os.clock(), nil
+    Link.quest = type(trip) == "table" and trip.quest or nil -- New Year quest: only this map
     Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
     Link.afk = (trip == "afk" and "aurelian") or (trip == "afkdeep" and "cinderdeep") or false
     AfkReef.engaged, AfkReef.atSpot = false, false
@@ -29593,7 +29712,8 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.8
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.9
+-- V1.9: takes an ore quest of the New Year page (All in One): goes to the best floor for that ore.
 -- V1.8: Shard hunt (switch): Multiplier Shards. Every block counts the same (ore and finds more), so
 --       it goes where the most rock and blast rocks are left, floors 8-10 first, and our accounts
 --       spread over the floors. Floors below 8 only while the boss gate is closed. Counts shards.
@@ -31272,9 +31392,64 @@ end
 local Cave, Chest, Gate, Shard -- filled in further down (CHEST FOCUS, ONE STEP IN THE MINE)
 local Plan = { current = nil, skip = {}, empty = {}, goal = nil, goalAt = -math.huge }
 
+-- New Year quest from the Director (V1.9): startCave({ i = quest id, t = ore id }). While it runs the
+-- floor and the digging follow the quest; Shard hunt, Rune hunt, Chest focus and FLOOR wait.
+Plan.QUEST_ORES = { oreCopper = "MCO02", oreIron = "MCO03", oreQuartz = "MCO04", oreSilver = "MCO06", oreAmber = "MCO08" }
+function Plan.setQuest(quest)
+    Plan.quest = nil
+    if type(quest) ~= "table" then return end
+    local ore = type(quest.t) == "string" and quest.t or Plan.QUEST_ORES[quest.i]
+    local bands = {}
+    if ore then
+        for band = 1, 5 do
+            if table.find(Drops.NEW_BY[band] or {}, ore) or table.find(Drops.CV1[band] or {}, ore) then bands[band] = true end
+        end
+    elseif quest.i == "oreRare" then
+        bands = { [3] = true, [4] = true, [5] = true }
+    else
+        bands = { true, true, true, true, true }
+    end
+    if next(bands) == nil then
+        Log.add("quest ore " .. tostring(ore) .. " is not in the Mine list, normal floor choice")
+        return
+    end
+    Plan.quest = { ore = ore, bands = bands }
+    Plan.current = nil
+end
+
+-- The floor that gives the quest ore fastest (seconds per block / share of the bands, and the way down).
+function Plan.questFloor()
+    local S, rec = Grid.S, Pick.worn()
+    local ring, deep = 4, math.max(S.deep or 1, S.f)
+    local best, bestTime
+    for floor = 1, CONFIG.TOP do
+        local cfg, share = MC.floorCfg(floor), 0
+        for band in pairs(Plan.quest.bands) do share = share + (cfg.bandW[ring][band] or 0) / 100 end
+        if share > 0 and Plan.floorOk(floor) then
+            local dirt = cfg.dirt[ring]
+            local block = dirt * math.max(1, Grid.secondsFor(MC.blockHp(floor, MAT.DIRT), rec))
+                + (1 - dirt) * math.max(1, Grid.secondsFor(MC.blockHp(floor, MAT.STONE), rec)) + 0.4
+            local seconds = 100 * block / ((1 - cfg.nodrop[ring]) * share)
+            for down = deep, floor - 1 do
+                seconds = seconds + 120 + 50 * Grid.secondsFor(MC.blockHp(down, MAT.STONE), rec)
+            end
+            if not bestTime or seconds < bestTime then best, bestTime = floor, seconds end
+        end
+    end
+    best = best or 1
+    if Plan.goal ~= best then Log.add("quest: floor " .. best .. " for " .. tostring(Plan.quest.ore or "ore")) end
+    Plan.goal, Plan.goalAt, Plan.goalFor = best, -math.huge, nil
+    Plan.why = "New Year quest: floor " .. best .. "."
+    return best
+end
+
 -- What one ore of each band is worth to us now: more when the next upgrade misses it.
 function Plan.weights(needs)
     local weights = table.clone(BAND_WORTH)
+    if Plan.quest then
+        for band = 1, 5 do weights[band] = Plan.quest.bands[band] and 20 or 0.5 end
+        return weights
+    end
     local wanted = {}
     for _, need in ipairs(needs) do
         if not wanted[need.band] then
@@ -31584,6 +31759,7 @@ function Plan.floorOk(floor) return Plan.empty[floor] ~= (Grid.S and Grid.S.epoc
 -- The floor we want to be on now.
 function Plan.floor()
     local S = Grid.S
+    if Plan.quest then return Plan.questFloor() end
     if CONFIG.FLOOR > 0 then
         local wish = math.min(CONFIG.FLOOR, Gate.top()) -- 8-10: floor 7 until the gate was passed
         for floor = wish, 1, -1 do if Plan.floorOk(floor) then return floor end end
@@ -32093,7 +32269,9 @@ function Cave.dig(stairs)
         end
     end
 
-    if not stairs and CONFIG.CHEST and not CONFIG.SHARD and S.f == CONFIG.CHEST_FLOOR and Chest.step() then return end
+    local shardOn, runeOn = CONFIG.SHARD and not Plan.quest, CONFIG.RUNE and not Plan.quest
+    local chestOn = CONFIG.CHEST and not Plan.quest
+    if not stairs and chestOn and not shardOn and S.f == CONFIG.CHEST_FLOOR and Chest.step() then return end
 
     local plan = Plan.current
     if plan and (plan.chest or plan.S ~= S or plan.shared or plan.stairs ~= stairs or Grid.isOpen(plan.target)) then plan = nil end
@@ -32101,12 +32279,12 @@ function Cave.dig(stairs)
         local needs = Pick.needs()
         local weights = Plan.weights(needs)
         local worth = Plan.ringWorth(S.f, weights, stairs)
-        if (CONFIG.RUNE or CONFIG.SHARD) and not stairs then
+        if (runeOn or shardOn) and not stairs then
             for ring = 0, 5 do worth[ring] = { plain = 1, ore = 1 } end
         end
-        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = worth, rune = CONFIG.RUNE and not stairs,
-            shard = CONFIG.SHARD and not stairs and Shard.blockWorth() or nil,
-            chests = CONFIG.CHEST and S.f == CONFIG.CHEST_FLOOR and not stairs })
+        plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = worth, rune = runeOn and not stairs,
+            shard = shardOn and not stairs and Shard.blockWorth() or nil,
+            chests = chestOn and S.f == CONFIG.CHEST_FLOOR and not stairs })
         Plan.current = plan
         if not plan then
             Dig.path = nil
@@ -32126,7 +32304,7 @@ function Cave.dig(stairs)
     setStatus((stairs and "Looking for stairs on " or "Mining on ") .. floorName(S.f),
         string.format("%s, about %.0f s of work.", plan.what == "rock" and "Rock" or plan.what == "blast rock" and "Blast rock"
             or "A find: " .. plan.what, plan.seconds)
-        .. ((CONFIG.RUNE or CONFIG.SHARD) and Gate.note and (" " .. Gate.note) or CONFIG.FLOOR == 0 and Plan.why and (" " .. Plan.why) or ""))
+        .. ((runeOn or shardOn) and Gate.note and (" " .. Gate.note) or (CONFIG.FLOOR == 0 or Plan.quest) and Plan.why and (" " .. Plan.why) or ""))
     local result = Cave.work(plan)
     if result == "blocked" then
         Plan.skip[plan.first or plan.target] = os.clock() + 120
@@ -32783,7 +32961,7 @@ function Cave.step()
         return
     end
     local goal = Plan.floor()
-    if S.f == 7 and (CONFIG.RUNE or CONFIG.SHARD or CONFIG.FLOOR >= 8) and Gate.step() then return end
+    if S.f == 7 and not Plan.quest and (CONFIG.RUNE or CONFIG.SHARD or CONFIG.FLOOR >= 8) and Gate.step() then return end
     if goal < S.f then
         setStatus("Going up", "To floor " .. goal .. ".")
         if Cave.toMiddle(status) then Cave.go({ k = "up" }) end
@@ -32907,6 +33085,7 @@ local function startCave(exitOnly)
     State.zone, State.wasDead, State.visited, State.refused = nil, false, false, 0
     Grid.S = nil
     State.exitOnly = exitOnly == true
+    Plan.setQuest(exitOnly) -- a table: the ore quest of the New Year page
     Cave.leaving, Cave.checkedAt, Cave.liftFull = exitOnly == true and "another script needs the way out" or nil, 0, false
     Pick.bestAsked, Pick.blockedUntil = nil, 0
     Plan.goal, Plan.goalAt = nil, -math.huge
@@ -33390,7 +33569,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.8 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.9 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -33452,6 +33631,10 @@ local CFG = {
     NY = false,                -- New Year quests by itself (V5.29)
     NY_OPEN = false,           -- New Year: open the gift boxes too
     NY_SALVAGE = false,        -- New Year: the salvage quest may take cheap gear
+    NY_BUY = -1,               -- New Year: boxes a day swapped for Gold FAAN Seals (1, 2, 4, 8 ... each; 0 = OFF,
+                               -- -1 = AUTO: 3, or 4 with NY_RICH seals)
+    NY_RICH = 250,
+    NY_KEEP = 10,              -- ... and this many seals always stay
     AMP = true,                -- Multiplier Stones: turn shards into stones by itself (V5.31)
     AMP_MIN = 3,               -- ... goes to the Runesmith when this many tries are possible
     AMP_FUSE = 1,              -- ... fuse stones up to this level (1 = never; each fuse costs 1 Gold FAAN Seal)
@@ -33504,7 +33687,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, nyBoxes = CFG.NY_BUY, nyKeep = CFG.NY_KEEP, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -33540,6 +33723,8 @@ local function loadSettings()
         if type(saved.ny) == "boolean" then CFG.NY = saved.ny end
         if type(saved.nyOpen) == "boolean" then CFG.NY_OPEN = saved.nyOpen end
         if type(saved.nySalvage) == "boolean" then CFG.NY_SALVAGE = saved.nySalvage end
+        if tonumber(saved.nyBoxes) then CFG.NY_BUY = math.clamp(math.floor(tonumber(saved.nyBoxes)), -1, 6) end
+        if tonumber(saved.nyKeep) then CFG.NY_KEEP = math.clamp(math.floor(tonumber(saved.nyKeep)), 0, 1000) end
         if type(saved.amp) == "boolean" then CFG.AMP = saved.amp end
         if tonumber(saved.ampMin) then CFG.AMP_MIN = math.clamp(math.floor(saved.ampMin), 1, 50) end
         if tonumber(saved.ampFuse) then CFG.AMP_FUSE = math.clamp(math.floor(saved.ampFuse), 1, 3) end
@@ -34534,7 +34719,8 @@ end
 Web.notes = { said = {}, hour = 0, count = 0 }
 Web.noteKinds = { { "^RUNE", "rune" }, { "^died", "death" }, { "^killed ", "kill" }, { "^rift %a+ won", "rift" },
     { "^rift %a+ lost", "rift" }, { "^Mine boss beaten", "kill" }, { "^the boss was not beaten", "info" },
-    { "ERROR", "error" }, { " error", "error" } }
+    { "^New Year: quest %d", "info" }, { "^New Year: claim", "info" }, { "^New Year: swapped", "info" },
+    { "^New Year: Paused", "info" }, { "^New Year: box", "info" }, { "ERROR", "error" }, { " error", "error" } }
 Hooks.log = function(source, text)
     text = tostring(text)
     local level
@@ -34840,7 +35026,7 @@ function Web.runCommands()
     Web.cmdBusy = true
     task.spawn(function()
         local run = command.kind == "mode" and Web.setMode or (command.kind == "shop" and Web.setShop
-            or command.kind == "cave" and Web.setCave or command.kind == "settings" and Web.setSettings or Web.lock)
+            or command.kind == "cave" and Web.setCave or command.kind == "settings" and Web.setSettings or command.kind == "nyquest" and Web.quests or Web.lock)
         local ok, answer = pcall(run, command)
         if not ok then answer = { id = command.id, ok = false, why = "error: " .. tostring(answer) } end
         Web.doneIds[command.id] = answer
@@ -35684,6 +35870,13 @@ function Web.step()
             Web.caveWarned = true
             log("cave report error: " .. tostring(cave))
         end
+    end
+    local okNy, quests = pcall(D.ny.report)
+    if okNy then
+        body.ny = quests
+    elseif not Web.nyWarned then
+        Web.nyWarned = true
+        log("quest report error: " .. tostring(quests))
     end
     local okSet, settings = pcall(Web.settingsReport)
     local okText, settingsSig = pcall(HttpService.JSONEncode, HttpService, okSet and settings or {})
@@ -36931,12 +37124,12 @@ end)
 -- next to Woolly: nyState {} -> { d, quests = { { i, kind, n, c, done, got, t, z, p } }, owed },
 -- nyClaim { d, i } (i = quest number or "owed"), nyOpen { n }. A finished quest is told by the
 -- event "Notify", key "ny_toast". One trip: stop what walks, claim, do the open quests one by one
--- (the fast ones first), claim again, start what walked before. Never swaps seals for boxes
--- (nyBuy); catching pets is left to the player.
+-- (the fast ones first), claim again, start what walked before. Swaps Gold FAAN Seals for boxes
+-- (nyBuy { price }) up to NY_BUY a day, V5.40; catching pets is left to the player.
 --==============================================================--
 
 D.ny = { busy = false, checkAt = 0, waitUntil = 0, tried = {}, status = "", now = "", claimed = 0, opened = 0,
-    ORDER = { craft = 1, salvage = 2, visit = 3, flower = 4, ore = 5, mob = 6, kill = 7, boss = 8, elite = 9,
+    ORDER = { craft = 1, salvage = 2, visit = 3, capture = 3.5, flower = 4, ore = 5, mob = 6, kill = 7, boss = 8, elite = 9,
         mini = 10, chest = 11, tower = 12, play = 13 },
     LAND = { "W1", "W2", "W3", "E1" }, SEA = { CV1 = true, UW1 = true, UW2 = true } }
 pcall(function()
@@ -36955,6 +37148,12 @@ pcall(function()
     D.ny.conn = Net.event("Notify").OnClientEvent:Connect(function(data)
         if type(data) == "table" and data.key == "ny_toast" then
             D.ny.toast = true
+        elseif type(data) == "table" and data.key == "capture_full" then
+            D.ny.petsFull = true
+        elseif type(data) == "table" and string.sub(tostring(data.key), 1, 8) == "capture_" and D.ny.busy then
+            if D.ny.petSaid ~= data.key then log("New Year: pet answer " .. tostring(data.key)) end
+            D.ny.petSaid = data.key
+            if data.key == "capture_weaken" then D.ny.petsWeak = (D.ny.petsWeak or 0) + 1 end
             log("New Year: a quest is done")
         end
     end)
@@ -36994,6 +37193,9 @@ function D.ny.text(quest)
     if kind == "elite" then return n .. " elites or mini-bosses" end
     if kind == "kill" then return n .. " monsters near your level" end
     if kind == "play" then return "Play " .. n // 60 .. " minutes" end
+    local ore = ({ oreCopper = "Raw Copper", oreIron = "Red Iron Ore", oreQuartz = "Milky Quartz", oreSilver = "Cliffvein Silver",
+        oreAmber = "Rootbound Amber", oreRare = "Rare or better ore" })[quest.i]
+    if ore then return n .. "x " .. ore .. " (Mine)" end
     if kind == "ore" then return n .. " ore" .. (quest.i == "oreAny" and "" or " in the Mine") end
     return ({ flower = "Pick %d flowers", chest = "Break %d field chests", capture = "Catch %d pets", salvage = "Salvage %d gear",
         craft = "Craft %d times", visit = "Visit %d maps", tower = "Clear %d Tower floors" })[kind]
@@ -37047,6 +37249,38 @@ function D.ny.walk(zone, x, y, reach, seconds)
     return nil, why
 end
 
+-- Next to Woolly: seals for boxes, up to NY_BUY a day. The price (1, 2, 4, 8 ...) comes from the
+-- game and must be the expected one; NY_KEEP seals always stay. Returns the newest state.
+function D.ny.limit(bought)
+    if CFG.NY_BUY >= 0 then return CFG.NY_BUY end
+    -- What today's boxes cost counts as still there, so the 4th box is not lost on the way.
+    return D.ny.have("FaanG1") + 2 ^ (bought or 0) - 1 >= CFG.NY_RICH and 4 or 3
+end
+function D.ny.swap(state)
+    local seal = D.ny.Config.SHOP and D.ny.Config.SHOP.seal or "FaanG1"
+    local limit = D.ny.limit(tonumber(state.bought))
+    for _ = 1, limit do
+        local bought, price = tonumber(state.bought), tonumber(state.price)
+        if not bought or not price or bought >= limit or state.region or D.ny.abort() then break end
+        if D.ny.level() < (tonumber(state.need) or 150) or price < 1 or price > 2 ^ bought then break end
+        local have = D.ny.have(seal)
+        if have - price < CFG.NY_KEEP then
+            log(string.format("New Year: box %d not swapped, %d seals and %d stay", bought + 1, have, CFG.NY_KEEP))
+            break
+        end
+        local done, answer = D.ny.request("nyBuy", { price = price })
+        if not done then log("New Year: box not swapped: " .. tostring(answer)) break end
+        log(string.format("New Year: swapped %d Gold FAAN for box %d of today", price, bought + 1))
+        D.ny.swapped = (D.ny.swapped or 0) + 1
+        if type(answer) ~= "table" or type(answer.quests) ~= "table" then break end
+        state = answer
+        local wait = os.clock() + 3 -- the bag has to tell the new number first
+        while os.clock() < wait and D.ny.have(seal) >= have do task.wait(0.05) end
+        task.wait(0.4)
+    end
+    return state
+end
+
 -- To Woolly: the quests of today; claims what is done, opens boxes when allowed.
 function D.ny.visit()
     D.ny.say("Walking to Woolly in Town")
@@ -37078,7 +37312,8 @@ function D.ny.visit()
     end
     if (tonumber(state.owed) or 0) > 0 then claim("owed") end
     D.ny.toast = nil
-    D.ny.state = state
+    state = D.ny.swap(state)
+    D.ny.state, D.ny.readAt = state, os.time()
     if CFG.NY_OPEN then
         for _ = 1, 20 do
             local n = math.min(10, D.ny.have("NewYearBox"))
@@ -37119,12 +37354,13 @@ function D.ny.killZone(share)
     return list[#list] and list[#list].zone or "W1"
 end
 
--- The hardest land map well below our level (elites and mini-bosses, with dodging).
+-- Elites and mini-bosses count on every map: an easy land map (up to 30% of our level, never the
+-- port maps with their strong bosses).
 function D.ny.eliteZone()
     local best, bestTop = "W1", 0
     for zone, entry in pairs(D.ny.Zones or {}) do
         local top = type(entry) == "table" and type(entry.level) == "table" and tonumber(entry.level[2])
-        if top and D.ny.isLand(zone) and top <= D.ny.level() * 0.6 and top > bestTop then best, bestTop = zone, top end
+        if top and D.ny.isLand(zone) and top <= math.min(D.ny.level() * 0.3, 200) and top > bestTop then best, bestTop = zone, top end
     end
     return best
 end
@@ -37208,6 +37444,53 @@ end
 
 -- How a quest is done: { module, start, limit } (a page of this script does it), { tick, limit },
 -- { once } (a short errand), { passive = true } (comes by itself) or nil + why.
+-- Soul Crystals (V5.43): the Shopkeeper in Town sells Lesser ones, 400 gold, 5 a day; his day starts
+-- at 00:00 UTC (07:00 WIB). One throw at a weak monster works about 45% of the time.
+D.ny.CRYSTAL = { id = "LesserCrystal", price = 400, daily = 5, keep = 10 }
+function D.ny.crystals() return D.ny.have("LesserCrystal") + D.ny.have("GreaterCrystal") end
+function D.ny.crystalsLeft()
+    local item, daily = D.ny.CRYSTAL, Store.data.daily
+    local today = type(daily) == "table" and daily.day == math.floor(os.time() / 86400) and type(daily.bought) == "table"
+    local rest = item.daily - (today and tonumber(daily.bought[item.id]) or 0)
+    if D.ny.soldOut == math.floor(os.time() / 86400) then rest = 0 end
+    return math.max(0, rest)
+end
+-- How many to buy now: up to 10 in the bag, as far as the day's rest and the gold go.
+function D.ny.crystalsToBuy()
+    local item = D.ny.CRYSTAL
+    return math.max(0, math.min(D.ny.crystalsLeft(), item.keep - D.ny.crystals(), (tonumber(Store.data.gold) or 0) // item.price))
+end
+-- True when there is something to throw afterwards.
+function D.ny.buyCrystals()
+    local item, n = D.ny.CRYSTAL, D.ny.crystalsToBuy()
+    if n > 0 then
+        D.ny.say("Buying " .. n .. " Soul Crystals from the Shopkeeper")
+        local spot = D.ny.npc.Shopkeeper or { x = 622, y = 622 }
+        local there, why = D.ny.walk("Town", spot.x, spot.y, 25)
+        if not there then return false, "could not reach the Shopkeeper: " .. tostring(why) end
+        task.wait(0.4)
+        for _ = 1, n do
+            local before = D.ny.have(item.id)
+            local ok, done, answer = pcall(Store.act, "shopBuy", { id = item.id, n = 1 })
+            if not ok or done == false then
+                why = "the Shopkeeper refused: " .. tostring(ok and answer or done)
+                break
+            end
+            local deadline = os.clock() + 3
+            while D.ny.have(item.id) <= before and os.clock() < deadline do task.wait(0.05) end
+            if D.ny.have(item.id) <= before then why = "bought a crystal, but it did not arrive" break end
+            task.wait(0.5)
+        end
+        if why then
+            log("New Year: " .. why)
+            D.ny.soldOut = math.floor(os.time() / 86400) -- not asked again before his next day
+        end
+        log("New Year: Soul Crystals in the bag: " .. D.ny.crystals())
+        if D.ny.crystals() < 1 then return false, why or "no Soul Crystals" end
+    end
+    return D.ny.crystals() > 0, "no Soul Crystals"
+end
+
 function D.ny.plan(quest)
     local kind, afk, sea = quest.kind, ExtraMods.afk, ExtraMods.sea
     local function farm(job, limit)
@@ -37221,7 +37504,7 @@ function D.ny.plan(quest)
     end
     if kind == "boss" or kind == "mini" then
         if D.ny.isLand(quest.z) then return farm({ kind = "hunt", zone = quest.z, def = quest.t, big = true }, 1500) end
-        if D.ny.SEA[quest.z] then return { module = sea, start = function() sea.start() end, limit = 1800 } end
+        if D.ny.SEA[quest.z] then return { module = sea, start = function() sea.start({ quest = quest.z }) end, limit = 1800 } end
         return nil, "no way to " .. tostring(quest.z)
     elseif kind == "elite" then
         return farm({ kind = "hunt", zone = D.ny.eliteZone(), big = "first" }, 1500)
@@ -37238,7 +37521,7 @@ function D.ny.plan(quest)
         if quest.i == "oreAny" then return farm({ kind = "gather", node = "ore", zones = table.clone(D.ny.LAND) }, 1500) end
         local cave = ExtraMods.cave
         if not cave then return nil, "needs the Mine" end
-        return { module = cave, start = function() cave.start() end, limit = 2400 }
+        return { module = cave, start = function() cave.start({ i = quest.i, t = quest.t }) end, limit = 2400 }
     elseif kind == "visit" then
         return farm({ kind = "visit", zones = table.clone(D.ny.LAND) }, 600)
     elseif kind == "tower" then
@@ -37262,9 +37545,9 @@ function D.ny.plan(quest)
             return true
         end }
     elseif kind == "salvage" then
-        if not CFG.NY_SALVAGE then return nil, "Salvage is OFF" end
+        if not CFG.NY_SALVAGE then return nil, "the salvage switch is OFF" end
         local n = math.max(1, (tonumber(quest.n) or 10) - (tonumber(quest.c) or 0))
-        if #D.ny.junk(n) < n then return nil, "not enough cheap gear" end
+        if #D.ny.junk(n) < n then return nil, string.format("needs %d cheap gear, has %d", n, #D.ny.junk(n)) end
         return { once = function()
             local there, why = D.ny.walk(SMITH.zone, SMITH.x, SMITH.y, SMITH.reach)
             if not there then return false, why end
@@ -37276,12 +37559,68 @@ function D.ny.plan(quest)
             return true
         end }
     elseif kind == "capture" then
-        return nil, "catch pets by hand"
+        if D.ny.level() < 40 then return nil, "level 40 needed, catch them by hand" end
+        if D.ny.crystals() < 1 and D.ny.crystalsToBuy() < 1 then
+            if D.ny.crystalsLeft() < 1 then return nil, "Soul Crystals used up and today's 5 are bought, new ones at 07:00 WIB" end
+            return nil, "no Soul Crystals and less than 400 gold to buy one"
+        end
+        local plan, why = farm({ kind = "capture", zones = { "W1", "W2" } }, 900)
+        if plan then
+            D.ny.petsFull, D.ny.petsWeak, D.ny.petSaid = nil, 0, nil
+            plan.before = D.ny.buyCrystals
+            plan.stuck = function()
+                if D.ny.petsFull then return "the pet storage is full" end
+                if D.ny.petsWeak >= 3 then return "the game wants these monsters below 30% HP first" end
+                if D.ny.crystals() < 1 then return "no Lesser or Greater Soul Crystals left" end
+            end
+        end
+        return plan, why
     end
     return nil, "unknown quest " .. tostring(kind)
 end
 
 function D.ny.key(index) return D.ny.day() .. "/" .. index end
+
+-- Why a quest did not get finished, for the window and the website.
+D.ny.fails = {}
+function D.ny.failed(index, why)
+    local key = D.ny.key(index)
+    local fail = D.ny.fails[key] or { n = 0 }
+    fail.n, fail.why, fail.at = fail.n + 1, string.sub(tostring(why), 1, 200), os.time()
+    D.ny.fails[key] = fail
+    return fail.n
+end
+
+-- What the page that does the quest shows right now ("Map farm: ... , 40 away.").
+function D.ny.doing(plan)
+    if not plan or not plan.module or not plan.module.state then return "" end
+    local ok, head, text = pcall(plan.module.state)
+    if not ok then return "" end
+    return string.sub(tostring(head or "") .. ": " .. tostring(text or ""), 1, 140)
+end
+
+-- For the website (page Quests): the quests, the count and what holds them up.
+function D.ny.report()
+    local ny, list = D.ny, {}
+    if not ny.on() then return nil end
+    for index, quest in ipairs(ny.state and ny.today == ny.day() and ny.state.quests or {}) do
+        local key, plan, why = ny.key(index), nil, nil
+        if not quest.done and not quest.got then plan, why = ny.plan(quest) end
+        local fail, tried = ny.fails[key], ny.tried[key]
+        local again = tried and tried > os.clock() and math.ceil((tried - os.clock()) / 60) or nil
+        table.insert(list, {
+            t = ny.text(quest), k = quest.kind, n = tonumber(quest.n) or 1, c = tonumber(quest.c) or 0,
+            done = quest.done == true, got = quest.got == true,
+            now = ny.job == index or nil, doing = ny.job == index and ny.doing(ny.plan_) or nil,
+            block = why, auto = plan and plan.passive or nil,
+            fail = not quest.got and fail and fail.why or nil, fails = fail and fail.n or nil, again = again,
+        })
+    end
+    local bought = ny.state and tonumber(ny.state.bought)
+    return { on = CFG.NY, busy = ny.busy, text = ny.busy and ny.now or ny.status, day = ny.day(), read = ny.readAt, quests = list,
+        bought = bought, limit = ny.limit(bought), boxes = ny.have("NewYearBox"), seals = ny.have("FaanG1"), salvage = CFG.NY_SALVAGE,
+        level = ny.level() }
+end
 
 -- The next quest to do: index, quest, plan. Fills D.ny.notes for the window.
 function D.ny.next(state)
@@ -37332,6 +37671,11 @@ function D.ny.run(job)
         if ok and done then return true end
         return false, tostring(ok and why or done)
     end
+    if plan.before then
+        local ok, ready, problem = pcall(plan.before)
+        if not ok then return false, tostring(ready) end
+        if not ready then return false, tostring(problem) end
+    end
     local started, seen, why = os.clock(), os.clock(), nil
     local day = D.ny.day()
     if plan.start then
@@ -37344,6 +37688,7 @@ function D.ny.run(job)
         if D.ny.toast then break end
         why = D.ny.abort()
         if why then break end
+        if not plan.tick then D.ny.lastDoing = D.ny.doing(plan) end
         if D.ny.day() ~= day then why = "a new day" break end
         if os.clock() - started > plan.limit then why = "no luck in " .. plan.limit // 60 .. " min" break end
         if plan.tick then
@@ -37353,6 +37698,8 @@ function D.ny.run(job)
         else
             if isRunning(plan.module) then seen = os.clock() end
             if os.clock() - seen > 5 then why = "it stopped by itself" break end
+            local hang = plan.stuck and plan.stuck()
+            if hang then why = hang break end
             task.wait(0.3)
         end
     end
@@ -37368,19 +37715,49 @@ function D.ny.run(job)
     return why == nil, why
 end
 
+-- Out of the Tower or a raid that is over (Do now), then the quests.
+function D.ny.getOut()
+    local zone = baseZone()
+    if zone ~= "Tower" and not RaidMod.raidZones[zone] then return true end
+    local spot = D.ny.npc.Woolly
+    return Trade.goTown({ goal = "New Year quests", tag = "New Year", say = D.ny.say, alive = function() return not D.ny.abort() end },
+        spot.x, spot.y, 25)
+end
+
 function D.ny.work()
+    D.ny.counts = D.ny.counts or {}
+    if not D.ny.getOut() then return D.ny.abort() or "could not get out of " .. baseZone() end
     for _ = 1, 20 do
         if not D.ny.leaveMine() then return D.ny.abort() or "could not leave the Mine" end
         local state, why = D.ny.visit()
         if not state then return why end
+        -- The count went up since the last try: go on with it now, no pause.
+        for index, quest in ipairs(state.quests) do
+            local key, count = D.ny.key(index), tonumber(quest.c) or 0
+            if D.ny.counts[key] and count > D.ny.counts[key] then D.ny.tried[key] = nil end
+            D.ny.counts[key] = nil
+        end
         local job = D.ny.next(state)
         if not job then return nil end
+        D.ny.job, D.ny.plan_, D.ny.lastDoing = job.index, job.plan, ""
+        D.ny.counts[D.ny.key(job.index)] = tonumber(job.quest.c) or 0
         local fine, problem = D.ny.run(job)
-        if not fine then log("New Year: quest " .. job.index .. " not finished: " .. tostring(problem)) end
+        D.ny.job, D.ny.plan_ = nil, nil
+        local ended = D.ny.abort()
+        if not fine and not ended then
+            local last = D.ny.lastDoing ~= "" and " | last: " .. D.ny.lastDoing or ""
+            D.ny.failed(job.index, tostring(problem) .. " in " .. D.ny.zoneName(baseZone()) .. last)
+            log("New Year: quest " .. job.index .. " not finished: " .. tostring(problem) .. " in " .. baseZone() .. last)
+        elseif fine and not D.ny.toast then
+            D.ny.failed(job.index, "did it, but the game did not count it")
+        end
         local stop = D.ny.abort()
         if stop then return stop end
-        -- Not again for an hour: an errand that worked but does not count, or no luck.
-        if not (fine and D.ny.toast) then D.ny.tried[D.ny.key(job.index)] = os.clock() + 3600 end
+        -- Not again for 15, 30, then 60 minutes: an errand that worked but does not count, or no luck.
+        if not (fine and D.ny.toast) then
+            local fail = D.ny.fails[D.ny.key(job.index)]
+            D.ny.tried[D.ny.key(job.index)] = os.clock() + math.min(60, 15 * 2 ^ ((fail and fail.n or 1) - 1)) * 60
+        end
         if job.plan.once then task.wait(1) end
     end
     return nil
@@ -37419,8 +37796,10 @@ function D.ny.trip()
         D.ny.waitUntil = math.huge -- a new day clears this
         D.ny.status = "All quests of today are done."
     else
-        D.ny.waitUntil = now + 3600
-        D.ny.status = D.ny.left() .. " left, looks again within the hour."
+        local soon = now + 3600 -- the first quest that may be tried again
+        for _, at in pairs(D.ny.tried) do if at > now then soon = math.min(soon, at + 5) end end
+        D.ny.waitUntil = soon
+        D.ny.status = string.format("%d left, looks again in %d min.", D.ny.left(), math.ceil((soon - now) / 60))
     end
     log("New Year: " .. D.ny.status)
     D.ny.now = ""
@@ -37438,6 +37817,13 @@ function D.ny.allowed()
     end
     if not Shop.calm() then return false, "Waits for a calm moment." end
     local zone = baseZone()
+    local force = D.ny.force and os.clock() < D.ny.force
+    if force then
+        if RaidMod.raidZones[zone] and isRunning(RaidMod) then return false, "Waits until this raid is over." end
+        if zone == D.demon.mineZone then return false, "Waits until the Mine boss room is left." end
+        if gateOpen() and (D.on or isRunning(RaidMod)) then return false, "Raid first: the gate is open." end
+        return true
+    end
     if RaidMod.raidZones[zone] or zone == "Tower" or zone == D.demon.mineZone then return false, "Waits until you are out of here." end
     if D.on or isRunning(RaidMod) or isRunning(TowerMod) then
         if zone ~= "Town" then return false, "Raid / Tower: starts from Town." end
@@ -37454,6 +37840,7 @@ function D.ny.step()
     if not ny.on() then ny.status = "The event is not running." return end
     if ny.today ~= ny.day() then
         ny.today, ny.waitUntil, ny.tried, ny.toast, ny.state = ny.day(), 0, {}, nil, nil
+        ny.fails, ny.counts, ny.readAt = {}, {}, nil
     end
     if ny.stopped then
         if not runningText() then ny.status = "Stopped. Starts again with the next script, or press Do now." return end
@@ -37462,7 +37849,7 @@ function D.ny.step()
     if now - D.loadedAt < 15 or (now < ny.waitUntil and not ny.toast) then return end
     local ok, why = ny.allowed()
     if not ok then ny.status = why return end
-    ny.busy, ny.yield = true, false
+    ny.busy, ny.yield, ny.force = true, false, nil
     task.spawn(function()
         local fine, problem = pcall(ny.trip)
         if not fine then
@@ -38008,11 +38395,24 @@ UIx.startable = { director = true, raid = true, tower = true, afk = true, sea = 
     cave = true, passive = true, trade = true, newyear = true, amp = true }
 
 -- New Year page: Start switches it on (saved), Stop off; "Do now" looks at once.
+-- "Do now": also out of the Tower and the Mine; a raid that runs or an open gate goes first.
 function D.ny.again()
     CFG.NY = true
+    D.ny.force = os.clock() + 1800
     D.ny.stopped, D.ny.waitUntil, D.ny.tried, D.ny.checkAt = false, 0, {}, 0
     if not D.ny.busy then D.ny.status = "Starting." end
     saveSettings()
+end
+
+-- Website button (command "nyquest"): starts, the page then shows how it goes.
+function Web.quests(command)
+    local function result(ok, why) return { id = command.id, ok = ok, why = why } end
+    if not D.ny.on() then return result(false, "the event is not running") end
+    if not ExtraMods.sea or not ExtraMods.afk then return result(false, "needs the All in One") end
+    if D.ny.busy then return result(true, "already at it: " .. tostring(D.ny.now)) end
+    D.ny.again()
+    local ok, why = D.ny.allowed()
+    return result(true, ok and "started" or "starts soon: " .. tostring(why))
 end
 
 function UIx.toggle(name)
@@ -38352,14 +38752,22 @@ do
         function() CFG.NY_OPEN = not CFG.NY_OPEN D.ny.waitUntil = CFG.NY_OPEN and 0 or D.ny.waitUntil end)
     makeSwitch(page, at + 38, "Salvage quest: cheap gear", function() return CFG.NY_SALVAGE and "ON" or "OFF", CFG.NY_SALVAGE end,
         function() CFG.NY_SALVAGE = not CFG.NY_SALVAGE D.ny.waitUntil = CFG.NY_SALVAGE and 0 or D.ny.waitUntil end)
+    makeSwitch(page, at + 76, "Swap Gold FAAN for boxes", function()
+        if CFG.NY_BUY < 0 then return "AUTO (" .. D.ny.limit(D.ny.state and tonumber(D.ny.state.bought)) .. ")", true end
+        return CFG.NY_BUY == 0 and "OFF" or string.format("%d A DAY (%d)", CFG.NY_BUY, 2 ^ CFG.NY_BUY - 1), CFG.NY_BUY > 0
+    end, function()
+        CFG.NY_BUY = CFG.NY_BUY >= 6 and -1 or CFG.NY_BUY + 1
+        D.ny.waitUntil = CFG.NY_BUY ~= 0 and 0 or D.ny.waitUntil
+    end)
+    at = at + 38
     local go = makeButton(page, "Do now", 10, at + 76, W - 20, 30, THEME.card, THEME.text)
     go.MouseButton1Click:Connect(function() UIx.press(D.ny.again) end)
-    local help = makeText(page, "Salvage takes only unlocked gear up to Rare, +0, no runes, no set. Never swaps seals for boxes. "
-        .. "Catching pets is up to you.", 14, at + 112, W - 28, 34, 11, THEME.muted)
+    local help = makeText(page, "Salvage takes only unlocked gear up to Rare, +0, no runes, no set. Boxes cost 1, 2, 4, 8 ... Gold FAAN, "
+        .. "back to 1 every day; " .. CFG.NY_KEEP .. " always stay (website). AUTO: 3 boxes, 4 with " .. CFG.NY_RICH .. "+ seals.", 14, at + 112, W - 28, 46, 11, THEME.muted)
     help.TextWrapped = true
     help.TextYAlignment = Enum.TextYAlignment.Top
-    UIx.pages.newyear.height = at + 152
-    page.Size = UDim2.fromOffset(W, at + 152)
+    UIx.pages.newyear.height = at + 164
+    page.Size = UDim2.fromOffset(W, at + 164)
 
     UIx.nyUpdate = function()
         local ny = D.ny
@@ -38370,7 +38778,8 @@ do
         for index, row in ipairs(rows) do
             local quest = ny.state and ny.state.quests[index]
             row.name.Text = quest and ny.text(quest) or "Quest " .. index
-            row.under.Text = quest and not quest.done and ny.notes and ny.notes[index] or ""
+            local fail = quest and ny.fails[ny.key(index)]
+            row.under.Text = quest and not quest.done and (ny.notes and ny.notes[index] or fail and fail.why) or ""
             local n, c = quest and tonumber(quest.n) or 1, quest and tonumber(quest.c) or 0
             if quest and quest.kind == "play" then n, c = n // 60, c // 60 end
             row.value.Text = not quest and "not read yet" or quest.got and "claimed" or quest.done and "done"
@@ -38748,6 +39157,13 @@ do
         CFG.NY_SALVAGE = v
         if v then D.ny.waitUntil = 0 end
     end })
+    row("newyear", "nyBuy", "Swap Gold FAAN for boxes", "NY_BUY", { options = { { -1, "AUTO" }, { 0, "OFF" }, { 1, "1 a day (1)" },
+        { 2, "2 a day (3)" }, { 3, "3 a day (7)" }, { 4, "4 a day (15)" }, { 5, "5 a day (31)" }, { 6, "6 a day (63)" } },
+        note = "In brackets: Gold FAAN per day. AUTO = 3 boxes, 4 with 250 or more seals.", set = function(v)
+        CFG.NY_BUY = v
+        if v ~= 0 then D.ny.waitUntil = 0 end
+    end })
+    row("newyear", "nyKeep", "Swapping keeps Gold FAAN Seals", "NY_KEEP", { min = 0, max = 1000, step = 5 })
 end
 
 --------------------------------------------------------------------
@@ -39482,4 +39898,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.39" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.43" or "Auto Raid + Tower V1.3") .. " loaded")
