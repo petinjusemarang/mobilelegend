@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.33
+-- PIXEL EMPIRE | ALL IN ONE V5.34
+-- V5.34: Mine cave V1.8: switch Shard hunt (also on the website, page Mine): farms Multiplier Shards.
+--        Goes where the most rock and blast rocks are left (floors 8-10 after the boss gate), our
+--        accounts spread over the floors, counts the shards per hour.
 -- V5.33: Fixed: "attempt to index nil with key" a few seconds after the start: Resume did not start
 --        again what ran before. The same mistake in the New Year / Multiplier Stones trips.
 -- V5.32: FPS booster: only Max and Off, Max from the start. Max shows a dark dashboard on the whole
@@ -29319,7 +29322,10 @@ end)()
 
 local CaveMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO MINE CAVE V1.6
+-- PIXEL EMPIRE | AUTO MINE CAVE V1.8
+-- V1.8: Shard hunt (switch): Multiplier Shards. Every block counts the same (ore and finds more), so
+--       it goes where the most rock and blast rocks are left, floors 8-10 first, and our accounts
+--       spread over the floors. Floors below 8 only while the boss gate is closed. Counts shards.
 -- V1.6: Rune hunt (switch): digs for Cave Runes = the most blocks on the floor with the best rune
 --       chances. Boss gate: on floor 7, once the gem gate is found and enough players and Gold FAAN
 --       are there, everybody goes in, calls the boss, dodges, and takes the door to floors 8-10.
@@ -29421,6 +29427,7 @@ local CONFIG = {
     FLOOR = 0,                 -- 0 = AUTO, 1-7 = always this floor
     TOP = math.min(MC.FLOORS or 7, 7), -- the deepest floor without the boss gate
     RUNE = false,              -- Rune hunt (V1.6)
+    SHARD = false,             -- Shard hunt (V1.8), goes before Rune hunt and Chest focus
     GATE = 3,                  -- Boss gate: 0 = off, -1 = only the free boss, 3+ = pay with this many Gold FAAN in the bag
     PEOPLE = 4,                -- players on floor 7 / in the boss room before the boss is called
     ROOM_WAIT = 240,           -- nobody called the boss for this long: back to digging
@@ -29474,7 +29481,7 @@ local BAND_NAMES = { "Common", "Uncommon", "Rare", "Epic", "Legendary" }
 
 local Settings = { file = "pe_minecave_" .. Player.UserId .. ".json",
     keys = { auto = "AUTO", rare = "USE_RARE", epic = "USE_EPIC", blast = "BLAST", speed = "SPEED", pets = "PETS",
-        chest = "CHEST", rune = "RUNE" } }
+        chest = "CHEST", rune = "RUNE", shard = "SHARD" } }
 
 -- A list of outfit set ids ("D06", ...) from a saved file or the website: only short names.
 function Settings.focusList(value)
@@ -30991,7 +30998,7 @@ end
 -- WHERE TO DIG
 --==============================================================--
 
-local Cave, Chest, Gate -- filled in further down (CHEST FOCUS, ONE STEP IN THE MINE)
+local Cave, Chest, Gate, Shard -- filled in further down (CHEST FOCUS, ONE STEP IN THE MINE)
 local Plan = { current = nil, skip = {}, empty = {}, goal = nil, goalAt = -math.huge }
 
 -- What one ore of each band is worth to us now: more when the next upgrade misses it.
@@ -31072,6 +31079,11 @@ function Plan.search(options)
     local function worthOf(c)
         local spec = S.spec[c]
         local ring = worth[Grid.ring(c)]
+        if options.shard then -- a hit breaks the blocks around it too (HEAD); finds roll 5 times
+            if not spec then return options.shard, false end
+            if spec.kind == "brittle" then return 0.01, false end
+            return options.shard + 5, true
+        end
         if options.rune then -- every block counts the same; ore the pickaxe misses a little more
             if spec and spec.kind == "brittle" then return 0.01, false end
             for _, need in ipairs(needs) do
@@ -31306,6 +31318,7 @@ function Plan.floor()
         for floor = wish, 1, -1 do if Plan.floorOk(floor) then return floor end end
         return wish
     end
+    if CONFIG.SHARD then return Shard.floor() end
     -- Chest focus: floor 7 until all of it has been looked at in this reset.
     if CONFIG.CHEST and Chest.wanted() then
         Plan.goal, Plan.goalAt = CONFIG.CHEST_FLOOR, -math.huge
@@ -31809,7 +31822,7 @@ function Cave.dig(stairs)
         end
     end
 
-    if not stairs and CONFIG.CHEST and S.f == CONFIG.CHEST_FLOOR and Chest.step() then return end
+    if not stairs and CONFIG.CHEST and not CONFIG.SHARD and S.f == CONFIG.CHEST_FLOOR and Chest.step() then return end
 
     local plan = Plan.current
     if plan and (plan.chest or plan.S ~= S or plan.shared or plan.stairs ~= stairs or Grid.isOpen(plan.target)) then plan = nil end
@@ -31817,10 +31830,11 @@ function Cave.dig(stairs)
         local needs = Pick.needs()
         local weights = Plan.weights(needs)
         local worth = Plan.ringWorth(S.f, weights, stairs)
-        if CONFIG.RUNE and not stairs then
+        if (CONFIG.RUNE or CONFIG.SHARD) and not stairs then
             for ring = 0, 5 do worth[ring] = { plain = 1, ore = 1 } end
         end
         plan = Plan.search({ needs = needs, weights = weights, stairs = stairs, worth = worth, rune = CONFIG.RUNE and not stairs,
+            shard = CONFIG.SHARD and not stairs and Shard.blockWorth() or nil,
             chests = CONFIG.CHEST and S.f == CONFIG.CHEST_FLOOR and not stairs })
         Plan.current = plan
         if not plan then
@@ -31841,7 +31855,7 @@ function Cave.dig(stairs)
     setStatus((stairs and "Looking for stairs on " or "Mining on ") .. floorName(S.f),
         string.format("%s, about %.0f s of work.", plan.what == "rock" and "Rock" or plan.what == "blast rock" and "Blast rock"
             or "A find: " .. plan.what, plan.seconds)
-        .. (CONFIG.RUNE and Gate.note and (" " .. Gate.note) or CONFIG.FLOOR == 0 and Plan.why and (" " .. Plan.why) or ""))
+        .. ((CONFIG.RUNE or CONFIG.SHARD) and Gate.note and (" " .. Gate.note) or CONFIG.FLOOR == 0 and Plan.why and (" " .. Plan.why) or ""))
     local result = Cave.work(plan)
     if result == "blocked" then
         Plan.skip[plan.first or plan.target] = os.clock() + 120
@@ -32320,6 +32334,130 @@ function Gate.countRunes()
     return total
 end
 
+--==============================================================--
+-- SHARD HUNT (V1.8)
+-- Multiplier Shards (Config.AmpStones.MINE.mc): the same small chance for every block, x1 on floor
+-- 1 up to x1.75 on floor 10, raised by our Drop Rate. So what counts is blocks per second: a floor
+-- gives less when its rock and blast rocks are used up, and when more of us are on it. Measured
+-- 2026-12-28 on one account, floor 8: 1.12 items a second with blast rocks, 0.36 without them. That
+-- is about 1 block a second by hand and 2.3 more from blast rocks on a fresh floor (estimate).
+--==============================================================--
+
+Shard = { HAND = 1, BLAST = 2.3, HOLD = 60, left = {}, found = 0, seen = {}, goalAt = -math.huge, kinds = {} }
+pcall(function() Shard.mult = require(Shared.Config.AmpStones).MINE.mc.floorX end)
+
+-- What one hit is worth in blocks: the rock itself and those the head of the pickaxe takes along.
+function Shard.blockWorth()
+    local rec, extra = Pick.worn(), 0
+    pcall(function() extra = Pickaxes.headN(rec.id, rec.p) - 1 end)
+    return 1 + math.clamp(tonumber(extra) or 0, 0, 24) * 0.1
+end
+
+-- Share of a floor's rock that still stands (1 = never seen in this reset).
+function Shard.rockLeft(floor)
+    local S = Grid.S
+    local known = Shard.left[floor]
+    if floor ~= S.f then return known and known.epoch == S.epoch and known.share or 1 end
+    if known and known.epoch == S.epoch and os.clock() - known.at < 20 then return known.share end
+    local total, left = 0, 0
+    for c = 0, S.len - 1 do
+        local mat = Grid.mat(c)
+        if mat ~= MAT.BED and mat ~= MAT.OPEN then
+            total = total + 1
+            if not Grid.isOpen(c) then left = left + 1 end
+        end
+    end
+    local share = total > 0 and left / total or 1
+    Shard.left[floor] = { epoch = S.epoch, share = share, at = os.clock() }
+    return share
+end
+
+function Shard.mates(floor)
+    local count = 0
+    for id, at in pairs(Grid.S.mates or {}) do
+        if id ~= Player.UserId and (floor == nil or at == floor) then count = count + 1 end
+    end
+    return count
+end
+
+-- How good a floor is for one account now (blocks a second x the chance of the floor).
+function Shard.rate(floor)
+    local cfg = MC.floorCfg(floor)
+    local booms = CONFIG.BLAST and Plan.boomsLeft(floor) / (cfg.n * cfg.n) / 0.0095 or 0 -- 1 = a fresh floor 8
+    return (Shard.mult and Shard.mult[floor] or 1) * (Shard.HAND * (0.25 + 0.75 * Shard.rockLeft(floor))
+        + Shard.BLAST * math.sqrt(math.clamp(booms, 0, 1))) / (1 + 0.15 * Shard.mates(floor))
+end
+
+-- The gate can still open this reset: enough of us in the Mine, or somebody beat the boss already.
+function Shard.gateOpen()
+    if CONFIG.GATE == 0 or not Gate.cfg or not Gate.cfg.ON or Gate.lostEpoch == Gate.epoch() then return false end
+    if Gate.state and (tonumber(Gate.state.kills) or 0) > 0 then return true end
+    return 1 + Shard.mates() >= CONFIG.PEOPLE
+end
+
+function Shard.floor()
+    local S, now = Grid.S, os.clock()
+    local top = Gate.top()
+    local deep = top > CONFIG.TOP
+    local key = S.epoch .. "|" .. tostring(deep)
+    if Shard.key == key and Plan.goal and Plan.floorOk(Plan.goal) and (not deep or Plan.goal >= 8)
+        and now - Shard.goalAt < (Plan.goal == S.f and Shard.HOLD or 300) then
+        return Plan.goal
+    end
+    local gate = not deep and Shard.gateOpen()
+    local reached = math.max(S.deep or 1, S.f)
+    local best, bestRate, here
+    for floor = deep and 8 or 1, deep and MC.FLOORS or CONFIG.TOP do
+        if Plan.floorOk(floor) then
+            local rate = Shard.rate(floor)
+            if gate and floor == CONFIG.TOP then -- without free boss or Gold FAAN somebody else has to pay
+                rate = rate * ((not Gate.state or Gate.state.free or (tonumber(Gate.state.kills) or 0) > 0 or Gate.canPay()) and 3 or 1.5)
+            end
+            if floor == S.f then here = rate end
+            for _ = reached + 1, floor do rate = rate * 0.85 end -- its stairs are not found yet
+            if not bestRate or rate > bestRate then best, bestRate = floor, rate end
+        end
+    end
+    best = best or S.f
+    -- Moving costs a minute or two. Not everybody at the same moment: the first of us goes earlier.
+    local index = Crew.place()
+    if here and best ~= S.f and bestRate < here * (1.2 + 0.1 * math.min(index, 6)) then best = S.f end
+    if best ~= Plan.goal or Shard.key ~= key then
+        Log.add(string.format("shard hunt: floor %d (rate %.1f, here %.1f, rock left %.0f%%, blast rocks left %d, others here %d)",
+            best, bestRate or 0, here or 0, Shard.rockLeft(S.f) * 100, Plan.boomsLeft(S.f), Shard.mates(S.f)))
+    end
+    Plan.goal, Shard.goalAt, Shard.key = best, now, key
+    Plan.why = gate and best == CONFIG.TOP and "Shard hunt: floor 7, the gem gate is here."
+        or string.format("Shard hunt: the most rock is on floor %d.", best)
+    return best
+end
+
+-- Shards in the bag; new ones while we are in the Mine are counted.
+function Shard.count()
+    local total, here = 0, MC.isMine(getZone())
+    for id in pairs(Shard.seen) do if not Pick.mats()[id] then Shard.seen[id] = 0 end end
+    for id, n in pairs(Pick.mats()) do
+        if type(id) == "string" and string.match(id, "^AmpShard_") and id ~= "AmpShard_NewYear" then
+            n = tonumber(n) or 0
+            total = total + n
+            local more = n - (Shard.seen[id] or 0)
+            if Shard.read and here and running and more > 0 then
+                Shard.found = Shard.found + more
+                Shard.kinds[id] = (Shard.kinds[id] or 0) + more
+            end
+            Shard.seen[id] = n
+        end
+    end
+    if type(Store.data) == "table" and type(Store.data.mats) == "table" then Shard.read = true end
+    Shard.bag = total
+    return total
+end
+
+function Shard.perHour()
+    local seconds = Loot.startedAt and os.clock() - Loot.startedAt or 0
+    return seconds >= 120 and Shard.found / seconds * 3600 or 0
+end
+
 if Gate.cfg and Gate.shapes then
     pcall(function()
         table.insert(UI.connections, Net.event(Gate.cfg.EVENT or "MineBoss").OnClientEvent:Connect(function(data)
@@ -32374,7 +32512,7 @@ function Cave.step()
         return
     end
     local goal = Plan.floor()
-    if S.f == 7 and (CONFIG.RUNE or CONFIG.FLOOR >= 8) and Gate.step() then return end
+    if S.f == 7 and (CONFIG.RUNE or CONFIG.SHARD or CONFIG.FLOOR >= 8) and Gate.step() then return end
     if goal < S.f then
         setStatus("Going up", "To floor " .. goal .. ".")
         if Cave.toMiddle(status) then Cave.go({ k = "up" }) end
@@ -32576,6 +32714,8 @@ local function report()
         deep = S and S.deep or Cave.deep, goal = running and Plan.goal or nil,
         seals = seals, ores = ores, history = Pick.history, pets = #Pets.list(),
         runes = { on = CONFIG.RUNE, found = Gate.runeCount, last = Gate.lastRune, bosses = Gate.kills },
+        shards = { on = CONFIG.SHARD, found = Shard.found, perHour = math.floor(Shard.perHour() * 10 + 0.5) / 10, bag = Shard.bag,
+            left = Grid.S and S and math.floor(Shard.rockLeft(Grid.S.f) * 100 + 0.5) or nil, booms = Grid.S and S and Plan.boomsLeft(Grid.S.f) or nil },
         chest = { on = CONFIG.CHEST, broken = Chest.broken, cores = Chest.cores,
             left = Grid.S and Grid.S.f == CONFIG.CHEST_FLOOR and Chest.seen and #Chest.seen or nil },
         got = { items = Loot.items, blocks = Loot.blocks, bands = Loot.bands, blasts = Dig.blasts, shared = Loot.sharing(), both = Loot.both,
@@ -32854,6 +32994,7 @@ do
         return n == 0 and "OFF" or n < 0 and "FREE" or n .. " GOLD"
     end)
     cycle(11, "Boss team", "At least", { 2, 3, 4, 5, 6, 8, 10, 15, 20 }, "PEOPLE", function(n) return n .. " HERE" end)
+    switch(12, "Shard hunt", "Multiplier Shards, 8-10", "SHARD")
     UI.showSwitches = function() for _, show in ipairs(shows) do show() end end
 
     UI.start = makeButton(Body, "Start", 10, 254 + 6 * 42, WINDOW_WIDTH - 20, 36, THEME.gold, THEME.goldText)
@@ -32924,6 +33065,7 @@ local function updateDisplay()
     if os.clock() - (UI.pickAt or 0) >= 0.5 then
         UI.pickAt = os.clock()
         UI.runes = Gate.countRunes()
+        Shard.count()
         local rec, view = Pick.worn(), Pick.view()
         UI.pick.Text = rec and string.format("%s  |  tier %d  |  %.2f s", Pick.title(rec), Pickaxes.tierOf(rec.id),
             Pickaxes.iv(rec.id, rec.s)) or "No pickaxe yet"
@@ -32946,7 +33088,8 @@ local function updateDisplay()
     end
     UI.bands.Text = (#parts > 0 and table.concat(parts, ", ") or "No ore yet")
         .. ((CONFIG.CHEST or Chest.broken > 0) and string.format("  |  Chests %d, cores: %s", Chest.broken, Chest.coreText()) or "")
-    UI.last.Text = CONFIG.RUNE and string.format("Runes: %d new, %d in the bag%s", Gate.runeCount, UI.runes or 0,
+    UI.last.Text = CONFIG.SHARD and string.format("Shards: %d new, %.0f / hour, %d in the bag", Shard.found, Shard.perHour(), Shard.bag or 0)
+        or CONFIG.RUNE and string.format("Runes: %d new, %d in the bag%s", Gate.runeCount, UI.runes or 0,
         Gate.lastRune and ("  |  " .. Gate.lastRune) or "") or Loot.last and ("Last: " .. Loot.last) or ""
 end
 
@@ -32976,7 +33119,7 @@ task.spawn(function()
     end
 end)
 
-print("[Pixel Empire] Auto Mine Cave V1.7 module loaded")
+print("[Pixel Empire] Auto Mine Cave V1.8 module loaded")
 
 return {
     start = function(exitOnly) startCave(exitOnly) end,
@@ -38987,4 +39130,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.33" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.34" or "Auto Raid + Tower V1.3") .. " loaded")
