@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.38
+-- PIXEL EMPIRE | ALL IN ONE V5.39
+-- V5.39: FPS booster Max stays complete when many monsters come at once (it could switch its biggest
+--        part off for good); Turn off Max works again; lag_log.txt keeps the runs before.
 -- V5.38: less lag with very many monsters (AFK farm on the sea maps): cheaper dodge planning with a
 --        time limit, and Max no longer builds the pictures of monster attacks nobody sees.
 -- V5.37: Max dashboard: Latest drops shows only GOD drops; its button switches to every drop and back.
@@ -181,7 +183,10 @@ local Hooks = { statStatus = nil, statNeedRead = nil, towerMode = nil, rejoinOnl
 
 local RaidMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAID V15.6
+-- PIXEL EMPIRE | AUTO RAID V15.7
+-- V15.7: Max switched parts of itself off for good when the FPS fell while it was measuring, also when
+-- only more monsters had come. Now it checks that first. Turn off Max works again (error "cannot
+-- access 'Instance'"). lag_log.txt keeps the runs before.
 -- V15.6: Max: the marks of monster attacks (sea maps) are not built any more, BodyFx and
 -- T100ProcFx slowed down.
 -- V15.5: Black could make it slower: FPS limit 240 (now: never lowered, raised to 60 at most), the
@@ -4291,6 +4296,22 @@ Lag.FULL = { Me = 0, Mining = 0, MineCave = 0, Entities = 1 / 70, Status = 1 / 7
 Lag.wrapped, Lag.guis, Lag.bad = {}, {}, {}
 Lag.cost, Lag.log, Lag.logAt, Lag.logFrames, Lag.total = {}, {}, os.clock(), 0, 0
 Lag.step, Lag.stepAt, Lag.events = 0, 0, {}
+pcall(function() -- the runs before stay in the file
+    if not isfile("lag_log.txt") then return end
+    for line in string.gmatch(readfile("lag_log.txt"), "[^\n]+") do table.insert(Lag.log, line) end
+    table.insert(Lag.log, "--- " .. os.date("%Y-%m-%d %H:%M") .. " " .. Player.Name)
+end)
+
+-- V15.7: a game function that waits (loading a map) can hand our thread back with fewer rights;
+-- after that our own window cannot be touched. This gives them back.
+do
+    local get = getthreadidentity or getidentity or getthreadcontext
+    local set = setthreadidentity or setidentity or setthreadcontext
+    local ok, level = pcall(function() return get() end)
+    function Lag.keep()
+        if ok and level and set then pcall(set, level) end
+    end
+end
 
 function Lag.module(name)
     local object = Client:FindFirstChild(name)
@@ -4301,7 +4322,7 @@ end
 
 function Lag.write(text)
     table.insert(Lag.log, string.format("%s %s | %s", os.date("%H:%M:%S"), Lag.names[Lag.mode], text))
-    if #Lag.log > 300 then table.remove(Lag.log, 1) end
+    while #Lag.log > 300 do table.remove(Lag.log, 1) end
     pcall(writefile, "lag_log.txt", table.concat(Lag.log, "\n"))
 end
 
@@ -4498,7 +4519,8 @@ function Lag.loud()
 end
 
 -- Black goes in steps: 1 picture off, 2 drawing code slowed down, 3 map thrown away. Each is
--- measured for 8 s; when the FPS is clearly lower than before, the step is undone.
+-- measured for 8 s; when the FPS is clearly lower than before, the step is undone and measured once
+-- more (V15.7): not faster without it = more monsters came, the step goes on again.
 Lag.steps = {
     { name = "picture off" },
     { name = "drawing code slowed down", on = function() Lag.quiet() end, off = function() Lag.loud() end },
@@ -4517,7 +4539,11 @@ function Lag.advance()
         return
     end
     if zone ~= Lag.stepZone or Lag.World.loading then -- another map: measure again
-        Lag.stepZone, Lag.stepAt, Lag.stepFrames = zone, now + 3, nil
+        Lag.stepZone, Lag.stepAt, Lag.stepFrames, Lag.best = zone, now + 3, nil, nil
+        if Lag.check then
+            Lag.check, Lag.bad[Lag.step] = nil, nil
+            if Lag.steps[Lag.step].on then Lag.steps[Lag.step].on() end
+        end
         return
     end
     if now < Lag.stepAt then return end
@@ -4528,11 +4554,27 @@ function Lag.advance()
     if now - Lag.stepFrom < 8 then return end
     local fps = (Lag.total - Lag.stepFrames) / (now - Lag.stepFrom)
     local step = Lag.steps[Lag.step]
-    local worse = Lag.best and fps < Lag.best * 0.85
-    Lag.write(string.format("step %d, %s: %.1f FPS%s", Lag.step, step.name, fps, worse and " = slower, undone" or ""))
+    if Lag.check then
+        local helped = fps > Lag.check * 1.15
+        Lag.write(string.format("without step %d: %.1f FPS = %s", Lag.step, fps,
+            helped and "it stays off" or "not the step but more monsters, on again"))
+        if not helped then
+            Lag.bad[Lag.step] = nil
+            if step.on then step.on() end
+        end
+        Lag.check, Lag.best = nil, fps
+        Lag.step, Lag.stepAt, Lag.stepFrames = Lag.step + 1, now + 3, nil
+        local after = Lag.steps[Lag.step]
+        if after and after.on then after.on() end
+        return
+    end
+    local worse = step.off and Lag.best and fps < Lag.best * 0.85
+    Lag.write(string.format("step %d, %s: %.1f FPS%s", Lag.step, step.name, fps, worse and " = slower, checking without it" or ""))
     if worse then
         Lag.bad[Lag.step] = true
-        if step.off then step.off() end
+        step.off()
+        Lag.check, Lag.stepAt, Lag.stepFrames = fps, now + 3, nil
+        return
     else
         Lag.best = math.max(Lag.best or 0, fps)
     end
@@ -4560,7 +4602,7 @@ function Lag.report(frames)
             local ms = cost.time * 1000 / cost.frames
             total = total + ms
             saved = saved + cost.time * 1000 / cost.calls - ms
-            table.insert(rows, { name = name, ms = ms })
+            table.insert(rows, { name = name, ms = ms, saved = cost.time * 1000 / cost.calls - ms })
         end
         cost.time, cost.calls, cost.frames = 0, 0, 0
     end
@@ -4569,6 +4611,8 @@ function Lag.report(frames)
     for index = 1, math.min(6, #rows) do
         table.insert(parts, string.format("%s %.2f", rows[index].name, rows[index].ms))
     end
+    table.sort(rows, function(a, b) return a.saved > b.saved end)
+    if rows[1] then table.insert(parts, string.format("most saved: %s %.2f", rows[1].name, rows[1].saved)) end
     Lag.write(string.format("%s | %.0f FPS | %s MB | %s objects | %d entities%s",
         tostring(Lag.World and Lag.World.zone), Lag.logFrames / seconds, memory, objects, views,
         #parts > 0 and string.format(" | game code %.2f ms a frame (about %.2f saved): %s", total, saved,
@@ -4628,7 +4672,7 @@ end
 function Lag.restore()
     pcall(Lag.loud)
     for gui in pairs(Lag.guis) do if gui.Parent then gui.Enabled = true end end
-    Lag.guis, Lag.bad, Lag.step = {}, {}, 0
+    Lag.guis, Lag.bad, Lag.step, Lag.check = {}, {}, 0, nil
     local World = Lag.World
     if Lag.black then
         World.view.BackgroundColor3 = Lag.black.color
@@ -4652,6 +4696,7 @@ end
 
 function Lag.run(fn)
     local ok, problem = pcall(fn)
+    Lag.keep()
     if not ok and not Lag.warned then
         Lag.warned = true
         warn("[PE LAG] " .. tostring(problem))
@@ -4763,7 +4808,7 @@ pcall(function()
         tostring(class.skills.auto), table.concat(fields, " ")))
 end)
 
-print("[Pixel Empire] Auto Raid V15.6 module loaded")
+print("[Pixel Empire] Auto Raid V15.7 module loaded")
 
 return {
     start = startRoute,
@@ -4783,7 +4828,7 @@ return {
         Discord.post(channel, { embed })
         return true
     end,
-    lag = { mode = function() return Lag.mode end, set = function(v) Lag.pick(v) end, fps = function() return Lag.now, Lag.nowAt end },
+    lag = { mode = function() return Lag.mode end, set = function(v) Lag.pick(v) end, keep = Lag.keep, fps = function() return Lag.now, Lag.nowAt end },
     settings = function() return UI.remote end, -- V5.31: website page Settings
     state = function() return UI.stage.Text, UI.status.Text end, -- V5.32: dashboard
     gui = Gui,
@@ -38012,6 +38057,7 @@ end
 
 function UIx.press(fn, ...)
     local ok, problem = pcall(fn, ...)
+    if RaidMod.lag then RaidMod.lag.keep() end
     if not ok then
         log("button error: " .. tostring(problem))
         warn("[PE WINDOW] " .. tostring(problem))
@@ -39415,6 +39461,7 @@ task.spawn(function()
     while Gui.Parent do
         local now = os.clock()
         local ok, problem = pcall(tick, now - last)
+        if RaidMod.lag then RaidMod.lag.keep() end
         last = now
         if not ok then
             log("error: " .. tostring(problem))
@@ -39435,4 +39482,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.38" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.39" or "Auto Raid + Tower V1.3") .. " loaded")
