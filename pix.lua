@@ -1,5 +1,6 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.36
+-- PIXEL EMPIRE | ALL IN ONE V5.37
+-- V5.37: Max dashboard: Latest drops shows only GOD drops; its button switches to every drop and back.
 -- V5.36: Max dashboard: EXP row (EXP per hour of the last 10 minutes, time to the next level and to
 --        level 5000, EXP still needed, EXP potion time). AFK page: switch EXP potion x2 (also on the
 --        website): while AFK farming it drinks one, and the next when 5 minutes are left.
@@ -33265,6 +33266,7 @@ local CFG = {
     AMP_MIN = 3,               -- ... goes to the Runesmith when this many tries are possible
     AMP_FUSE = 1,              -- ... fuse stones up to this level (1 = never; each fuse costs 1 Gold FAAN Seal)
     AMP_KEEP = 5,              -- ... Gold FAAN Seals that fusing leaves alone
+    DROPS_ALL = false,         -- dashboard, Latest drops: every drop, not only GOD (V5.37)
     RECONNECT = true,          -- disconnected (kicked, lost connection): join the game again by itself
 }
 
@@ -33312,7 +33314,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -33351,6 +33353,7 @@ local function loadSettings()
         if type(saved.amp) == "boolean" then CFG.AMP = saved.amp end
         if tonumber(saved.ampMin) then CFG.AMP_MIN = math.clamp(math.floor(saved.ampMin), 1, 50) end
         if tonumber(saved.ampFuse) then CFG.AMP_FUSE = math.clamp(math.floor(saved.ampFuse), 1, 3) end
+        if type(saved.dropsAll) == "boolean" then CFG.DROPS_ALL = saved.dropsAll end
         if tonumber(saved.ampKeep) then CFG.AMP_KEEP = math.clamp(math.floor(saved.ampKeep), 0, 200) end
         if saved.demon == "hard" or saved.demon == "all" or saved.demon == "off" then CFG.DEMON = saved.demon end
         local resume = saved.resume
@@ -38794,10 +38797,16 @@ end
 UIx.dash = { fps = {}, texts = {}, on = false, closedAt = 0 }
 
 -- What came into the bag: new gear and more of a material, newest first. Looked at every 2 s.
-D.feed = { list = {}, at = 0, n = 0 }
-function D.feed.add(key, name, color, amount)
-    local list = D.feed.list
-    D.feed.n = D.feed.n + 1
+-- Two lists, so other drops never push a GOD one out: every drop, and only rarity GOD.
+D.feed = { all = { n = 0 }, god = { n = 0 }, at = 0 }
+function D.feed.add(key, name, rarity, amount)
+    local color = D.feed.rarity(rarity)
+    D.feed.put(D.feed.all, key, name, color, amount)
+    if rarity == "GOD" then D.feed.put(D.feed.god, key, name, color, amount) end
+end
+
+function D.feed.put(list, key, name, color, amount)
+    list.n = list.n + 1
     for index, entry in ipairs(list) do
         if entry.key == key and os.time() - entry.time < 600 then -- the same material again: one line
             table.remove(list, index)
@@ -38836,12 +38845,12 @@ function D.feed.step()
         local name, stack
         pcall(function() stack = Web.Items.STACK[entry[1]] end)
         pcall(function() name = englishName(stack.name) end)
-        D.feed.add("m:" .. tostring(entry[1]), name or tostring(entry[1]), stack and D.feed.rarity(stack.rarity), entry[2])
+        D.feed.add("m:" .. tostring(entry[1]), name or tostring(entry[1]), stack and stack.rarity, entry[2])
     end
     for _, entry in ipairs(fresh) do
         local name
         pcall(function() name = Web.ItemUtil.displayName(entry[2], "en") end)
-        D.feed.add("g:" .. tostring(entry[1]), type(name) == "string" and name or "Gear", D.feed.rarity(entry[2].r), 1)
+        D.feed.add("g:" .. tostring(entry[1]), type(name) == "string" and name or "Gear", entry[2].r, 1)
     end
 end
 
@@ -39027,15 +39036,19 @@ function UIx.dash.build()
 
     -- Drops
     local drops = makeCard(root, 0, 348, 372, 280)
-    makeText(drops, "Latest drops", 16, 8, 200, 20, 14, THEME.gold, true)
-    t.dropCount = right(makeText(drops, "", 216, 8, 140, 20, 12, THEME.muted))
+    makeText(drops, "Latest drops", 16, 8, 150, 20, 14, THEME.gold, true)
+    t.dropCount = right(makeText(drops, "", 170, 8, 100, 20, 12, THEME.muted))
+    dash.filter = makeButton(drops, "", 280, 7, 76, 22, THEME.gold, THEME.goldText)
+    dash.filter.MouseButton1Click:Connect(function()
+        UIx.press(function() CFG.DROPS_ALL = not CFG.DROPS_ALL saveSettings() UIx.dash.update() end)
+    end)
     dash.drops = {}
     for index = 1, 11 do
         local top = 11 + index * 22
         dash.drops[index] = { makeText(drops, "", 16, top, 226, 20, 13, THEME.text),
             right(makeText(drops, "", 242, top, 56, 20, 13, THEME.text)), right(makeText(drops, "", 300, top, 56, 20, 12, THEME.muted)) }
     end
-    t.noDrops = makeText(drops, "Nothing yet. New gear and materials show up here.", 16, 33, 340, 20, 13, THEME.muted)
+    t.noDrops = makeText(drops, "", 16, 33, 340, 20, 13, THEME.muted)
 
     -- Numbers
     local function rows(card, width1, list, from)
@@ -39113,9 +39126,11 @@ function UIx.dash.update()
     set(t.bossName, boss and (monster and englishName(monster.name) or boss.def) or "Boss", boss and THEME.text or THEME.muted)
     set(t.boss, boss and string.format("%.0f%%", boss.share * 100) or "none near")
 
-    local feed = D.feed.list
-    t.noDrops.Visible = #feed == 0
-    set(t.dropCount, D.feed.n > 0 and D.feed.n .. " in all" or "")
+    local feed = CFG.DROPS_ALL and D.feed.all or D.feed.god
+    set(dash.filter, CFG.DROPS_ALL and "ALL" or "GOD ONLY", CFG.DROPS_ALL and THEME.text or THEME.goldText)
+    dash.filter.BackgroundColor3 = CFG.DROPS_ALL and THEME.line or THEME.gold
+    set(t.noDrops, #feed > 0 and "" or CFG.DROPS_ALL and "Nothing yet. New gear and materials show up here." or "No GOD drop yet.")
+    set(t.dropCount, feed.n > 0 and feed.n .. " in all" or "")
     for index, row in ipairs(dash.drops) do
         local entry = feed[index]
         set(row[1], entry and entry.name or "", entry and (entry.color or THEME.text))
@@ -39275,4 +39290,4 @@ if CFG.RESUME and D.resume then
     D.resumeAt = os.clock() + CFG.RESUME_DELAY
     log("will resume " .. D.resume .. " in " .. CFG.RESUME_DELAY .. "s (press Stop everything to cancel)")
 end
-print("[Pixel Empire] " .. (FULL and "All in One V5.36" or "Auto Raid + Tower V1.3") .. " loaded")
+print("[Pixel Empire] " .. (FULL and "All in One V5.37" or "Auto Raid + Tower V1.3") .. " loaded")
