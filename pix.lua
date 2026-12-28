@@ -1,5 +1,9 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.43
+-- PIXEL EMPIRE | ALL IN ONE V5.46
+-- V5.46: Good drops: goes to each one once and on at once, taken or not; 40 s in one go at most.
+-- V5.44: AFK farm at CINDERDEEP in a party: all of them on the same boss, they meet in front of it and
+--        start together. Walks to the good drops on the sea maps: seals, boss coins, boss materials,
+--        Mythic / GOD gear. Switches on the Sea page. Sea V2.7.
 -- V5.43: Catch pets: buys Lesser Soul Crystals from the Shopkeeper first (up to 5 a day, 400 gold each).
 -- V5.42: Catch pets: auto attack, pets and skills wait meanwhile, so the monster is not killed first.
 -- V5.41: New Year: box swap AUTO (3 a day, 4 with 250+ seals); the quest "Catch pets" works by itself; a
@@ -11322,7 +11326,10 @@ end)()
 
 local SeaMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | SEA BOSS FARM V2.6
+-- PIXEL EMPIRE | SEA BOSS FARM V2.7
+-- V2.7: AFK Farm at the Cinderdeep spot in a party: all of them go to the same boss, meet in front of
+--   it and start together ("PARTY ON CINDERDEEP PLAIN"). Walks to the good drops on every sea map:
+--   seals, boss coins, boss materials, Mythic / GOD gear ("GOOD DROPS").
 -- V2.6: less lag with very many monsters: the dodge plans cheaper and never more than about a
 --   fifth of the time, attacks too far away are not kept. seaboss_dodge.txt: LOAD lines.
 -- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
@@ -11582,6 +11589,14 @@ local CONFIG = {
     AFK_NUDGE = 240,           -- seconds between small steps while AFK
     AFK_OUT_IDLE = 300,        -- out for bosses but no fight this long: back to the spot
 
+    PICK_DROPS = true,         -- window switch: walk to the good drops (V2.7)
+    -- AFK Farm at the Cinderdeep spot in a party: everybody on the same boss (V2.7).
+    SQUAD = true,              -- window switch
+    SQUAD_MIN = 0,             -- go to a boss with this many on the map; 0 = two thirds of the party
+    SQUAD_GATHER = 320,        -- meet this far from the boss (its ground is 200)
+    SQUAD_WAIT = 30,           -- wait there this many seconds for the others at most
+    SQUAD_DEATHS = 6,          -- deaths before a boss is skipped (alone: DEATH_LIMIT)
+
     MOVE_INTERVAL = 0.05,
     LOOP_TIMEOUT = 15,
     AXIS_DEADZONE = 2.5,
@@ -11610,6 +11625,10 @@ local RARITY_RANK = { join = 0, off = 0, Common = 1, Magic = 2, Rare = 3, Epic =
 
 -- Set to true by the All in One build: shows the "While AFK Farm" switch.
 local Link = { full = true, trip = false, done = false }
+
+-- Party on Cinderdeep Plain and the good drops, both filled in further down (V2.7).
+local Squad = { seen = {}, goAt = nil }
+local Drops = { list = {}, got = 0, last = nil, bossAt = -math.huge }
 
 -- Which kind every sea monster is: boss / mini / roam / eye.
 local KIND = {}
@@ -11664,7 +11683,7 @@ local function wanted(kind)
     if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
     -- At the Cinderdeep spot also its mini-bosses (by their switch): they are on the same map.
-    if Link.afk == "cinderdeep" then return kind == "boss" or (kind == "mini" and CONFIG.KILL_MINIS) end
+    if Link.afk == "cinderdeep" then return kind == "boss" or (kind == "mini" and (CONFIG.KILL_MINIS or Squad.party())) end
     if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
     if CONFIG.RAHU_ONLY then return kind == "wyrm" end
     if kind == "boss" then return true end
@@ -11716,6 +11735,9 @@ function Settings.load()
         if saved.minePick == "value" or saved.minePick == "best" or saved.minePick == "nearest" then
             CONFIG.MINE_PICK = saved.minePick
         end
+        if type(saved.drops) == "boolean" then CONFIG.PICK_DROPS = saved.drops end
+        if type(saved.squad) == "boolean" then CONFIG.SQUAD = saved.squad end
+        if tonumber(saved.squadMin) then CONFIG.SQUAD_MIN = math.clamp(math.floor(saved.squadMin), 0, 6) end
     end)
 end
 
@@ -11724,7 +11746,8 @@ function Settings.save()
         writefile(Settings.file, HttpService:JSONEncode({ maps2 = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
             eyes = CONFIG.EYE_MOBS, roam = CONFIG.ROAMING, timers = CONFIG.READ_TIMERS,
             ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE,
-            sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK }))
+            sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK,
+            drops = CONFIG.PICK_DROPS, squad = CONFIG.SQUAD, squadMin = CONFIG.SQUAD_MIN }))
     end)
 end
 
@@ -13126,6 +13149,10 @@ table.insert(UI.connections, Net.event("Boss").OnClientEvent:Connect(function(da
         Track.last = bossName(def) .. " has appeared."
     elseif data.t == "dead" then
         info.state = "dead"
+        if info.zone == getZone() then
+            Drops.bossAt = now
+            Squad.from = Deep.spots[def] or (info.x and { x = info.x, y = info.y }) or Squad.from
+        end
         -- Rahu: part = we took part (loot for us). No position in this event.
         if def == WYRM and (data.part or os.clock() - RahuLoot.seenAt < 90) then
             RahuLoot.mark("boss event", data.x, data.y, info.zone)
@@ -14371,6 +14398,7 @@ function Timer.skipped(def) return (Hunt.skip[def] or 0) > os.clock() end
 -- The target we fight, or the most useful one we can see on this map.
 function Hunt.find()
     local now, best, bestScore = os.clock(), nil, math.huge
+    local only = Squad.only() -- in a party: that one boss, or none yet
     for id, entity in pairs(Entities.views or {}) do
         local key = tostring(id)
         if type(entity) == "table" and entity.kind == "monster" and not Hunt.dead[key] then
@@ -14380,6 +14408,7 @@ function Hunt.find()
             local kind = KIND[def] or (truthyFlag(entity.boss) and "boss") or (truthyFlag(entity.mini) and "mini")
             -- Cinderdeep Plain: its bosses throw things that look like other sea bosses (bells): not a target.
             if kind and not Deep.own[def] and getZone() == "UW2" then kind = nil end
+            if only and def ~= only then kind = nil end
             local x, y = entityPosition(entity)
             if kind and wanted(kind) and x and (Hunt.skip[def] or 0) <= now then
                 local score = distanceTo(x, y) + (kind == "eye" and 500 or 0)
@@ -14498,7 +14527,7 @@ function Hunt.fight(target)
     Hunt.fightSince[target.key] = Hunt.fightSince[target.key] or now
     -- The Wyrm has far more health than any other boss: more patience.
     local wyrm = target.kind == "wyrm"
-    local giveUp = wyrm and CONFIG.WYRM_GIVE_UP or CONFIG.GIVE_UP
+    local giveUp = (wyrm or Squad.on()) and CONFIG.WYRM_GIVE_UP or CONFIG.GIVE_UP
     local stall = wyrm and CONFIG.WYRM_STALL or CONFIG.FIGHT_STALL
     local range = wyrm and CONFIG.WYRM_RANGE or CONFIG.BOSS_RANGE
     -- Rahu reflects our shots (and heals from them): stand out of our attack range.
@@ -15212,7 +15241,7 @@ end
 local function freshBoss()
     local zone, best, bestScore = getZone(), nil, math.huge
     for def, info in pairs(Track.info) do
-        if Track.fresh(info) and wanted(info.kind) and mapAllowed(info.zone) and (Hunt.skip[def] or 0) <= os.clock() then
+        if Track.fresh(info) and wanted(info.kind) and mapAllowed(info.zone) and Squad.allowed(def) and (Hunt.skip[def] or 0) <= os.clock() then
             local score = info.zone == zone and (info.x and distanceTo(info.x, info.y) or 0) or 5000
             if score < bestScore then best, bestScore = { def = def, info = info }, score end
         end
@@ -15390,7 +15419,7 @@ function AfkReef.count()
     local now, zone, up, maybe = os.clock(), getZone(), 0, 0
     for _, slot in ipairs(Timer.slots) do
         if Timer.wantedSlot(slot)
-            and (Hunt.skip[slot.def or ""] or 0) <= now then
+            and (Hunt.skip[slot.def or ""] or 0) <= now and Squad.allowed(slot.only or slot.def) then
             local state = Timer.state(slot)
             if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
                 up = up + 1
@@ -15404,7 +15433,7 @@ end
 
 function AfkReef.text(up, maybe)
     return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", AfkReef.spot().min,
-        maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "")
+        maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "") .. Squad.text()
 end
 
 -- true: this step was used (standing, walking to the spot, reading timers).
@@ -15493,6 +15522,323 @@ function AfkReef.step(zone)
         releaseKeys()
     end
     task.wait(0.15)
+    return true
+end
+
+--==============================================================--
+-- PARTY ON CINDERDEEP PLAIN (V2.7)
+-- AFK Farm at the Cinderdeep spot with others of our party on the map: everybody fights the same
+-- boss. Nothing is sent: all of them see the same boss events, and the game tells the place and
+-- HP of every party member (Store.party). Which boss:
+--   1. the one the leader stands at (party leader, else the lowest user id);
+--   2. else the one we are on already;
+--   3. else big bosses first, the nearest to the last one that died (first: to the AFK spot).
+-- They meet SQUAD_GATHER away from it and start together, or at once when it lost health already.
+--==============================================================--
+
+function Squad.party()
+    local party = Store.party
+    return CONFIG.SQUAD and Link.afk == "cinderdeep" and type(party) == "table" and type(party.members) == "table"
+        and #party.members >= 2
+end
+
+-- The living ones of the party on this map (we too): { id, x, y, leader }, and the party size.
+function Squad.mates()
+    local list, zone = {}, tostring(Me.zone or Store.zone)
+    local members = Squad.party() and Store.party.members or {}
+    for _, member in ipairs(members) do
+        local id = tonumber(member.userId)
+        local x, y = tonumber(member.x), tonumber(member.y)
+        if id == Player.UserId then
+            x, y = getPosition()
+            table.insert(list, { id = id, x = x, y = y, leader = member.leader == true })
+        elseif id and (tostring(member.zone) == zone or member.zone == baseZone(zone)) and (tonumber(member.hp) or 1) > 0 then
+            table.insert(list, { id = id, x = x, y = y, leader = member.leader == true })
+        end
+    end
+    return list, math.max(1, #members)
+end
+
+function Squad.on()
+    return Squad.party() and getZone() == "UW2" and #Squad.mates() >= 2
+end
+
+-- How many are here, and how many it takes.
+function Squad.numbers()
+    local mates, size = Squad.mates()
+    return math.max(1, #mates), CONFIG.SQUAD_MIN > 0 and CONFIG.SQUAD_MIN or math.ceil(size * 2 / 3)
+end
+
+function Squad.text()
+    if not Squad.party() then return "" end
+    local here, need = Squad.numbers()
+    return string.format(" Party: %d here%s.", here, here < need and ", going with " .. need or "")
+end
+
+-- May we go for this boss? With too few people only for one that comes to our AFK spot, or the
+-- one we are on already.
+function Squad.allowed(def)
+    if not CONFIG.SQUAD or Link.afk ~= "cinderdeep" then return true end
+    if Hunt.target and Hunt.target.def == def or Squad.goAt and Squad.current == def then return true end
+    local here, need = Squad.numbers()
+    if here >= need then return true end
+    local spot, ground = CONFIG.AFK_SPOTS.cinderdeep, Deep.spots[def or ""]
+    return ground ~= nil and (ground.x - spot.x)^2 + (ground.y - spot.y)^2 < 200^2
+end
+
+-- Every boss and mini-boss that is up: [def] = { def, x, y, big, hp }.
+function Squad.up()
+    local now, list = os.clock(), {}
+    local function add(def, x, y, hp)
+        if list[def] or not x or not y or Timer.skipped(def) or not Squad.allowed(def) then return end
+        list[def] = { def = def, x = x, y = y, big = KIND[def] == "boss", hp = hp }
+    end
+    for id, entity in pairs(Entities.views or {}) do
+        if type(entity) == "table" and entity.kind == "monster" and Deep.own[entity.def or ""] and not Hunt.dead[tostring(id)]
+            and (tonumber(entity.hpFrac) or 1) > 0 then
+            local x, y = entityPosition(entity)
+            add(entity.def, x, y, tonumber(entity.hpFrac) or 1)
+        end
+    end
+    for _, slot in ipairs(Timer.slots) do
+        local state = slot.only and Timer.state(slot)
+        if state == "alive" or state == "soon" or (slot.only and slot.state == "ready") then
+            add(slot.only, Deep.spots[slot.only] and Deep.spots[slot.only].x, Deep.spots[slot.only] and Deep.spots[slot.only].y)
+        end
+    end
+    for def, info in pairs(Track.info) do
+        if Deep.own[def] and info.kind == "mini" and (info.state == "warn" or info.state == "up") and now - info.at < 600 then
+            add(def, info.x, info.y)
+        end
+    end
+    return list
+end
+
+-- The boss the leader stands at for 3 s (walking past one does not count), or nil.
+function Squad.leaderAt(list)
+    local lead
+    for _, mate in ipairs((Squad.mates())) do
+        if not lead or (mate.leader and not lead.leader) or (mate.leader == lead.leader and mate.id < lead.id) then lead = mate end
+    end
+    Squad.lead = lead and lead.id
+    if not lead or lead.id == Player.UserId or not lead.x or not lead.y then return nil end
+    local now, still = os.clock(), Squad.still
+    if not still or still.id ~= lead.id or (still.x - lead.x)^2 + (still.y - lead.y)^2 > 120^2 then
+        Squad.still = { id = lead.id, x = lead.x, y = lead.y, at = now }
+        return nil
+    end
+    if now - still.at < 3 then return nil end
+    local best, bestAway = nil, (CONFIG.SQUAD_GATHER + 40)^2
+    for def, boss in pairs(list) do
+        local away = (boss.x - lead.x)^2 + (boss.y - lead.y)^2
+        if away < bestAway then best, bestAway = def, away end
+    end
+    return best
+end
+
+-- The boss for all of us now, or nil.
+function Squad.goal()
+    local now = os.clock()
+    if Squad.goalAt and now - Squad.goalAt < 0.2 then return Squad.boss end
+    Squad.goalAt = now
+    local list = Squad.up()
+    local def = Squad.leaderAt(list) or (list[Squad.current or ""] and Squad.current)
+    if not def then
+        local from, best = Squad.from or CONFIG.AFK_SPOTS.cinderdeep, nil
+        for other, boss in pairs(list) do
+            local score = (boss.big and 0 or 1e8) + (boss.x - from.x)^2 + (boss.y - from.y)^2
+            if not best or score < best or (score == best and other < def) then def, best = other, score end
+        end
+    end
+    if def ~= Squad.current then
+        Squad.current, Squad.goAt, Squad.arrivedAt, Squad.lookAt = def, nil, nil, nil
+        if def then
+            Log.add(string.format("party: %s next, %d here%s", bossName(def), #Squad.mates(),
+                Squad.lead == Player.UserId and ", we lead" or ""))
+        end
+    end
+    Squad.boss = def and list[def] or nil
+    return Squad.boss
+end
+
+-- Everybody there (or waited long enough, or the fight is on)?
+function Squad.ready(boss)
+    if Squad.goAt then return true end
+    local now, near, all = os.clock(), 0, 0
+    for _, mate in ipairs((Squad.mates())) do
+        all = all + 1
+        if mate.x and mate.y and (mate.x - boss.x)^2 + (mate.y - boss.y)^2 <= (CONFIG.SQUAD_GATHER + 120)^2 then near = near + 1 end
+    end
+    Squad.near, Squad.all = near, all
+    local started = boss.hp and boss.hp < 0.97
+    if not started then
+        if distanceTo(boss.x, boss.y) > CONFIG.SQUAD_GATHER + 60 then return false end
+        Squad.arrivedAt = Squad.arrivedAt or now
+        if near < all and now - Squad.arrivedAt < CONFIG.SQUAD_WAIT then return false end
+    end
+    Squad.goAt = now
+    Log.add(string.format("party: attacking %s, %d of %d here%s", bossName(boss.def), near, all, started and " (already started)" or ""))
+    return true
+end
+
+-- For Hunt.find: the only monster we may fight ("" = none yet), nil = no party.
+function Squad.only()
+    if not Squad.on() then return nil end
+    local boss = Squad.goal()
+    return boss and Squad.ready(boss) and boss.def or ""
+end
+
+-- Out for a boss, and nothing to fight in this step: walk, wait for the others, look for it.
+function Squad.step()
+    local boss, now = Squad.goal(), os.clock()
+    if not boss then
+        local spot = CONFIG.AFK_SPOTS.cinderdeep
+        setStatus("Party", "No boss to go to.")
+        Nav.go(spot.x, spot.y, 40)
+        return
+    end
+    local name, away = bossName(boss.def), distanceTo(boss.x, boss.y)
+    local ready = Squad.ready(boss)
+    if not ready and away > CONFIG.SQUAD_GATHER then
+        setStatus("Party: going together", string.format("%s, %.0f away.", name, away))
+        Nav.go(boss.x, boss.y, CONFIG.SQUAD_GATHER - 20)
+        return
+    elseif not ready then
+        releaseKeys()
+        setStatus("Party: waiting for the others", string.format("%s, %d of %d here, %d s at most.", name, Squad.near, Squad.all,
+            math.ceil(CONFIG.SQUAD_WAIT - (now - Squad.arrivedAt))))
+        return
+    end
+    setStatus("Party: looking for the boss", name .. " should be here.")
+    if not Nav.go(boss.x, boss.y, CONFIG.BOSS_RANGE) then return end
+    Squad.lookAt = Squad.lookAt or now
+    if now - Squad.lookAt < 25 then return end
+    Log.add("party: " .. name .. " is not here, forgotten")
+    local info, slot = Track.info[boss.def], Timer.slot("UW2", "boss", boss.def)
+    if info then info.state = "dead" end
+    if slot and slot.only == boss.def then slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil end
+    Squad.goalAt = nil
+end
+
+--==============================================================--
+-- GOOD DROPS (V2.7)
+-- The game picks a drop up by itself within 14 units, with the Auto-Loot Pass within 205. Our own
+-- drops at once, those of others when their 20 s lock is over. So we walk to: FAAN seals, boss
+-- coins, everything of Cinderdeep Plain (Colony Ember, Loom Thread, Mooring Iron ..), runes, shards,
+-- stacks from Epic up, and Mythic / GOD gear. Things a player tossed are never touched.
+--==============================================================--
+
+pcall(function() Drops.Items = require(Shared.Config.Items) end)
+pcall(function() Drops.Pass = require(Shared.Config.Monetization) end)
+Drops.IDS = { FaanG1 = true, FaanF3 = true, NymphaeumPearl = true, SCSkyGoldEye = true, SCGoldenEye = true, LockStone = true }
+if Ritual.GOLD_EYE then Drops.IDS[Ritual.GOLD_EYE] = true end
+if Ritual.SKY_EYE then Drops.IDS[Ritual.SKY_EYE] = true end
+
+function Drops.good(d)
+    if d.toss then return false end
+    if d.kind == "item" then return d.r == "GOD" or d.r == "Mythic" end
+    if d.kind ~= "stack" or type(d.s) ~= "string" then return false end
+    if Drops.IDS[d.s] or string.match(d.s, "^BossCoin_") or string.match(d.s, "^Uw2") or string.match(d.s, "^Rune_")
+        or string.match(d.s, "^AmpShard_") then return true end
+    local stack = Drops.Items and Drops.Items.STACK and Drops.Items.STACK[d.s]
+    local r = stack and stack.rarity
+    return r == "Epic" or r == "Legendary" or r == "Mythic" or r == "GOD"
+end
+
+function Drops.name(d)
+    local name
+    pcall(function()
+        name = d.kind == "stack" and Drops.Items.STACK[d.s].name or d.item and require(Shared.ItemUtil).displayName(d.item, "en")
+    end)
+    if type(name) == "table" then name = name.en end
+    return tostring(name or d.s or d.r or "loot")
+end
+
+function Drops.onLoot(message)
+    if type(message) ~= "table" then return end
+    local now = os.clock()
+    local function add(d)
+        if type(d) == "table" and d.id ~= nil and tonumber(d.x) and tonumber(d.y) and Drops.good(d) then
+            local own = d.own == nil or d.own == 0 or d.own == Player.UserId
+            Drops.list[d.id] = { id = d.id, d = d, own = own, x = tonumber(d.x), y = tonumber(d.y),
+                freeAt = own and now or now + (tonumber(d.lock) or 0) + 0.3, dieAt = tonumber(d.life) and now + d.life }
+        end
+    end
+    if message.t == "add" then
+        add(message.d)
+    elseif message.t == "sync" then
+        for _, d in ipairs(message.list or {}) do add(d) end
+    elseif message.t == "clear" then
+        table.clear(Drops.list)
+    elseif message.t == "take" or message.t == "expire" or message.t == "gone" then
+        for _, id in ipairs(message.ids or {}) do
+            local drop = Drops.list[id]
+            if drop and message.t == "take" and running then
+                Drops.got, Drops.last = Drops.got + 1, Drops.name(drop.d)
+                Log.add(string.format("picked up %s%s", Drops.last, (tonumber(drop.d.n) or 1) > 1 and " x" .. drop.d.n or ""))
+            end
+            Drops.list[id] = nil
+        end
+    end
+end
+table.insert(UI.connections, Net.event("Loot").OnClientEvent:Connect(function(message) pcall(Drops.onLoot, message) end))
+table.insert(UI.connections, Net.event("ZoneChanged").OnClientEvent:Connect(function(data)
+    if type(data) == "table" and not data.update and not data.correct then table.clear(Drops.list) end
+end))
+
+-- The Auto-Loot Pass takes everything within 205 units.
+function Drops.reach()
+    local ok, owns = pcall(function()
+        local settings = Store.data.settings
+        return Drops.Pass.owns(Store.data, "AutoLootPass") and not (type(settings) == "table" and settings.autoLoot == "off")
+    end)
+    return ok and owns and 170 or 7
+end
+
+function Drops.pick()
+    local now, best, bestScore = os.clock(), nil, nil
+    local far = now - Drops.bossAt < 120 and 900 or 400 -- further after a boss
+    for id, drop in pairs(Drops.list) do
+        if drop.dieAt and now > drop.dieAt + 5 then
+            Drops.list[id] = nil
+        elseif now >= drop.freeAt and not drop.done then
+            local away = distanceTo(drop.x, drop.y)
+            local score = away + (drop.own and 0 or 500) - (Drops.target == id and 60 or 0)
+            if away <= far and (not best or score < bestScore) then best, bestScore = drop, score end
+        end
+    end
+    return best
+end
+
+-- One step to the best drop. False: nothing to pick up. Goes to each drop once and on, taken or
+-- not; 40 s in one go at most (20 s when the party has a boss to go to).
+function Drops.step(zone)
+    local now = os.clock()
+    local drop = CONFIG.PICK_DROPS and SEA[zone] and now >= (Drops.pauseUntil or 0) and Drops.pick() or nil
+    if drop then
+        Drops.since = Drops.since or now
+        if now - Drops.since > (Squad.on() and Squad.goal() and 20 or 40) then
+            Drops.pauseUntil, drop = now + 30, nil
+            Log.add("loot: enough time spent, going on")
+        end
+    end
+    if not drop then
+        Drops.target, Drops.since = nil, nil
+        return false
+    end
+    if Drops.target ~= drop.id then
+        Drops.target, drop.since, drop.atSince = drop.id, now, nil
+        Nav.reset()
+    end
+    setStatus("Collecting loot", string.format("%s, %.0f away.", Drops.name(drop.d), distanceTo(drop.x, drop.y)))
+    if Nav.go(drop.x, drop.y, Drops.reach()) then
+        releaseKeys()
+        drop.atSince = drop.atSince or now
+    end
+    -- Been there (0.3 s, so the server sees us), or no way there in 20 s: that was it, taken or not.
+    if (drop.atSince and now - drop.atSince > 0.3) or now - drop.since > 20 then
+        drop.done, Drops.target = true, nil
+    end
     return true
 end
 
@@ -15631,9 +15977,10 @@ local function step()
             Dodge.log("DIED at " .. place())
             if target then
                 Hunt.deathsBy[target.def] = (Hunt.deathsBy[target.def] or 0) + 1
-                if Hunt.deathsBy[target.def] >= CONFIG.DEATH_LIMIT then
+                local limit = Squad.party() and CONFIG.SQUAD_DEATHS or CONFIG.DEATH_LIMIT
+                if Hunt.deathsBy[target.def] >= limit then
                     Hunt.deathsBy[target.def] = 0
-                    Hunt.skipDef(target.def, "died against it " .. CONFIG.DEATH_LIMIT .. " times")
+                    Hunt.skipDef(target.def, "died against it " .. limit .. " times")
                 end
             end
             Hunt.reset()
@@ -15699,6 +16046,12 @@ local function step()
         return
     end
 
+    -- Good drops (coins, boss materials, GOD gear): before the next boss.
+    if not Hunt.target and Drops.step(zone) then
+        Link.activeAt = os.clock()
+        return
+    end
+
     Rite.poll()
     local ritual = Rite.goal()
     if Link.afk or Link.stat or Link.quest then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
@@ -15754,6 +16107,10 @@ local function step()
 
     if tripOver() then return end
     if Link.afk and AfkReef.step(zone) then return end
+    if Squad.on() then
+        Squad.step()
+        return
+    end
 
     -- On Cinderdeep Plain: Rhea tells the times of its bosses (once; then the events do).
     if mapAllowed("UW2") and Timer.wantRhea() and not freshBoss() and Timer.rhea() then return end
@@ -15901,6 +16258,7 @@ local function startFarm(trip)
     Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
     Link.afk = (trip == "afk" and "aurelian") or (trip == "afkdeep" and "cinderdeep") or false
     AfkReef.engaged, AfkReef.atSpot = false, false
+    Squad.current, Squad.goAt, Squad.arrivedAt, Squad.from = nil, nil, nil, nil
     Link.waitAt, Link.verify = nil, trip == true
     Rite.searchAt, Rite.askAt = nil, -math.huge
     Hunt.reset()
@@ -15965,7 +16323,7 @@ end)
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ROW = 38
-local SWITCHES = Link.full and 11 or 10
+local SWITCHES = 11 + (CONFIG.RAHU_ONLY and 0 or 2) + (Link.full and 1 or 0)
 local TIMER_HEIGHT = 28 + #Timer.slots * 18 + 6
 local SWITCH_TOP = 178 + TIMER_HEIGHT + 8
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 100 + 8 + TIMER_HEIGHT + 8 + ROW * SWITCHES + 42 + 10
@@ -16203,8 +16561,15 @@ switchRow(9, "Dodge attacks", onOff, function() return CONFIG.DODGE end, functio
 end)
 switchRow(10, "Dash while walking", onOff, function() return CONFIG.SPRINT end,
     function(v) CONFIG.SPRINT = v end)
+switchRow(11, "Pick up good drops", onOff, function() return CONFIG.PICK_DROPS end, function(v) CONFIG.PICK_DROPS = v end)
+if not CONFIG.RAHU_ONLY then
+    switchRow(12, "Party: same boss (Cinderdeep)", onOff, function() return CONFIG.SQUAD end, function(v) CONFIG.SQUAD = v end)
+    local sizes = { { value = 0, text = "AUTO (2/3)", color = THEME.green } }
+    for n = 1, 6 do table.insert(sizes, { value = n, text = tostring(n), color = THEME.gold }) end
+    switchRow(13, "Party: go with at least", sizes, function() return CONFIG.SQUAD_MIN end, function(v) CONFIG.SQUAD_MIN = v end)
+end
 if Link.full then
-    UI.showLink = switchRow(11, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
+    UI.showLink = switchRow(SWITCHES, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
         CONFIG.AFK_LINK = v
         if Link.onChange then pcall(Link.onChange) end
     end)
@@ -16368,7 +16733,7 @@ Hooks.seaAfkStart = function(spot) startFarm(spot == "cinderdeep" and "afkdeep" 
 Hooks.seaAfkStop = function() if running and Link.afk then stopFarm() end end
 Hooks.seaAfkRunning = function() return running and Link.afk ~= nil and Link.afk ~= false end
 Hooks.seaAfkStatus = function() return stage, status end
-print("[Pixel Empire] Sea Boss Farm V2.6 module loaded")
+print("[Pixel Empire] Sea Boss Farm V2.7 module loaded")
 
 return {
     start = function(trip) startFarm(trip) end,
@@ -16401,7 +16766,7 @@ end)()
 
 local RahuMod = (function()
 --==============================================================--
--- PIXEL EMPIRE | AUTO RAHU V1.2  (built from Sea Boss Farm V2.6 by build.py)
+-- PIXEL EMPIRE | AUTO RAHU V1.2  (built from Sea Boss Farm V2.7 by build.py)
 -- Only Tialis' ritual and Rahu (the Crimson Devil-Ray Wyrm) on the Aurelian Reef:
 --   * walks to the reef by itself (Town -> Nerio -> cave -> reef gate);
 --   * Rahu not up and Tialis not resting: offers the Golden Eye, the Sky-Gold Eye
@@ -16414,6 +16779,9 @@ local RahuMod = (function()
 -- Its own settings (pe_rahu_<id>.json) and logs (autorahu_*.txt).
 --
 -- Sea Boss Farm V2.5 notes:
+-- V2.7: AFK Farm at the Cinderdeep spot in a party: all of them go to the same boss, meet in front of
+--   it and start together ("PARTY ON CINDERDEEP PLAIN"). Walks to the good drops on every sea map:
+--   seals, boss coins, boss materials, Mythic / GOD gear ("GOOD DROPS").
 -- V2.6: less lag with very many monsters: the dodge plans cheaper and never more than about a
 --   fifth of the time, attacks too far away are not kept. seaboss_dodge.txt: LOAD lines.
 -- V2.4: Rahu loot stop. Rahu dies (our kill, or the boss event t="dead" with part=true =
@@ -16673,6 +17041,14 @@ local CONFIG = {
     AFK_NUDGE = 240,           -- seconds between small steps while AFK
     AFK_OUT_IDLE = 300,        -- out for bosses but no fight this long: back to the spot
 
+    PICK_DROPS = true,         -- window switch: walk to the good drops (V2.7)
+    -- AFK Farm at the Cinderdeep spot in a party: everybody on the same boss (V2.7).
+    SQUAD = true,              -- window switch
+    SQUAD_MIN = 0,             -- go to a boss with this many on the map; 0 = two thirds of the party
+    SQUAD_GATHER = 320,        -- meet this far from the boss (its ground is 200)
+    SQUAD_WAIT = 30,           -- wait there this many seconds for the others at most
+    SQUAD_DEATHS = 6,          -- deaths before a boss is skipped (alone: DEATH_LIMIT)
+
     MOVE_INTERVAL = 0.05,
     LOOP_TIMEOUT = 15,
     AXIS_DEADZONE = 2.5,
@@ -16701,6 +17077,10 @@ local RARITY_RANK = { join = 0, off = 0, Common = 1, Magic = 2, Rare = 3, Epic =
 
 -- Set to true by the All in One build: shows the "While AFK Farm" switch.
 local Link = { full = false, trip = false, done = false }
+
+-- Party on Cinderdeep Plain and the good drops, both filled in further down (V2.7).
+local Squad = { seen = {}, goAt = nil }
+local Drops = { list = {}, got = 0, last = nil, bossAt = -math.huge }
 
 -- Which kind every sea monster is: boss / mini / roam / eye.
 local KIND = {}
@@ -16755,7 +17135,7 @@ local function wanted(kind)
     if Link.stat then return kind == "boss" or kind == "mini" or kind == "roam" end
     -- AFK Farm at the Aurelian spot: only the bosses (the roaming one by its switch).
     -- At the Cinderdeep spot also its mini-bosses (by their switch): they are on the same map.
-    if Link.afk == "cinderdeep" then return kind == "boss" or (kind == "mini" and CONFIG.KILL_MINIS) end
+    if Link.afk == "cinderdeep" then return kind == "boss" or (kind == "mini" and (CONFIG.KILL_MINIS or Squad.party())) end
     if Link.afk then return kind == "boss" or (kind == "roam" and CONFIG.ROAMING) end
     if CONFIG.RAHU_ONLY then return kind == "wyrm" end
     if kind == "boss" then return true end
@@ -16807,6 +17187,9 @@ function Settings.load()
         if saved.minePick == "value" or saved.minePick == "best" or saved.minePick == "nearest" then
             CONFIG.MINE_PICK = saved.minePick
         end
+        if type(saved.drops) == "boolean" then CONFIG.PICK_DROPS = saved.drops end
+        if type(saved.squad) == "boolean" then CONFIG.SQUAD = saved.squad end
+        if tonumber(saved.squadMin) then CONFIG.SQUAD_MIN = math.clamp(math.floor(saved.squadMin), 0, 6) end
     end)
 end
 
@@ -16815,7 +17198,8 @@ function Settings.save()
         writefile(Settings.file, HttpService:JSONEncode({ maps2 = CONFIG.MAPS, minis = CONFIG.KILL_MINIS,
             eyes = CONFIG.EYE_MOBS, roam = CONFIG.ROAMING, timers = CONFIG.READ_TIMERS,
             ritual2 = CONFIG.RITUAL, mineWait = CONFIG.MINE_WAIT, afkLink = CONFIG.AFK_LINK, dodge = CONFIG.DODGE,
-            sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK }))
+            sprint = CONFIG.SPRINT, minePick = CONFIG.MINE_PICK,
+            drops = CONFIG.PICK_DROPS, squad = CONFIG.SQUAD, squadMin = CONFIG.SQUAD_MIN }))
     end)
 end
 
@@ -18217,6 +18601,10 @@ table.insert(UI.connections, Net.event("Boss").OnClientEvent:Connect(function(da
         Track.last = bossName(def) .. " has appeared."
     elseif data.t == "dead" then
         info.state = "dead"
+        if info.zone == getZone() then
+            Drops.bossAt = now
+            Squad.from = Deep.spots[def] or (info.x and { x = info.x, y = info.y }) or Squad.from
+        end
         -- Rahu: part = we took part (loot for us). No position in this event.
         if def == WYRM and (data.part or os.clock() - RahuLoot.seenAt < 90) then
             RahuLoot.mark("boss event", data.x, data.y, info.zone)
@@ -19462,6 +19850,7 @@ function Timer.skipped(def) return (Hunt.skip[def] or 0) > os.clock() end
 -- The target we fight, or the most useful one we can see on this map.
 function Hunt.find()
     local now, best, bestScore = os.clock(), nil, math.huge
+    local only = Squad.only() -- in a party: that one boss, or none yet
     for id, entity in pairs(Entities.views or {}) do
         local key = tostring(id)
         if type(entity) == "table" and entity.kind == "monster" and not Hunt.dead[key] then
@@ -19471,6 +19860,7 @@ function Hunt.find()
             local kind = KIND[def] or (truthyFlag(entity.boss) and "boss") or (truthyFlag(entity.mini) and "mini")
             -- Cinderdeep Plain: its bosses throw things that look like other sea bosses (bells): not a target.
             if kind and not Deep.own[def] and getZone() == "UW2" then kind = nil end
+            if only and def ~= only then kind = nil end
             local x, y = entityPosition(entity)
             if kind and wanted(kind) and x and (Hunt.skip[def] or 0) <= now then
                 local score = distanceTo(x, y) + (kind == "eye" and 500 or 0)
@@ -19589,7 +19979,7 @@ function Hunt.fight(target)
     Hunt.fightSince[target.key] = Hunt.fightSince[target.key] or now
     -- The Wyrm has far more health than any other boss: more patience.
     local wyrm = target.kind == "wyrm"
-    local giveUp = wyrm and CONFIG.WYRM_GIVE_UP or CONFIG.GIVE_UP
+    local giveUp = (wyrm or Squad.on()) and CONFIG.WYRM_GIVE_UP or CONFIG.GIVE_UP
     local stall = wyrm and CONFIG.WYRM_STALL or CONFIG.FIGHT_STALL
     local range = wyrm and CONFIG.WYRM_RANGE or CONFIG.BOSS_RANGE
     -- Rahu reflects our shots (and heals from them): stand out of our attack range.
@@ -20303,7 +20693,7 @@ end
 local function freshBoss()
     local zone, best, bestScore = getZone(), nil, math.huge
     for def, info in pairs(Track.info) do
-        if Track.fresh(info) and wanted(info.kind) and mapAllowed(info.zone) and (Hunt.skip[def] or 0) <= os.clock() then
+        if Track.fresh(info) and wanted(info.kind) and mapAllowed(info.zone) and Squad.allowed(def) and (Hunt.skip[def] or 0) <= os.clock() then
             local score = info.zone == zone and (info.x and distanceTo(info.x, info.y) or 0) or 5000
             if score < bestScore then best, bestScore = { def = def, info = info }, score end
         end
@@ -20481,7 +20871,7 @@ function AfkReef.count()
     local now, zone, up, maybe = os.clock(), getZone(), 0, 0
     for _, slot in ipairs(Timer.slots) do
         if Timer.wantedSlot(slot)
-            and (Hunt.skip[slot.def or ""] or 0) <= now then
+            and (Hunt.skip[slot.def or ""] or 0) <= now and Squad.allowed(slot.only or slot.def) then
             local state = Timer.state(slot)
             if state == "alive" or state == "soon" or (slot.state == "ready" and slot.kind ~= "mini") then
                 up = up + 1
@@ -20495,7 +20885,7 @@ end
 
 function AfkReef.text(up, maybe)
     return string.format("%d boss%s up, going at %d.%s", up, up == 1 and "" or "es", AfkReef.spot().min,
-        maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "")
+        maybe > 0 and string.format(" %d more may be up (timer ran out).", maybe) or "") .. Squad.text()
 end
 
 -- true: this step was used (standing, walking to the spot, reading timers).
@@ -20584,6 +20974,323 @@ function AfkReef.step(zone)
         releaseKeys()
     end
     task.wait(0.15)
+    return true
+end
+
+--==============================================================--
+-- PARTY ON CINDERDEEP PLAIN (V2.7)
+-- AFK Farm at the Cinderdeep spot with others of our party on the map: everybody fights the same
+-- boss. Nothing is sent: all of them see the same boss events, and the game tells the place and
+-- HP of every party member (Store.party). Which boss:
+--   1. the one the leader stands at (party leader, else the lowest user id);
+--   2. else the one we are on already;
+--   3. else big bosses first, the nearest to the last one that died (first: to the AFK spot).
+-- They meet SQUAD_GATHER away from it and start together, or at once when it lost health already.
+--==============================================================--
+
+function Squad.party()
+    local party = Store.party
+    return CONFIG.SQUAD and Link.afk == "cinderdeep" and type(party) == "table" and type(party.members) == "table"
+        and #party.members >= 2
+end
+
+-- The living ones of the party on this map (we too): { id, x, y, leader }, and the party size.
+function Squad.mates()
+    local list, zone = {}, tostring(Me.zone or Store.zone)
+    local members = Squad.party() and Store.party.members or {}
+    for _, member in ipairs(members) do
+        local id = tonumber(member.userId)
+        local x, y = tonumber(member.x), tonumber(member.y)
+        if id == Player.UserId then
+            x, y = getPosition()
+            table.insert(list, { id = id, x = x, y = y, leader = member.leader == true })
+        elseif id and (tostring(member.zone) == zone or member.zone == baseZone(zone)) and (tonumber(member.hp) or 1) > 0 then
+            table.insert(list, { id = id, x = x, y = y, leader = member.leader == true })
+        end
+    end
+    return list, math.max(1, #members)
+end
+
+function Squad.on()
+    return Squad.party() and getZone() == "UW2" and #Squad.mates() >= 2
+end
+
+-- How many are here, and how many it takes.
+function Squad.numbers()
+    local mates, size = Squad.mates()
+    return math.max(1, #mates), CONFIG.SQUAD_MIN > 0 and CONFIG.SQUAD_MIN or math.ceil(size * 2 / 3)
+end
+
+function Squad.text()
+    if not Squad.party() then return "" end
+    local here, need = Squad.numbers()
+    return string.format(" Party: %d here%s.", here, here < need and ", going with " .. need or "")
+end
+
+-- May we go for this boss? With too few people only for one that comes to our AFK spot, or the
+-- one we are on already.
+function Squad.allowed(def)
+    if not CONFIG.SQUAD or Link.afk ~= "cinderdeep" then return true end
+    if Hunt.target and Hunt.target.def == def or Squad.goAt and Squad.current == def then return true end
+    local here, need = Squad.numbers()
+    if here >= need then return true end
+    local spot, ground = CONFIG.AFK_SPOTS.cinderdeep, Deep.spots[def or ""]
+    return ground ~= nil and (ground.x - spot.x)^2 + (ground.y - spot.y)^2 < 200^2
+end
+
+-- Every boss and mini-boss that is up: [def] = { def, x, y, big, hp }.
+function Squad.up()
+    local now, list = os.clock(), {}
+    local function add(def, x, y, hp)
+        if list[def] or not x or not y or Timer.skipped(def) or not Squad.allowed(def) then return end
+        list[def] = { def = def, x = x, y = y, big = KIND[def] == "boss", hp = hp }
+    end
+    for id, entity in pairs(Entities.views or {}) do
+        if type(entity) == "table" and entity.kind == "monster" and Deep.own[entity.def or ""] and not Hunt.dead[tostring(id)]
+            and (tonumber(entity.hpFrac) or 1) > 0 then
+            local x, y = entityPosition(entity)
+            add(entity.def, x, y, tonumber(entity.hpFrac) or 1)
+        end
+    end
+    for _, slot in ipairs(Timer.slots) do
+        local state = slot.only and Timer.state(slot)
+        if state == "alive" or state == "soon" or (slot.only and slot.state == "ready") then
+            add(slot.only, Deep.spots[slot.only] and Deep.spots[slot.only].x, Deep.spots[slot.only] and Deep.spots[slot.only].y)
+        end
+    end
+    for def, info in pairs(Track.info) do
+        if Deep.own[def] and info.kind == "mini" and (info.state == "warn" or info.state == "up") and now - info.at < 600 then
+            add(def, info.x, info.y)
+        end
+    end
+    return list
+end
+
+-- The boss the leader stands at for 3 s (walking past one does not count), or nil.
+function Squad.leaderAt(list)
+    local lead
+    for _, mate in ipairs((Squad.mates())) do
+        if not lead or (mate.leader and not lead.leader) or (mate.leader == lead.leader and mate.id < lead.id) then lead = mate end
+    end
+    Squad.lead = lead and lead.id
+    if not lead or lead.id == Player.UserId or not lead.x or not lead.y then return nil end
+    local now, still = os.clock(), Squad.still
+    if not still or still.id ~= lead.id or (still.x - lead.x)^2 + (still.y - lead.y)^2 > 120^2 then
+        Squad.still = { id = lead.id, x = lead.x, y = lead.y, at = now }
+        return nil
+    end
+    if now - still.at < 3 then return nil end
+    local best, bestAway = nil, (CONFIG.SQUAD_GATHER + 40)^2
+    for def, boss in pairs(list) do
+        local away = (boss.x - lead.x)^2 + (boss.y - lead.y)^2
+        if away < bestAway then best, bestAway = def, away end
+    end
+    return best
+end
+
+-- The boss for all of us now, or nil.
+function Squad.goal()
+    local now = os.clock()
+    if Squad.goalAt and now - Squad.goalAt < 0.2 then return Squad.boss end
+    Squad.goalAt = now
+    local list = Squad.up()
+    local def = Squad.leaderAt(list) or (list[Squad.current or ""] and Squad.current)
+    if not def then
+        local from, best = Squad.from or CONFIG.AFK_SPOTS.cinderdeep, nil
+        for other, boss in pairs(list) do
+            local score = (boss.big and 0 or 1e8) + (boss.x - from.x)^2 + (boss.y - from.y)^2
+            if not best or score < best or (score == best and other < def) then def, best = other, score end
+        end
+    end
+    if def ~= Squad.current then
+        Squad.current, Squad.goAt, Squad.arrivedAt, Squad.lookAt = def, nil, nil, nil
+        if def then
+            Log.add(string.format("party: %s next, %d here%s", bossName(def), #Squad.mates(),
+                Squad.lead == Player.UserId and ", we lead" or ""))
+        end
+    end
+    Squad.boss = def and list[def] or nil
+    return Squad.boss
+end
+
+-- Everybody there (or waited long enough, or the fight is on)?
+function Squad.ready(boss)
+    if Squad.goAt then return true end
+    local now, near, all = os.clock(), 0, 0
+    for _, mate in ipairs((Squad.mates())) do
+        all = all + 1
+        if mate.x and mate.y and (mate.x - boss.x)^2 + (mate.y - boss.y)^2 <= (CONFIG.SQUAD_GATHER + 120)^2 then near = near + 1 end
+    end
+    Squad.near, Squad.all = near, all
+    local started = boss.hp and boss.hp < 0.97
+    if not started then
+        if distanceTo(boss.x, boss.y) > CONFIG.SQUAD_GATHER + 60 then return false end
+        Squad.arrivedAt = Squad.arrivedAt or now
+        if near < all and now - Squad.arrivedAt < CONFIG.SQUAD_WAIT then return false end
+    end
+    Squad.goAt = now
+    Log.add(string.format("party: attacking %s, %d of %d here%s", bossName(boss.def), near, all, started and " (already started)" or ""))
+    return true
+end
+
+-- For Hunt.find: the only monster we may fight ("" = none yet), nil = no party.
+function Squad.only()
+    if not Squad.on() then return nil end
+    local boss = Squad.goal()
+    return boss and Squad.ready(boss) and boss.def or ""
+end
+
+-- Out for a boss, and nothing to fight in this step: walk, wait for the others, look for it.
+function Squad.step()
+    local boss, now = Squad.goal(), os.clock()
+    if not boss then
+        local spot = CONFIG.AFK_SPOTS.cinderdeep
+        setStatus("Party", "No boss to go to.")
+        Nav.go(spot.x, spot.y, 40)
+        return
+    end
+    local name, away = bossName(boss.def), distanceTo(boss.x, boss.y)
+    local ready = Squad.ready(boss)
+    if not ready and away > CONFIG.SQUAD_GATHER then
+        setStatus("Party: going together", string.format("%s, %.0f away.", name, away))
+        Nav.go(boss.x, boss.y, CONFIG.SQUAD_GATHER - 20)
+        return
+    elseif not ready then
+        releaseKeys()
+        setStatus("Party: waiting for the others", string.format("%s, %d of %d here, %d s at most.", name, Squad.near, Squad.all,
+            math.ceil(CONFIG.SQUAD_WAIT - (now - Squad.arrivedAt))))
+        return
+    end
+    setStatus("Party: looking for the boss", name .. " should be here.")
+    if not Nav.go(boss.x, boss.y, CONFIG.BOSS_RANGE) then return end
+    Squad.lookAt = Squad.lookAt or now
+    if now - Squad.lookAt < 25 then return end
+    Log.add("party: " .. name .. " is not here, forgotten")
+    local info, slot = Track.info[boss.def], Timer.slot("UW2", "boss", boss.def)
+    if info then info.state = "dead" end
+    if slot and slot.only == boss.def then slot.state, slot.readyAt, slot.dueSince = "unknown", nil, nil end
+    Squad.goalAt = nil
+end
+
+--==============================================================--
+-- GOOD DROPS (V2.7)
+-- The game picks a drop up by itself within 14 units, with the Auto-Loot Pass within 205. Our own
+-- drops at once, those of others when their 20 s lock is over. So we walk to: FAAN seals, boss
+-- coins, everything of Cinderdeep Plain (Colony Ember, Loom Thread, Mooring Iron ..), runes, shards,
+-- stacks from Epic up, and Mythic / GOD gear. Things a player tossed are never touched.
+--==============================================================--
+
+pcall(function() Drops.Items = require(Shared.Config.Items) end)
+pcall(function() Drops.Pass = require(Shared.Config.Monetization) end)
+Drops.IDS = { FaanG1 = true, FaanF3 = true, NymphaeumPearl = true, SCSkyGoldEye = true, SCGoldenEye = true, LockStone = true }
+if Ritual.GOLD_EYE then Drops.IDS[Ritual.GOLD_EYE] = true end
+if Ritual.SKY_EYE then Drops.IDS[Ritual.SKY_EYE] = true end
+
+function Drops.good(d)
+    if d.toss then return false end
+    if d.kind == "item" then return d.r == "GOD" or d.r == "Mythic" end
+    if d.kind ~= "stack" or type(d.s) ~= "string" then return false end
+    if Drops.IDS[d.s] or string.match(d.s, "^BossCoin_") or string.match(d.s, "^Uw2") or string.match(d.s, "^Rune_")
+        or string.match(d.s, "^AmpShard_") then return true end
+    local stack = Drops.Items and Drops.Items.STACK and Drops.Items.STACK[d.s]
+    local r = stack and stack.rarity
+    return r == "Epic" or r == "Legendary" or r == "Mythic" or r == "GOD"
+end
+
+function Drops.name(d)
+    local name
+    pcall(function()
+        name = d.kind == "stack" and Drops.Items.STACK[d.s].name or d.item and require(Shared.ItemUtil).displayName(d.item, "en")
+    end)
+    if type(name) == "table" then name = name.en end
+    return tostring(name or d.s or d.r or "loot")
+end
+
+function Drops.onLoot(message)
+    if type(message) ~= "table" then return end
+    local now = os.clock()
+    local function add(d)
+        if type(d) == "table" and d.id ~= nil and tonumber(d.x) and tonumber(d.y) and Drops.good(d) then
+            local own = d.own == nil or d.own == 0 or d.own == Player.UserId
+            Drops.list[d.id] = { id = d.id, d = d, own = own, x = tonumber(d.x), y = tonumber(d.y),
+                freeAt = own and now or now + (tonumber(d.lock) or 0) + 0.3, dieAt = tonumber(d.life) and now + d.life }
+        end
+    end
+    if message.t == "add" then
+        add(message.d)
+    elseif message.t == "sync" then
+        for _, d in ipairs(message.list or {}) do add(d) end
+    elseif message.t == "clear" then
+        table.clear(Drops.list)
+    elseif message.t == "take" or message.t == "expire" or message.t == "gone" then
+        for _, id in ipairs(message.ids or {}) do
+            local drop = Drops.list[id]
+            if drop and message.t == "take" and running then
+                Drops.got, Drops.last = Drops.got + 1, Drops.name(drop.d)
+                Log.add(string.format("picked up %s%s", Drops.last, (tonumber(drop.d.n) or 1) > 1 and " x" .. drop.d.n or ""))
+            end
+            Drops.list[id] = nil
+        end
+    end
+end
+table.insert(UI.connections, Net.event("Loot").OnClientEvent:Connect(function(message) pcall(Drops.onLoot, message) end))
+table.insert(UI.connections, Net.event("ZoneChanged").OnClientEvent:Connect(function(data)
+    if type(data) == "table" and not data.update and not data.correct then table.clear(Drops.list) end
+end))
+
+-- The Auto-Loot Pass takes everything within 205 units.
+function Drops.reach()
+    local ok, owns = pcall(function()
+        local settings = Store.data.settings
+        return Drops.Pass.owns(Store.data, "AutoLootPass") and not (type(settings) == "table" and settings.autoLoot == "off")
+    end)
+    return ok and owns and 170 or 7
+end
+
+function Drops.pick()
+    local now, best, bestScore = os.clock(), nil, nil
+    local far = now - Drops.bossAt < 120 and 900 or 400 -- further after a boss
+    for id, drop in pairs(Drops.list) do
+        if drop.dieAt and now > drop.dieAt + 5 then
+            Drops.list[id] = nil
+        elseif now >= drop.freeAt and not drop.done then
+            local away = distanceTo(drop.x, drop.y)
+            local score = away + (drop.own and 0 or 500) - (Drops.target == id and 60 or 0)
+            if away <= far and (not best or score < bestScore) then best, bestScore = drop, score end
+        end
+    end
+    return best
+end
+
+-- One step to the best drop. False: nothing to pick up. Goes to each drop once and on, taken or
+-- not; 40 s in one go at most (20 s when the party has a boss to go to).
+function Drops.step(zone)
+    local now = os.clock()
+    local drop = CONFIG.PICK_DROPS and SEA[zone] and now >= (Drops.pauseUntil or 0) and Drops.pick() or nil
+    if drop then
+        Drops.since = Drops.since or now
+        if now - Drops.since > (Squad.on() and Squad.goal() and 20 or 40) then
+            Drops.pauseUntil, drop = now + 30, nil
+            Log.add("loot: enough time spent, going on")
+        end
+    end
+    if not drop then
+        Drops.target, Drops.since = nil, nil
+        return false
+    end
+    if Drops.target ~= drop.id then
+        Drops.target, drop.since, drop.atSince = drop.id, now, nil
+        Nav.reset()
+    end
+    setStatus("Collecting loot", string.format("%s, %.0f away.", Drops.name(drop.d), distanceTo(drop.x, drop.y)))
+    if Nav.go(drop.x, drop.y, Drops.reach()) then
+        releaseKeys()
+        drop.atSince = drop.atSince or now
+    end
+    -- Been there (0.3 s, so the server sees us), or no way there in 20 s: that was it, taken or not.
+    if (drop.atSince and now - drop.atSince > 0.3) or now - drop.since > 20 then
+        drop.done, Drops.target = true, nil
+    end
     return true
 end
 
@@ -20722,9 +21429,10 @@ local function step()
             Dodge.log("DIED at " .. place())
             if target then
                 Hunt.deathsBy[target.def] = (Hunt.deathsBy[target.def] or 0) + 1
-                if Hunt.deathsBy[target.def] >= CONFIG.DEATH_LIMIT then
+                local limit = Squad.party() and CONFIG.SQUAD_DEATHS or CONFIG.DEATH_LIMIT
+                if Hunt.deathsBy[target.def] >= limit then
                     Hunt.deathsBy[target.def] = 0
-                    Hunt.skipDef(target.def, "died against it " .. CONFIG.DEATH_LIMIT .. " times")
+                    Hunt.skipDef(target.def, "died against it " .. limit .. " times")
                 end
             end
             Hunt.reset()
@@ -20790,6 +21498,12 @@ local function step()
         return
     end
 
+    -- Good drops (coins, boss materials, GOD gear): before the next boss.
+    if not Hunt.target and Drops.step(zone) then
+        Link.activeAt = os.clock()
+        return
+    end
+
     Rite.poll()
     local ritual = Rite.goal()
     if Link.afk or Link.stat or Link.quest then ritual = nil end -- AFK Farm at the Aurelian spot / statlock trip: bosses only
@@ -20845,6 +21559,10 @@ local function step()
 
     if tripOver() then return end
     if Link.afk and AfkReef.step(zone) then return end
+    if Squad.on() then
+        Squad.step()
+        return
+    end
 
     -- On Cinderdeep Plain: Rhea tells the times of its bosses (once; then the events do).
     if mapAllowed("UW2") and Timer.wantRhea() and not freshBoss() and Timer.rhea() then return end
@@ -20992,6 +21710,7 @@ local function startFarm(trip)
     Link.stat = trip == "stat" -- statlock trip from the Mine tab (dangerous areas on)
     Link.afk = (trip == "afk" and "aurelian") or (trip == "afkdeep" and "cinderdeep") or false
     AfkReef.engaged, AfkReef.atSpot = false, false
+    Squad.current, Squad.goAt, Squad.arrivedAt, Squad.from = nil, nil, nil, nil
     Link.waitAt, Link.verify = nil, trip == true
     Rite.searchAt, Rite.askAt = nil, -math.huge
     Hunt.reset()
@@ -21056,7 +21775,7 @@ end)
 local WINDOW_WIDTH = 330
 local HEADER_HEIGHT = 40
 local ROW = 38
-local SWITCHES = Link.full and 11 or 10
+local SWITCHES = 11 + (CONFIG.RAHU_ONLY and 0 or 2) + (Link.full and 1 or 0)
 local TIMER_HEIGHT = 28 + #Timer.slots * 18 + 6
 local SWITCH_TOP = 178 + TIMER_HEIGHT + 8
 local WINDOW_HEIGHT = HEADER_HEIGHT + 62 + 8 + 100 + 8 + TIMER_HEIGHT + 8 + ROW * SWITCHES + 42 + 10
@@ -21294,8 +22013,15 @@ switchRow(9, "Dodge attacks", onOff, function() return CONFIG.DODGE end, functio
 end)
 switchRow(10, "Dash while walking", onOff, function() return CONFIG.SPRINT end,
     function(v) CONFIG.SPRINT = v end)
+switchRow(11, "Pick up good drops", onOff, function() return CONFIG.PICK_DROPS end, function(v) CONFIG.PICK_DROPS = v end)
+if not CONFIG.RAHU_ONLY then
+    switchRow(12, "Party: same boss (Cinderdeep)", onOff, function() return CONFIG.SQUAD end, function(v) CONFIG.SQUAD = v end)
+    local sizes = { { value = 0, text = "AUTO (2/3)", color = THEME.green } }
+    for n = 1, 6 do table.insert(sizes, { value = n, text = tostring(n), color = THEME.gold }) end
+    switchRow(13, "Party: go with at least", sizes, function() return CONFIG.SQUAD_MIN end, function(v) CONFIG.SQUAD_MIN = v end)
+end
 if Link.full then
-    UI.showLink = switchRow(11, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
+    UI.showLink = switchRow(SWITCHES, "While AFK Farm runs", onOff, function() return CONFIG.AFK_LINK end, function(v)
         CONFIG.AFK_LINK = v
         if Link.onChange then pcall(Link.onChange) end
     end)
