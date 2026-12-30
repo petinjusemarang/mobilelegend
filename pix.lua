@@ -1,5 +1,7 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.49
+-- PIXEL EMPIRE | ALL IN ONE V5.50
+-- V5.50: New Year quest "Salvage gear": too little cheap gear = salvages what is there, then hunts
+--        elites and bosses on an easy map, picks up the Common / Magic / Rare gear and salvages it.
 -- V5.49: Warehouse: buys slots by itself, for up to 70% of the gold, 30% stays (Home, website Settings).
 -- V5.48: Warehouse: a bag tab 80% full = stores piled up ore, fragments, stones and essences, 999 of
 --        each stay. On the spot with the Portable Storage Pass, else walks there. Switch on Home.
@@ -10046,6 +10048,7 @@ local MapFarm = { kills = 0, skip = {}, target = nil, visited = {}, points = nil
 --   { kind = "hunt", zone, def, big, p }  monsters of one map: only `def` (big: a boss or
 --       mini-boss, all others are left alone), `p` = quarter of the map (1 top left, 2 top
 --       right, 3 bottom left, 4 bottom right); big = "first": bosses, minis and elites first
+--       loot = "gear": also walks to our own Common / Magic / Rare gear drops
 --   { kind = "gather", node = "flower" / "chest" / "ore", zones }  picks or breaks those
 --   { kind = "visit", zones }  only walks there
 --   { kind = "capture", zones }  throws cheap Soul Crystals at weak monsters
@@ -10335,7 +10338,11 @@ task.spawn(function()
     for _ = 1, 90 do
         task.wait(2)
         if MapFarm.was then return end
-        if type(Store.data) == "table" and type(Store.data.settings) == "table" then MapFarm.peace(false) return end
+        if type(Store.data) == "table" and type(Store.data.settings) == "table" then
+            MapFarm.peace(false)
+            if not MapFarm.looting() then MapFarm.pickAll(false) end
+            return
+        end
     end
 end)
 
@@ -10378,6 +10385,91 @@ function MapFarm.capture(zone)
     MapFarm.skip[tostring(best.id)] = now + 4
     Net.event("Capture"):FireServer(best.view.id or best.id, use)
 end
+-- Quest "hunt" with loot = "gear" (All in One V5.50, quest "Salvage gear"): our own Common, Magic and
+-- Rare gear on the ground. The game picks up within 14 units, with the Auto-Loot Pass within 205.
+MapFarm.CHEAP = { Common = true, Magic = true, Rare = true }
+MapFarm.drops = {}
+function MapFarm.looting() return running and Stat.quest ~= nil and Stat.quest.loot == "gear" end
+function MapFarm.onLoot(message)
+    if type(message) ~= "table" then return end
+    local function add(d)
+        if MapFarm.looting() and type(d) == "table" and d.id ~= nil and d.kind == "item" and not d.cap and not d.toss
+            and MapFarm.CHEAP[d.r] and tonumber(d.x) and tonumber(d.y)
+            and (d.own == nil or d.own == 0 or d.own == Player.UserId) then
+            MapFarm.drops[d.id] = { x = tonumber(d.x), y = tonumber(d.y), dieAt = os.clock() + (tonumber(d.life) or 60) }
+        end
+    end
+    if message.t == "add" then
+        add(message.d)
+    elseif message.t == "sync" then
+        for _, d in ipairs(message.list or {}) do add(d) end
+    elseif message.t == "clear" then
+        table.clear(MapFarm.drops)
+    elseif message.t == "take" or message.t == "expire" or message.t == "gone" then
+        for _, id in ipairs(message.ids or {}) do MapFarm.drops[id] = nil end
+    end
+end
+pcall(function()
+    table.insert(UI.connections, Net.event("Loot").OnClientEvent:Connect(function(message) pcall(MapFarm.onLoot, message) end))
+end)
+
+-- One step to the nearest of these drops, each one once. False: none.
+function MapFarm.lootStep()
+    local now, best, bestAway = os.clock(), nil, nil
+    for id, drop in pairs(MapFarm.drops) do
+        if now > drop.dieAt then
+            MapFarm.drops[id] = nil
+        else
+            local away = distanceTo(drop.x, drop.y) - (MapFarm.dropAt == id and 60 or 0)
+            if away < 900 and (not best or away < bestAway) then best, bestAway = id, away end
+        end
+    end
+    if not best then MapFarm.dropAt = nil return false end
+    local drop = MapFarm.drops[best]
+    if MapFarm.dropAt ~= best then
+        MapFarm.dropAt, drop.since = best, now
+        Nav.reset()
+    end
+    setStatus("Quest: cheap gear", string.format("Picking it up, %.0f away.", distanceTo(drop.x, drop.y)))
+    if Nav.go(drop.x, drop.y, 7) then
+        releaseKeys()
+        drop.there = drop.there or now
+    end
+    -- Been there, or no way there: on, taken or not.
+    if (drop.there and now - drop.there > 0.6) or now - drop.since > 20 then
+        MapFarm.drops[best], MapFarm.dropAt = nil, nil
+        Nav.reset()
+    end
+    return true
+end
+
+-- The game's own setting "pick up only ..." may leave cheap gear on the ground: off during this
+-- quest, on again afterwards. A small file remembers it when the game closes in between.
+MapFarm.PICK_FILE = "pe_pickonly_" .. tostring(Player.UserId) .. ".txt"
+function MapFarm.pickAll(on)
+    local settings = type(Store.data) == "table" and Store.data.settings
+    if type(settings) ~= "table" then return end
+    local now = os.clock()
+    if on then
+        local skip, blocks = settings.pickSkip, false
+        for r in pairs(MapFarm.CHEAP) do if type(skip) == "table" and skip[r] == true then blocks = true end end
+        if settings.lootPickOnly == "on" and blocks and now - (MapFarm.pickSent or -9) > 5 then
+            MapFarm.pickSent, MapFarm.pickWas = now, true
+            pcall(function() writefile(MapFarm.PICK_FILE, "1") end)
+            task.spawn(pcall, Store.act, "setLootPickOnly", { on = false })
+            Log.add("quest gear: the loot filter is off for now")
+        end
+        return
+    end
+    local ok, left = pcall(function() return isfile(MapFarm.PICK_FILE) end)
+    if not MapFarm.pickWas and not (ok and left) then return end
+    MapFarm.pickWas, MapFarm.pickSent = nil, nil
+    task.spawn(function()
+        local fine, done = pcall(Store.act, "setLootPickOnly", { on = true })
+        if fine and done ~= false then pcall(function() delfile(MapFarm.PICK_FILE) end) end
+        Log.add("quest gear: the loot filter is on again")
+    end)
+end
 MapFarm.FLOWER_REACH = 30
 pcall(function() MapFarm.FLOWER_REACH = math.max(12, require(Shared.Config.Gather).FLOWER.reach - 4) end)
 
@@ -10403,6 +10495,10 @@ function MapFarm.step(zone)
     if old then
         local gone = Hunt.dead[old.key] or (tonumber(old.entity.hpFrac) or 1) <= 0
         if gone then MapFarm.done(old, true) end
+    end
+    if MapFarm.looting() then
+        MapFarm.pickAll(true)
+        if not (MapFarm.target and MapFarm.target.big) and MapFarm.lootStep() then return end
     end
     local target = MapFarm.find()
     if not target then
@@ -10603,6 +10699,7 @@ local function stopFarm()
     end
     Stat.afk, Stat.quest = false, nil
     MapFarm.peace(false)
+    MapFarm.pickAll(false)
     running, touring = false, false
     session = session + 1
     Dodge.enabled = false
@@ -10632,6 +10729,7 @@ local function startFarm(trip)
     running, touring = true, false
     MapFarm.reset()
     MapFarm.skip, MapFarm.node, MapFarm.arrivedAt = {}, nil, nil
+    MapFarm.drops, MapFarm.dropAt = {}, nil
     Hunt.zone, Hunt.atSpot, Hunt.deaths, Hunt.wasDead = nil, false, {}, false
     Hunt.fightSince = {}
     Hunt.reset()
@@ -35854,6 +35952,7 @@ function Web.discardStep()
     local now = os.clock()
     if Web.discardBusy or D.dry or now - Web.discardAt < 60 or not Web.discard or Web.discard.count == 0 then return end
     if isRunning(ExtraMods.trade) or Trade.key then return end
+    if D.ny.plan_ and D.ny.plan_.gear then return end -- the quest "Salvage" collects cheap gear now
     Web.discardAt = now
     local list = Web.discardList()
     if #list == 0 then return end
@@ -38167,6 +38266,8 @@ function D.ny.huntStep(hunt)
 end
 
 -- Cheap gear for the quest "salvage": up to Rare, +0, no runes, no set, not locked or worn.
+-- Only real equipment (V5.50): no auras, pickaxes, pet gear.
+D.ny.GEAR = { weapon = true, offhand = true, armor = true, jewelry = true }
 function D.ny.junk(count)
     local data, list = type(Store.data) == "table" and Store.data or {}, {}
     local worn = {}
@@ -38175,7 +38276,7 @@ function D.ny.junk(count)
         if #list >= count then break end
         local base = type(item) == "table" and item.b
         if type(base) == "table" and not item.lock and not worn[tostring(uid)] and (tonumber(item.enh) or 0) == 0
-            and (item.r == "Common" or item.r == "Magic" or item.r == "Rare") and base.g ~= "pet"
+            and (item.r == "Common" or item.r == "Magic" or item.r == "Rare") and D.ny.GEAR[base.g]
             and base.set == nil and item.set == nil and not WATCH_GEAR[baseIdOf(item)] and #Web.itemRunes(item) == 0 then
             local ok, capsule = pcall(Web.ItemUtil.isCapsule, item)
             if ok and not capsule then table.insert(list, uid) end
@@ -38344,17 +38445,26 @@ function D.ny.plan(quest)
     elseif kind == "salvage" then
         if not CFG.NY_SALVAGE then return nil, "the salvage switch is OFF" end
         local n = math.max(1, (tonumber(quest.n) or 10) - (tonumber(quest.c) or 0))
-        if #D.ny.junk(n) < n then return nil, string.format("needs %d cheap gear, has %d", n, #D.ny.junk(n)) end
-        return { once = function()
+        local function smith()
             local there, why = D.ny.walk(SMITH.zone, SMITH.x, SMITH.y, SMITH.reach)
             if not there then return false, why end
             task.wait(0.4)
             local uids = D.ny.junk(n)
+            if #uids == 0 then return false, "no cheap gear in the bag any more" end
             local ok, done, answer = pcall(Store.act, "salvage", { uids = uids })
             if not ok or not done then return false, tostring(ok and answer or done) end
             log("New Year: salvaged " .. #uids .. " cheap gear")
             return true
-        end }
+        end
+        -- V5.50: what is there goes first, the count stays. The rest drops on an easy map (bosses,
+        -- minis and elites first): farmed until there is enough, or salvaged as far as it got.
+        local have = #D.ny.junk(n)
+        if have > 0 then return { once = smith, partial = have < n } end
+        local plan, why = farm({ kind = "hunt", zone = D.ny.eliteZone(), big = "first", loot = "gear" }, 1500)
+        plan.gear = true
+        plan.enough = function() return #D.ny.junk(n) >= n end
+        plan.after = function() if #D.ny.junk(1) > 0 then return smith() end return false, "no cheap gear dropped" end
+        return plan, why
     elseif kind == "capture" then
         if D.ny.level() < 40 then return nil, "level 40 needed, catch them by hand" end
         if D.ny.crystals() < 1 and D.ny.crystalsToBuy() < 1 then
@@ -38502,12 +38612,15 @@ function D.ny.run(job)
         if not ok then return false, tostring(problem) end
     end
     while true do
-        if D.ny.toast then break end
+        if D.ny.toast or (plan.enough and plan.enough()) then break end
         why = D.ny.abort()
         if why then break end
         if not plan.tick then D.ny.lastDoing = D.ny.doing(plan) end
         if D.ny.day() ~= day then why = "a new day" break end
-        if os.clock() - started > plan.limit then why = "no luck in " .. plan.limit // 60 .. " min" break end
+        if os.clock() - started > plan.limit then
+            if not plan.after then why = "no luck in " .. plan.limit // 60 .. " min" end
+            break
+        end
         if plan.tick then
             local ok, problem = pcall(plan.tick)
             if not ok then why = tostring(problem) break end
@@ -38522,6 +38635,10 @@ function D.ny.run(job)
     end
     if plan.module then pcall(plan.module.stop, "New Year quest over.") end
     if ExtraMods.sea then pcall(ExtraMods.sea.halt) end
+    if plan.after and not why and not D.ny.toast then
+        local ok, done, problem = pcall(plan.after)
+        if not ok or not done then why = tostring(ok and problem or done) end
+    end
     if quest.kind == "tower" then
         local deadline = os.clock() + 40
         while baseZone() == "Tower" and os.clock() < deadline do
@@ -38559,13 +38676,14 @@ function D.ny.work()
         D.ny.job, D.ny.plan_, D.ny.lastDoing = job.index, job.plan, ""
         D.ny.counts[D.ny.key(job.index)] = tonumber(job.quest.c) or 0
         local fine, problem = D.ny.run(job)
+        local part = job.plan.partial or job.plan.after ~= nil -- some of it done: the count tells the rest
         D.ny.job, D.ny.plan_ = nil, nil
         local ended = D.ny.abort()
         if not fine and not ended then
             local last = D.ny.lastDoing ~= "" and " | last: " .. D.ny.lastDoing or ""
             D.ny.failed(job.index, tostring(problem) .. " in " .. D.ny.zoneName(baseZone()) .. last)
             log("New Year: quest " .. job.index .. " not finished: " .. tostring(problem) .. " in " .. baseZone() .. last)
-        elseif fine and not D.ny.toast then
+        elseif fine and not D.ny.toast and not part then
             D.ny.failed(job.index, "did it, but the game did not count it")
         end
         local stop = D.ny.abort()
