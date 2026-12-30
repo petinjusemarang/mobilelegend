@@ -1,5 +1,9 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.50
+-- PIXEL EMPIRE | ALL IN ONE V5.52
+-- V5.52: Quests "25x monster" on Tidegrave / Aurelian: stands where the game really spawns that
+--        monster (by the level of the ground), not in the corner the quest names.
+-- V5.51: Quest "Salvage gear": turns the game's pickup ticks on for every gear rarity while it
+--        collects, afterwards only Legendary and better stay on (V5.50 used the wrong setting).
 -- V5.50: New Year quest "Salvage gear": too little cheap gear = salvages what is there, then hunts
 --        elites and bosses on an easy map, picks up the Common / Magic / Rare gear and salvages it.
 -- V5.49: Warehouse: buys slots by itself, for up to 70% of the gold, 30% stays (Home, website Settings).
@@ -10078,7 +10082,7 @@ function MapFarm.inQuarter(x, y, x0, y0, x1, y1)
 end
 
 function MapFarm.reset()
-    MapFarm.target, MapFarm.roamAt = nil, nil
+    MapFarm.target, MapFarm.roamAt, MapFarm.roamIndex = nil, nil, nil
     MapFarm.points, MapFarm.pointsZone, MapFarm.visited = nil, nil, {}
 end
 
@@ -10443,37 +10447,71 @@ function MapFarm.lootStep()
     return true
 end
 
--- The game's own setting "pick up only ..." may leave cheap gear on the ground: off during this
--- quest, on again afterwards. A small file remembers it when the game closes in between.
-MapFarm.PICK_FILE = "pe_pickonly_" .. tostring(Player.UserId) .. ".txt"
-function MapFarm.pickAll(on)
+-- The game's own ticks "which gear rarities to pick up" (settings.pickSkip, request setPickRarity
+-- { r, on, kind = "gear" }): an unticked one stays on the ground. While this quest collects gear all
+-- of them are on, afterwards only Legendary and better (V5.51, the user's rule). A small file
+-- remembers the second part when the game closes in between. Materials are never touched.
+MapFarm.PICK_FILE = "pe_pickgear_" .. tostring(Player.UserId) .. ".txt"
+MapFarm.RARITIES = { "Common", "Magic", "Rare", "Epic", "Legendary", "Mythic", "GOD" }
+MapFarm.KEEP = { Legendary = true, Mythic = true, GOD = true }
+-- The rarities whose tick is not yet as it should be.
+function MapFarm.pickWrong()
     local settings = type(Store.data) == "table" and Store.data.settings
-    if type(settings) ~= "table" then return end
-    local now = os.clock()
+    if type(settings) ~= "table" then return nil end
+    local skip, list = type(settings.pickSkip) == "table" and settings.pickSkip or {}, {}
+    for _, r in ipairs(MapFarm.RARITIES) do
+        local on = MapFarm.pickWant == "all" or MapFarm.KEEP[r] == true
+        if (skip[r] ~= true) ~= on then table.insert(list, { r = r, on = on }) end
+    end
+    return list
+end
+-- One worker sends the ticks one by one until all are right (tries for about a minute).
+function MapFarm.pickWork()
+    if MapFarm.pickBusy then return end
+    MapFarm.pickBusy = true
+    task.spawn(function()
+        local want, tries, sent = nil, 0, 0
+        while tries < 60 do
+            if want ~= MapFarm.pickWant then want, tries, sent = MapFarm.pickWant, 0, 0 end
+            local list = MapFarm.pickWrong()
+            if list and #list == 0 then break end
+            if list then
+                local ok, done, answer = pcall(Store.request, "setPickRarity", { r = list[1].r, on = list[1].on, kind = "gear" })
+                if ok and done then sent = sent + 1 else MapFarm.pickSaid = Log.describe(ok and answer or done) end
+            end
+            tries = tries + 1
+            task.wait(tries > 10 and 1.5 or 0.4)
+        end
+        MapFarm.pickBusy = false
+        if want ~= MapFarm.pickWant then return MapFarm.pickWork() end
+        local list = MapFarm.pickWrong()
+        if not list or #list > 0 then
+            Log.add("quest gear: pickup ticks not all set: " .. tostring(MapFarm.pickSaid))
+            return
+        end
+        if sent > 0 then Log.add("quest gear: picks up " .. (want == "all" and "every rarity" or "only Legendary and better")) end
+        if want == "best" then pcall(function() delfile(MapFarm.PICK_FILE) end) end
+    end)
+end
+function MapFarm.pickAll(on)
     if on then
-        local skip, blocks = settings.pickSkip, false
-        for r in pairs(MapFarm.CHEAP) do if type(skip) == "table" and skip[r] == true then blocks = true end end
-        if settings.lootPickOnly == "on" and blocks and now - (MapFarm.pickSent or -9) > 5 then
-            MapFarm.pickSent, MapFarm.pickWas = now, true
+        if MapFarm.pickWant ~= "all" then
+            MapFarm.pickWant = "all"
             pcall(function() writefile(MapFarm.PICK_FILE, "1") end)
-            task.spawn(pcall, Store.act, "setLootPickOnly", { on = false })
-            Log.add("quest gear: the loot filter is off for now")
+            MapFarm.pickWork()
         end
         return
     end
     local ok, left = pcall(function() return isfile(MapFarm.PICK_FILE) end)
-    if not MapFarm.pickWas and not (ok and left) then return end
-    MapFarm.pickWas, MapFarm.pickSent = nil, nil
-    task.spawn(function()
-        local fine, done = pcall(Store.act, "setLootPickOnly", { on = true })
-        if fine and done ~= false then pcall(function() delfile(MapFarm.PICK_FILE) end) end
-        Log.add("quest gear: the loot filter is on again")
-    end)
+    if MapFarm.pickWant ~= "all" and not (MapFarm.pickWant == nil and ok and left) then return end
+    MapFarm.pickWant = "best"
+    MapFarm.pickWork()
 end
 MapFarm.FLOWER_REACH = 30
 pcall(function() MapFarm.FLOWER_REACH = math.max(12, require(Shared.Config.Gather).FLOWER.reach - 4) end)
 
 function MapFarm.step(zone)
+    if MapFarm.looting() then MapFarm.pickAll(true) end -- on the way already
     if not MapFarm.travel(MapFarm.zone()) then return end
     if Stat.quest and Stat.quest.kind == "visit" then
         releaseKeys()
@@ -10497,7 +10535,6 @@ function MapFarm.step(zone)
         if gone then MapFarm.done(old, true) end
     end
     if MapFarm.looting() then
-        MapFarm.pickAll(true)
         if not (MapFarm.target and MapFarm.target.big) and MapFarm.lootStep() then return end
     end
     local target = MapFarm.find()
@@ -37976,6 +38013,8 @@ pcall(function()
     D.ny.Config = require(Shared.Config:WaitForChild("NewYear", 5))
     pcall(function() D.ny.Monsters = require(Shared.Config.Monsters) end)
     pcall(function() D.ny.Zones = require(Shared.Config.Zones).list end)
+    pcall(function() D.ny.SeaSpawn = require(Shared.Config.SeaCaveSpawn) end)
+    pcall(function() D.ny.SeaMobs = require(Shared.Config.SeaCaveMobs) end)
     pcall(function() D.ny.Eggs = require(Shared.Config.Eggs) end)
     pcall(function() D.ny.Pets = require(Shared.Config.Pets) end)
     pcall(function() D.ny.World = require(Client:WaitForChild("World")) end)
@@ -38206,6 +38245,119 @@ function D.ny.eliteZone()
     return best
 end
 
+-- Where a monster of CV1 / UW1 comes up (V5.52). The game spawns in a ring (150-250) around the player
+-- and takes a kind that fits the level of that square (Shared.Config.SeaCaveSpawn, SeaCaveMobs.LEVELS
+-- +- BAND), so the corner the quest names can be wrong (Bronze Helmet Nautilus: "bottom left" is level
+-- 1235-1290, it needs 1330-1445). Up to 5 best places to stand, then 2 in the quest's own corner.
+D.ny.spots = {}
+function D.ny.seaSpots(zone, def, p)
+    local key = zone .. ":" .. tostring(def) .. ":" .. tostring(p)
+    if D.ny.spots[key] ~= nil then return D.ny.spots[key] or nil end
+    D.ny.spots[key] = false
+    local ok, result = pcall(function()
+        local Spawn, Mobs = D.ny.SeaSpawn, D.ny.SeaMobs
+        local grid, levels, kinds = Spawn.ZONES[zone], Mobs.LEVELS, Mobs.SPAWNS[zone].monsters
+        if not levels[def] or not table.find(kinds, def) then return nil end
+        local cell, band, index = Spawn.CELL, Mobs.BAND or 35, {}
+        for i = 1, #Spawn.ALPHA do index[string.byte(Spawn.ALPHA, i)] = i - 1 end
+        -- chance of our monster for each square letter
+        local chance = {}
+        for byte, i in pairs(index) do
+            local level = grid.lo + (grid.hi - grid.lo) * (i // 3 + 0.5) / Spawn.BANDS
+            local fit, ours = 0, false
+            for _, id in ipairs(kinds) do
+                local range = levels[id]
+                if range and level >= range[1] - band and level <= range[2] + band then
+                    fit = fit + 1
+                    if id == def then ours = true end
+                end
+            end
+            chance[byte] = ours and 1 / fit or 0
+        end
+        local ring = {}
+        for i = 0, 15 do
+            for _, r in ipairs({ 160, 190, 225 }) do
+                table.insert(ring, { math.cos(i * math.pi / 8) * r, math.sin(i * math.pi / 8) * r * 0.8 })
+            end
+        end
+        local function at(x, y)
+            local c, r = math.floor(x / cell), math.floor(y / cell)
+            if c < 0 or r < 0 or c >= grid.cols or r >= grid.rows then return nil end
+            return chance[string.byte(grid.grid[r + 1], c + 1)]
+        end
+        local all = {}
+        for r = 0, grid.rows - 1 do
+            for c = r % 2, grid.cols - 1, 2 do
+                local x, y = (c + 0.5) * cell, (r + 0.5) * cell
+                if at(x, y) then
+                    local free, sum = 0, 0
+                    for _, d in ipairs(ring) do
+                        local value = at(x + d[1], y + d[2])
+                        if value then free, sum = free + 1, sum + value end
+                    end
+                    if free > 0 then
+                        local share = free / #ring
+                        local right, low = x >= grid.cols * cell / 2, y >= grid.rows * cell / 2
+                        table.insert(all, { x = x, y = y, free = share, score = sum / free * (1 - (1 - share) ^ 24),
+                            p = (low and 3 or 1) + (right and 1 or 0) })
+                    end
+                end
+            end
+        end
+        local list = {}
+        local function take(field, count, corner)
+            table.sort(all, function(a, b)
+                if a[field] ~= b[field] then return a[field] > b[field] end
+                return a.y * 10000 + a.x < b.y * 10000 + b.x
+            end)
+            for _, spot in ipairs(all) do
+                if count == 0 or spot[field] <= 0 then break end
+                local near = corner ~= nil and spot.p ~= corner
+                for _, other in ipairs(list) do
+                    if (other.x - spot.x) ^ 2 + (other.y - spot.y) ^ 2 < 250 ^ 2 then near = true break end
+                end
+                if not near then
+                    table.insert(list, spot)
+                    count = count - 1
+                end
+            end
+        end
+        take("score", 5)
+        if p then take("free", 2, p) end
+        return #list > 0 and list or nil
+    end)
+    if not ok then log("New Year: no spawn places for " .. tostring(def) .. ": " .. tostring(result)) end
+    D.ny.spots[key] = ok and result or false
+    return D.ny.spots[key] or nil
+end
+
+-- None of ours in sight: stand at such a place, the auto attack clears the others and new ones come.
+-- 45 s without one: the next place (120 s where we met some). No way there: the next one too.
+function D.ny.waitStep(hunt, spots, go)
+    local now = os.clock()
+    hunt.spot = hunt.spot or 1
+    local spot = spots[hunt.spot]
+    if not hunt.spotAt then
+        hunt.spotAt, hunt.spotBest, hunt.spotMoved, hunt.there = now, math.huge, now, nil
+        log(string.format("New Year: %s, place %d/%d at %d, %d", D.ny.monster(hunt.def), hunt.spot, #spots, spot.x, spot.y))
+    end
+    local away = D.friends.away(spot.x, spot.y)
+    local leave = false
+    if go(spot.x, spot.y, 25) then
+        hunt.there = hunt.there or now
+        leave = now - math.max(hunt.there, hunt.seenAt or 0) > (spot.met and 120 or 45)
+    elseif not hunt.there then
+        if away < hunt.spotBest - 10 then hunt.spotBest, hunt.spotMoved = away, now end
+        leave = now - hunt.spotMoved > 25
+    end
+    if leave then hunt.spot, hunt.spotAt = hunt.spot % #spots + 1, nil end
+    D.ny.lastDoing = string.format("%s: met %d, place %d/%d, %.0f away", D.ny.monster(hunt.def), hunt.met or 0, hunt.spot, #spots, away)
+end
+function D.ny.monster(def)
+    local entry = D.ny.Monsters and def and D.ny.Monsters[def]
+    return entry and englishName(entry.name) or tostring(def)
+end
+
 -- Normal monsters on a sea map (CV1, UW1, UW2): one step. `def` nil: any, `p`: quarter of the map.
 function D.ny.huntStep(hunt)
     local sea, now = ExtraMods.sea, os.clock()
@@ -38216,7 +38368,7 @@ function D.ny.huntStep(hunt)
         return there
     end
     if baseZone() ~= hunt.zone then
-        hunt.points, hunt.target = nil, nil
+        hunt.points, hunt.target, hunt.spotAt = nil, nil, nil
         go(800, 800, 60)
         return
     end
@@ -38234,12 +38386,20 @@ function D.ny.huntStep(hunt)
     end
     if best then
         local share = tonumber(best.view.hpFrac) or 1
+        hunt.seenAt = now
+        if hunt.target ~= best.id then
+            hunt.met = (hunt.met or 0) + 1
+            local spots = hunt.def and D.ny.seaSpots(hunt.zone, hunt.def, hunt.p)
+            if spots and hunt.there then spots[hunt.spot].met = true end
+        end
         if hunt.target ~= best.id or share < hunt.low - 0.001 then hunt.target, hunt.low, hunt.lowAt = best.id, share, now end
         if now - hunt.lowAt > 25 then hunt.skip[best.id], hunt.target = now + 120, nil return end
         if D.friends.away(best.x, best.y) > 45 then go(best.x, best.y, 35) else pcall(sea.halt) end
         return
     end
     hunt.target = nil
+    local spots = hunt.def and D.ny.seaSpots(hunt.zone, hunt.def, hunt.p)
+    if spots then D.ny.waitStep(hunt, spots, go) return end
     if not hunt.points or #hunt.points == 0 then
         local map = D.ny.World and D.ny.World.map or {}
         local b = type(map.bounds) == "table" and tonumber(map.bounds[4]) and map.bounds
