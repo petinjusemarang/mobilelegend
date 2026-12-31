@@ -1,5 +1,17 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.52
+-- PIXEL EMPIRE | ALL IN ONE V5.56
+-- V5.56: No more long waits: shop trips (pearls -> FAAN), the warehouse and salvage from the website go
+--        at once: a fight gets 20 seconds, the New Year quests make way and go on afterwards, also out
+--        of the Mine. Never out of a raid or the Tower. A new mode from the website ends a trip that
+--        runs. Pearls are smelted from 1,055 (was 5,000).
+-- V5.55: Moon Pearls: goes to Rhea at 1,000 of one material (was 200), the number is on the website.
+-- V5.54: Home switch Moon Pearls (OFF at first): while farming on Cinderdeep Plain it trades Veil Glass,
+--        Gale Silk and Deep Shell Plate at Rhea, 5 for 1 pearl, 100 of each stay. 10,000 Rune Fragments:
+--        never leaves a raid or the Tower for it.
+-- V5.53: AFK farm at Cinderdeep / Aurelian / MAP: quests, warehouse, Multiplier Stones and shop trips
+--        start again (it always counted as busy there); after 5 minutes of waiting they go anyway.
+--        Salvage from the website goes to Town from any farm. 10,000 Rune Fragments in the bag =
+--        stored at once.
 -- V5.52: Quests "25x monster" on Tidegrave / Aurelian: stands where the game really spawns that
 --        monster (by the level of the ground), not in the corner the quest names.
 -- V5.51: Quest "Salvage gear": turns the game's pickup ticks on for every gear rarity while it
@@ -11446,6 +11458,10 @@ return {
     -- V2.7 spot MAP: busy while on a monster (no trip in the middle of a fight).
     busy = function() return Stat.quest ~= nil or touring or Stat.trip or Hunt.target ~= nil or Hunt.lootUntil ~= nil or seaAfkOn()
         or (CONFIG.SPOT == "map" and MapFarm.target ~= nil) end,
+    -- V5.53: a trip may start: no boss, no tour, no loot run. Normal monsters (spot MAP) and the
+    -- sea spots do not count, there the Sea page is asked.
+    calm = function() return not (Stat.quest ~= nil or touring or Stat.trip or Hunt.target ~= nil or Hunt.lootUntil ~= nil
+        or (CONFIG.SPOT == "map" and MapFarm.target ~= nil and MapFarm.target.big)) end,
     -- Sea trips only with Auto boss ON or PORT (OFF and EASY are for weak characters),
     -- never at spot MAP (it stays on its map).
     seaOk = function() return CONFIG.AUTO_BOSS and not CONFIG.EASY_ONLY and CONFIG.SPOT ~= "map" end,
@@ -29313,7 +29329,7 @@ local ShopMod = (function()
 --==============================================================--
 -- PIXEL EMPIRE | AUTO SHOP V1.3  (Pearl -> FAAN, Wayfarer, Eggs, Egg buying)
 -- PEARL: Nymphaeum Moon Pearl (17 smelt points) is smelted at the Smelter in Roman Port
---   (x 372 y 676) as soon as you hold PEARL_TRIGGER (5000) of them, then again and again
+--   (x 372 y 676) as soon as you hold PEARL_TRIGGER (1055, before V5.56 5000) of them, then again and again
 --   until less than one full smelt is left. One smelt = 211 pearls = 3587 points = 49.8 %,
 --   fee 500 gold a point (~1.8M). Coin order: 3 won Gold FAAN smelts, then 1 won Silver FAAN
 --   smelt (50 Silver FAAN), and over again (PEARL_GOLD / PEARL_SILVER). Same request as
@@ -29367,7 +29383,7 @@ local Items = require(Shared.Config.Items)
 local CONFIG = {
     PEARL = true,
     PEARL_ID = "NymphaeumPearl",
-    PEARL_TRIGGER = 5000,      -- this many pearls: smelt until less than one smelt is left
+    PEARL_TRIGGER = 1055,      -- this many pearls (5 smelts): smelt until less than one smelt is left
     PEARL_GOLD = 3,            -- won Gold FAAN smelts ...
     PEARL_SILVER = 1,          -- ... then won Silver FAAN smelts, and over again
     SMELT_GAP = 1.5,
@@ -29465,6 +29481,8 @@ function Settings.load()
         for _, key in ipairs({ "PEARL_TRIGGER", "PEARL_GOLD", "PEARL_SILVER" }) do
             if tonumber(saved[key]) then CONFIG[key] = math.max(key == "PEARL_TRIGGER" and 211 or 0, math.floor(saved[key])) end
         end
+        -- V5.56: the old default 5000 was too much to be reached: once 5000 -> 1055.
+        if (tonumber(saved.v) or 1) < 2 and CONFIG.PEARL_TRIGGER == 5000 then CONFIG.PEARL_TRIGGER = 1055 end
         if type(saved.release) == "table" then
             local list = {}
             for _, tier in ipairs(saved.release) do
@@ -29498,7 +29516,7 @@ function Settings.save()
     pcall(function()
         local mark = {}
         for id, on in pairs(CONFIG.MARK) do if on then mark[id] = true end end
-        writefile(Settings.file, HttpService:JSONEncode({ v = 1, PEARL = CONFIG.PEARL, SHOP = CONFIG.SHOP,
+        writefile(Settings.file, HttpService:JSONEncode({ v = 2, PEARL = CONFIG.PEARL, SHOP = CONFIG.SHOP,
             EGGS = CONFIG.EGGS, BUY = CONFIG.BUY, buyPools = CONFIG.BUY_POOLS, keepGold = CONFIG.KEEP_GOLD, mark = mark, pearlActive = Pearl.active,
             PEARL_TRIGGER = CONFIG.PEARL_TRIGGER, PEARL_GOLD = CONFIG.PEARL_GOLD, PEARL_SILVER = CONFIG.PEARL_SILVER,
             release = CONFIG.RELEASE, pools = CONFIG.EGG_POOLS,
@@ -34494,6 +34512,9 @@ local CFG = {
     REVIVE = true,             -- hold the revive on our own accounts (website list) when it is safe (V5.28)
     PARTY = true,              -- our own accounts on the same map make a party by themselves (V5.28)
     DEMON = "hard",            -- Archdemon form: "hard" bosses, "all" bosses or "off" (V5.26)
+    PEARLS = false,            -- Cinderdeep: trade Veil Glass, Gale Silk, Deep Shell Plate for Moon Pearls (V5.54)
+    PEARL_LEFT = 100,          -- ... this many of each stay (Rhea's set pieces take 40-50 of each)
+    PEARL_FROM = 1000,         -- ... goes when the bag has this many of one kind (V5.55)
     NY = false,                -- New Year quests by itself (V5.29)
     NY_OPEN = false,           -- New Year: open the gift boxes too
     NY_SALVAGE = false,        -- New Year: the salvage quest may take cheap gear
@@ -34504,6 +34525,7 @@ local CFG = {
     NY_KEEP = 10,              -- ... and this many seals always stay
     STORE = true,              -- Warehouse: stores piled up materials by itself (V5.48)
     STORE_AT = 80,             -- ... when a bag tab is this many % full
+    STORE_RUNE = 10000,        -- ... this many Rune Fragments in the bag: stores them at once, except in a raid / Tower (V5.53)
     STORE_BUY = 70,            -- Warehouse slots: buys for up to this % of the gold, the rest stays, 0 = OFF (V5.49)
     AMP = true,                -- Multiplier Stones: turn shards into stones by itself (V5.31)
     AMP_MIN = 3,               -- ... goes to the Runesmith when this many tries are possible
@@ -34557,7 +34579,7 @@ local function saveSettings()
             idle = CFG.IDLE_MIN, commit = CFG.COMMIT_FLOOR, dry = D.dry,
             openings = D.openings, lastRaid = D.lastRaidAt, tab = D.tab,
             winX = D.winX, winY = D.winY, winSize = D.winSize, winSmall = D.winSmall,
-            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, nyRelease = CFG.NY_RELEASE, nyBoxes = CFG.NY_BUY, nyKeep = CFG.NY_KEEP, store = CFG.STORE, storeAt = CFG.STORE_AT, storeBuy = CFG.STORE_BUY, storeRest = D.storeRest, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
+            resumeOn = CFG.RESUME, reconnect = CFG.RECONNECT, demon = CFG.DEMON, revive = CFG.REVIVE, party = CFG.PARTY, ny = CFG.NY, nyOpen = CFG.NY_OPEN, nySalvage = CFG.NY_SALVAGE, nyRelease = CFG.NY_RELEASE, nyBoxes = CFG.NY_BUY, nyKeep = CFG.NY_KEEP, pearls = CFG.PEARLS, pearlLeft = CFG.PEARL_LEFT, pearlFrom = CFG.PEARL_FROM, store = CFG.STORE, storeAt = CFG.STORE_AT, storeBuy = CFG.STORE_BUY, storeRest = D.storeRest, amp = CFG.AMP, ampMin = CFG.AMP_MIN, ampFuse = CFG.AMP_FUSE, ampKeep = CFG.AMP_KEEP, dropsAll = CFG.DROPS_ALL, resume = D.resume or "", resumeTower = D.resumeTower or "",
         }))
     end)
 end
@@ -34596,6 +34618,9 @@ local function loadSettings()
         if type(saved.nyRelease) == "boolean" then CFG.NY_RELEASE = saved.nyRelease end
         if tonumber(saved.nyBoxes) then CFG.NY_BUY = math.clamp(math.floor(tonumber(saved.nyBoxes)), -1, 6) end
         if tonumber(saved.nyKeep) then CFG.NY_KEEP = math.clamp(math.floor(tonumber(saved.nyKeep)), 0, 1000) end
+        if type(saved.pearls) == "boolean" then CFG.PEARLS = saved.pearls end
+        if tonumber(saved.pearlLeft) then CFG.PEARL_LEFT = math.clamp(math.floor(tonumber(saved.pearlLeft)), 0, 1000) end
+        if tonumber(saved.pearlFrom) then CFG.PEARL_FROM = math.clamp(math.floor(tonumber(saved.pearlFrom)), 200, 10000) end
         if type(saved.store) == "boolean" then CFG.STORE = saved.store end
         if tonumber(saved.storeAt) then CFG.STORE_AT = math.clamp(math.floor(tonumber(saved.storeAt)), 50, 95) end
         if tonumber(saved.storeBuy) then CFG.STORE_BUY = math.clamp(math.floor(tonumber(saved.storeBuy)), 0, 95) end
@@ -35723,10 +35748,13 @@ function Web.setMode(command)
     if (mode == "afk" or mode == "sea" or mode == "mine" or mode == "rahu" or mode == "cave") and not module then
         return result(false, MODE_NAMES[mode] .. " is not in this script")
     end
-    -- A trip of the Director (salvage, Shop) finishes first.
-    D.ny.giveWay()
+    -- V5.56: a trip of the Director ends now instead of being waited for; only a web trade finishes.
+    if D.ny.busy then D.ny.giveWay() end
     local deadline = os.clock() + 300
-    while D.paused and os.clock() < deadline do task.wait(1) end
+    while D.paused and os.clock() < deadline do
+        if not (Trade.key or Trade.was) then D.tripStopped, D.shopAbort = true, true end
+        task.wait(0.3)
+    end
     if D.paused then return result(false, "busy with a trip (" .. tostring(D.paused) .. ")") end
     if Web.modeNow() == mode then return result(true, "already " .. MODE_NAMES[mode]) end
     -- Like Stop everything on Home, then start the new one like its Home button.
@@ -36170,6 +36198,10 @@ local function pauseMovers(label, text)
         rahu = isRunning(ExtraMods.rahu),
         cave = isRunning(ExtraMods.cave),
     }
+    if D.statTrip or D.statSea then -- a statlock trip of the Mine page: the mining starts again, not the trip
+        was.afk, was.sea, was.mine = false, false, true
+        D.statTrip, D.statSea = nil, nil
+    end
     D.paused, D.tripStopped = label, false
     pcall(RaidMod.stop, text)
     pcall(TowerMod.stop, text)
@@ -36206,17 +36238,25 @@ local function resumeMovers(was)
     end
 end
 
--- Walks to the Blacksmith, salvages, and starts again what ran before.
+-- Walks to the Blacksmith (V5.53: from any map), salvages, and starts again what ran before.
 function Web.salvageTrip()
     local was = pauseMovers(string.format("Salvage trip: Blacksmith (%d items)", #Web.salvage),
         "Salvaging at the Blacksmith.")
     log(string.format("website: walking to the Blacksmith to salvage %d items", #Web.salvage))
     local arrived, why = false, "the raid gate opened"
+    if baseZone() ~= SMITH.zone then
+        local role = { goal = "Blacksmith", tag = "website salvage", say = function(text) D.paused = "Salvage trip: " .. text end,
+            alive = function() return not (D.tripStopped or Trade.key) end }
+        local fine, there = pcall(Trade.goTown, role, SMITH.x, SMITH.y, SMITH.reach)
+        if not fine or not there then Web.salvageFar = os.clock() + 300 end
+        Hooks.fromDirector = false
+    end
     local deadline = os.clock() + SMITH.walkFor
     while os.clock() < deadline do
         if baseZone() ~= SMITH.zone then why = "left Town" break end
         if Me.dead then why = "died" break end
-        if gateOpen() then break end
+        if D.tripStopped then why = "stopped" break end
+        if gateOpen() and (was.director or was.raid) then break end
         if Trade.key then why = "a trade from the website" break end
         local ok, there = pcall(TowerMod.walk, SMITH.x, SMITH.y, SMITH.reach)
         if not ok then why = tostring(there) break end
@@ -36236,10 +36276,14 @@ end
 
 -- Called from tick.
 function Web.salvageStep()
-    if D.ny.busy or Web.salvageBusy or #Web.salvage == 0 or D.dry or Trade.key then return end
+    if Web.salvageBusy or #Web.salvage == 0 or D.dry or Trade.key then return end
     local now = os.clock()
     if Web.salvageWalk then
-        if baseZone() ~= SMITH.zone or Me.dead or gateOpen() or now - Web.salvageAt < 20 then return end
+        if Me.dead or now - Web.salvageAt < 20 then return end
+        -- V5.53: a farm somewhere else goes to Town for it. V5.56: at once, also out of a quest; not out
+        -- of a raid or the Tower.
+        if D.store.blocked() then return end
+        if baseZone() ~= SMITH.zone and (not runningText() or now < (Web.salvageFar or 0)) then return end
     elseif now - Web.salvageAt < 5 then
         return
     end
@@ -36248,7 +36292,7 @@ function Web.salvageStep()
     task.spawn(function()
         local ok, problem
         if Web.salvageWalk then
-            ok, problem = pcall(Web.salvageTrip)
+            if D.store.clearWay(true) then ok, problem = pcall(Web.salvageTrip) else ok = true end
         else
             local refused, reason
             ok, refused, reason = pcall(Web.salvageRun, false)
@@ -36256,7 +36300,7 @@ function Web.salvageStep()
             if ok and refused then
                 Web.salvageWalk = true
                 log("website: the game wants us at the Blacksmith (" .. tostring(reason)
-                    .. "), going there the next time we are in Town")
+                    .. "), going there")
             end
         end
         if not ok then
@@ -37165,7 +37209,8 @@ local Shop = { busy = false, checkAt = 0, failAt = -math.huge, WALK_FOR = 240, R
 
 -- townStop (V5.16): a stop in Town (the Egg Vendor). Allowed in Auto / Raid too, when we are
 -- in Town and the raid gate is closed (like the salvage trip); the Roman Port stops are not.
-Hooks.shopAllowed = function(townStop)
+-- fromMine (V5.56): a trip that walks out of the Mine first.
+Hooks.shopAllowed = function(townStop, fromMine)
     if D.on or isRunning(RaidMod) or isRunning(TowerMod) then
         if not townStop then
             return false, D.on and "Auto (raid / Tower) is on" or (isRunning(RaidMod) and "Raid runs" or "Tower runs")
@@ -37178,27 +37223,36 @@ Hooks.shopAllowed = function(townStop)
     local zone = baseZone()
     if RaidMod.raidZones[zone] then return false, "in a raid" end
     if zone == "Tower" then return false, "in the Tower" end
-    if string.match(zone, "^MC[1B]") then return false, "in the Mine" end
+    if string.match(zone, "^MC[1B]") and not (fromMine and ExtraMods.cave and zone ~= D.demon.mineZone) then return false, "in the Mine" end
     return true
 end
 
--- A moment where stopping what walks loses nothing.
-function Shop.calm()
+-- A moment where stopping what walks loses nothing: no boss fight, no loot run, no boss tour.
+-- V5.53: standing at the AFK spot Aurelian / Cinderdeep and normal monsters at spot MAP are calm
+-- (afk.busy is always true there, so quests, warehouse and shop trips never started).
+-- key: who asks. After `patience` seconds of asking in vain it goes anyway.
+Shop.waits, Shop.PATIENCE = {}, 20 -- V5.56: was 300
+function Shop.calm(key, patience)
     if D.paused or Trade.key or Trade.was or Web.salvageBusy or Me.dead then return false end
-    if D.seaTrip then return false end
-    -- V4.8: never in the middle of a statlock trip (land or sea): it would come back as
-    -- plain Sea bosses / AFK and never return to mining.
-    if D.statTrip or D.statSea then return false end
     local afk, sea = ExtraMods.afk, ExtraMods.sea
-    if isRunning(afk) then
-        local ok, busy = pcall(afk.busy)
-        if ok and busy then return false end
+    -- A statlock trip too (V5.56: pauseMovers brings the mining back afterwards).
+    local quiet = not (D.seaTrip or D.statTrip or D.statSea)
+    if quiet and isRunning(afk) then
+        local ok, calm = pcall(afk.calm)
+        if ok and not calm then quiet = false end
     end
-    if isRunning(sea) then
+    if quiet and isRunning(sea) then
         local ok, calm = pcall(sea.calm)
-        if ok and not calm then return false end
+        if ok and not calm then quiet = false end
     end
-    return true
+    if quiet or not key then return quiet end
+    local now, wait = os.clock(), Shop.waits[key]
+    if not wait or now - wait.last > 60 then
+        wait = { since = now }
+        Shop.waits[key] = wait
+    end
+    wait.last = now
+    return now - wait.since >= (patience or Shop.PATIENCE)
 end
 
 function Shop.trip(stops)
@@ -37208,6 +37262,13 @@ function Shop.trip(stops)
     log("shop trip: " .. table.concat(names, ", "))
     local was = pauseMovers("Shop trip", "Shop trip.")
     D.shopAbort = false
+    local out = { goal = "shop trip", tag = "shop trip", say = function(text) D.paused = "Shop trip: " .. text end,
+        alive = function() return not (D.shopAbort or D.tripStopped or Trade.key) end }
+    for _ = 1, 3 do
+        if not string.match(baseZone(), "^MC[1B]") or not out.alive() then break end
+        Trade.stepOut(out)
+    end
+    Hooks.fromDirector = false
     local failed = false
     for _, stop in ipairs(stops) do
         pcall(shop.setTrip, "Walking to the " .. stop.key .. ".")
@@ -37302,8 +37363,8 @@ function Shop.step()
     local now = os.clock()
     if now < Shop.checkAt or now - Shop.failAt < Shop.RETRY then return end
     Shop.checkAt = now + 10
-    local all = Hooks.shopAllowed()
-    if not (all or Hooks.shopAllowed(true)) or not Shop.calm() then return end
+    local all = Hooks.shopAllowed(false, true)
+    if not (all or Hooks.shopAllowed(true, true)) then return end
     local ok, wanted = pcall(shop.wanted)
     if not ok or type(wanted) ~= "table" then return end
     local stops = {}
@@ -37313,8 +37374,15 @@ function Shop.step()
         end
     end
     if #stops == 0 then return end
+    -- V5.56: the New Year quests make way (they go on afterwards); a fight gets 20 s.
+    if not D.ny.busy and not Shop.calm("shop") then return end
+    if Trade.key or Trade.was or Me.dead then return end
     Shop.busy = true
     task.spawn(function()
+        if D.ny.busy then
+            D.ny.giveWay()
+            if D.ny.busy or D.paused then Shop.busy = false return end
+        end
         local fine, problem = pcall(Shop.trip, stops)
         if not fine then
             D.paused = nil
@@ -37362,7 +37430,7 @@ function Respawn.step()
         return
     end
     Respawn.raidSaid = nil
-    local anything = D.on or D.ny.busy
+    local anything = D.on or D.ny.busy or D.paused ~= nil -- V5.53: also on every trip of our own
     for _, module in pairs(MOVERS) do
         if isRunning(module) then anything = true break end
     end
@@ -38885,7 +38953,7 @@ function D.ny.trip()
         D.ny.waitUntil = now + 1800
         D.ny.status = "Stopped by you."
     elseif why then
-        D.ny.waitUntil = now + (gateOpen() and 60 or 300)
+        D.ny.waitUntil = now + (D.ny.yield and 15 or gateOpen() and 60 or 300) -- V5.56: made way for another trip: soon
         D.ny.status = "Paused: " .. why .. "."
     elseif D.ny.left() == 0 then
         D.ny.waitUntil = math.huge -- a new day clears this
@@ -38902,7 +38970,8 @@ function D.ny.trip()
 end
 
 -- A good moment to start? False + why.
-function D.ny.allowed()
+-- key, patience: see Shop.calm.
+function D.ny.allowed(key, patience)
     if not ExtraMods.sea or not ExtraMods.afk then return false, "needs the All in One" end
     if type(Store.data) ~= "table" or Me.dead then return false, "Waiting." end
     if D.resumeAt or D.leaveBusy or Shop.busy or Web.salvageBusy or Trade.key or Trade.was
@@ -38910,9 +38979,9 @@ function D.ny.allowed()
     for _, name in ipairs({ "rahu", "trade", "bond", "reforge", "passive", "smelt" }) do
         if isRunning(ExtraMods[name]) then return false, "Waits until " .. UIx.info[name][1] .. " is finished." end
     end
-    if not Shop.calm() then return false, "Waits for a calm moment." end
-    local zone = baseZone()
     local force = D.ny.force and os.clock() < D.ny.force
+    if not Shop.calm(key or "ny", patience or force and 20 or nil) then return false, "Finishes the fight first (20 s at most)." end
+    local zone = baseZone()
     if force then
         if RaidMod.raidZones[zone] and isRunning(RaidMod) then return false, "Waits until this raid is over." end
         if zone == D.demon.mineZone then return false, "Waits until the Mine boss room is left." end
@@ -39186,7 +39255,7 @@ function D.amp.step()
     local tries, fuses = amp.possible()
     if tries + fuses < CFG.AMP_MIN then amp.status = string.format("%d of %d tries ready.", tries, CFG.AMP_MIN) return end
     if not runningText() then amp.status = "Goes when a farm runs, or press Craft all now." return end
-    local ok, why = D.ny.allowed()
+    local ok, why = D.ny.allowed("amp")
     if ok and D.ny.busy then ok, why = false, "Waits for the New Year quests." end
     if not ok then amp.status = why return end
     amp.go(false)
@@ -39270,6 +39339,19 @@ function D.store.want()
     return nil, full or "Bag tabs are below " .. CFG.STORE_AT .. "%."
 end
 
+-- Rune Fragments (V5.53): STORE_RUNE of them in the bag = at once, whatever runs and however full the
+-- bag is. "here" / "walk" / nil, and the text.
+function D.store.must()
+    local id, most = "RuneFragment", CFG.STORE_RUNE
+    local have = D.ny.have(id)
+    if most <= 0 or have < most then return nil end
+    local text = have .. " Rune Fragments"
+    if not D.store.room(id) then return nil, text .. ": no free warehouse slot for them." end
+    local secured = math.min(have - D.store.KEEP, have - D.store.unsecured(id))
+    if D.store.pass() and have - secured < most then return "here", text end
+    return "walk", text
+end
+
 -- Stores everything on the list. Returns kinds stored, why it stopped short.
 function D.store.work(alive)
     local kinds, why = 0, nil
@@ -39350,8 +39432,37 @@ function D.store.visit(alive)
     return kinds, why, bought
 end
 
+-- What a trip to Town may not break off (V5.56): text, or nil = go. Everything else makes way.
+function D.store.blocked()
+    if Me.dead then return "waits for the respawn." end
+    for _, name in ipairs({ "trade", "bond", "reforge", "smelt", "passive" }) do
+        if isRunning(ExtraMods[name]) then return "waits until " .. UIx.info[name][1] .. " is finished." end
+    end
+    local zone = baseZone()
+    if zone == "Tower" or RaidMod.raidZones[zone] or zone == "O5P" or zone == "RD2P" then return "goes after the raid / Tower." end
+    if gateOpen() and (D.on or isRunning(RaidMod)) then return "raid first, the gate is open." end
+    return nil
+end
+
+-- Another trip ends first (quests and shop are told to stop now). True: the way is free.
+-- salvage: asked by the website's salvage itself.
+function D.store.clearWay(salvage)
+    D.store.now = "Waiting for another trip to end."
+    if D.ny.busy then D.ny.giveWay() end
+    local deadline = os.clock() + 600
+    while os.clock() < deadline and (D.paused or D.ny.busy or Trade.key or Trade.was or D.friends.held or (Web.salvageBusy and not salvage)
+        or Shop.busy or D.leaveBusy or D.resumeAt or D.amp.busy or D.pearl.busy) do
+        if (Shop.busy or D.amp.busy or D.pearl.busy) and not (Trade.key or Trade.was) then D.shopAbort = true end
+        task.wait(0.3)
+    end
+    D.shopAbort = false
+    return os.clock() < deadline
+end
+
 -- Walks to the Warehouse Keeper and back to work. Returns kinds, why, slots bought.
-function D.store.walk()
+-- forced: now, out of a fight, the Mine, a quest; never out of a raid or the Tower (V5.54).
+function D.store.walk(forced)
+    if forced and not D.store.clearWay() then return 0, "another trip did not end" end
     local was = pauseMovers("Warehouse", "Warehouse.")
     D.shopAbort = false
     local raider = was.director or was.raid
@@ -39363,6 +39474,8 @@ function D.store.walk()
         if not there then return 0, "did not reach the Warehouse Keeper (" .. (role.alive() and tostring(problem) or "stopped") .. ")" end
         role.say("at the Warehouse Keeper")
         task.wait(1) -- Town secures the loot
+        local secured = os.clock() + 8
+        while os.clock() < secured and role.alive() and D.store.unsecured("RuneFragment") > 0 do task.wait(0.2) end
         return D.store.visit(role.alive)
     end)
     if not ok then kinds, why = 0, "error: " .. tostring(kinds) end
@@ -39376,10 +39489,22 @@ function D.store.step()
     local store, now = D.store, os.clock()
     if store.busy or not (CFG.STORE or CFG.STORE_BUY > 0) or D.dry or now < store.checkAt then return end
     store.checkAt = now + 10
-    if now - D.loadedAt < 30 or now < store.waitUntil or not runningText() then return end
-    if type(Store.data) ~= "table" then return end
-    local how, text = nil, ""
-    if CFG.STORE then how, text = store.want() end
+    if now - D.loadedAt < 30 or not runningText() or type(Store.data) ~= "table" then return end
+    local how, text, must = nil, "", false
+    if CFG.STORE then
+        how, text = store.must()
+        must = how ~= nil and now >= (store.mustAt or 0)
+        if not must then
+            if text and not how then store.status = text end
+            how = nil
+        end
+    end
+    if not must and now < store.waitUntil then return end
+    if CFG.STORE and not must then
+        local full = text
+        how, text = store.want()
+        if full and not how then text = full end
+    end
     local slots, price, nextCost = store.canBuy()
     if slots > 0 then
         text = (how and text .. ", and " or "") .. string.format("%d new slots for %s gold", slots, store.short(price))
@@ -39389,10 +39514,22 @@ function D.store.step()
     end
     store.status = text
     if not how then return end
-    if how == "walk" then
-        local ok, why = D.ny.allowed()
-        if ok and (D.ny.busy or D.amp.busy) then ok, why = false, "Waits for another trip." end
-        if not ok then store.status = why return end
+    if must then
+        if how == "walk" then -- V5.54, the user's rule: whatever runs, except a raid and the Tower
+            local why = store.blocked()
+            if why then store.status = text .. ": " .. why return end
+        else
+            if Me.dead or Trade.key or Trade.was or Web.salvageBusy then return end
+            for _, name in ipairs({ "trade", "bond", "reforge", "smelt", "passive" }) do
+                if isRunning(ExtraMods[name]) then store.status = text .. ": waits until " .. UIx.info[name][1] .. " is finished." return end
+            end
+        end
+    elseif how == "walk" then
+        -- V5.56: a full bag tab makes way for itself too (quests go on afterwards); a fight gets 20 s.
+        local why = store.blocked()
+        if not why and isRunning(ExtraMods.rahu) then why = "waits until Auto Rahu is finished." end
+        if not why and not D.paused and not Shop.calm("store") then why = "finishes the fight first." end
+        if why then store.status = text .. ": " .. why return end
     else
         if Me.dead or Trade.key or Trade.was or Web.salvageBusy then return end
         for _, name in ipairs({ "trade", "bond", "reforge", "smelt" }) do
@@ -39404,15 +39541,108 @@ function D.store.step()
         log("Warehouse: " .. text .. (how == "here" and ", from here" or ", going to the Warehouse Keeper"))
         local ok, kinds, why, bought
         if how == "here" then
+            if not D.paused then D.tripStopped = false end -- V5.56: left over from an earlier Start / Stop
             ok, kinds, why, bought = pcall(store.visit, function() return not Me.dead and not Trade.key and not D.tripStopped end)
         else
-            ok, kinds, why, bought = pcall(store.walk)
+            ok, kinds, why, bought = pcall(store.walk, true)
             if not ok then D.paused = nil end
         end
         if not ok then kinds, why = 0, "error: " .. tostring(kinds) end
         store.busy, store.now = false, ""
+        -- still too many (refused, no way there): again in 5 min
+        if must then store.mustAt = os.clock() + (store.must() and 300 or 0) end
         store.waitUntil = os.clock() + ((kinds > 0 or (tonumber(bought) or 0) > 0) and 300 or 1800)
         log("Warehouse: stored " .. kinds .. " kinds" .. (why and " (" .. why .. ")" or ""))
+    end)
+end
+
+--==============================================================--
+-- MOON PEARLS FROM MATERIALS (V5.54)
+-- Rhea (Cinderdeep Plain 1264, 236) gives 1 Nymphaeum Moon Pearl for 5 Veil Glass, 5 Gale Silk or 5
+-- Deep Shell Plate, no gold: Store.request("u2Make", { k = "pearl", from = id, n = 1..99, rid = guid }).
+-- Only while we are on her map anyway. The Shop page smelts the pearls into FAAN seals.
+--==============================================================--
+
+D.pearl = { busy = false, checkAt = 0, waitUntil = 0, status = "", RATE = 5, MAX = 99, GAP = 0.7,
+    KINDS = { "Uw2VeilGlass", "Uw2GaleSilk", "Uw2ShellPlate" }, SPOT = { zone = "UW2", x = 1264, y = 236, reach = 50 } }
+
+-- How many pearls this kind can become now.
+function D.pearl.count(id) return math.max(0, (D.ny.have(id) - CFG.PEARL_LEFT) // D.pearl.RATE) end
+
+-- At Rhea. Returns pearls made, why it stopped short.
+function D.pearl.work(alive)
+    local made, why = 0, nil
+    for _, id in ipairs(D.pearl.KINDS) do
+        while alive() and D.pearl.count(id) > 0 do
+            local before, n = D.ny.have(id), math.min(D.pearl.count(id), D.pearl.MAX)
+            local ok, answer = D.ny.request("u2Make", { k = "pearl", from = id, n = n, rid = HttpService:GenerateGUID(false) })
+            if not ok then why = answer break end
+            local deadline = os.clock() + 4 -- the bag tells the same before the next one
+            while D.ny.have(id) >= before and os.clock() < deadline do task.wait(0.05) end
+            if D.ny.have(id) >= before then why = "the game took nothing" break end
+            made = made + n
+            task.wait(D.pearl.GAP)
+        end
+        if why then break end
+    end
+    return made, why
+end
+
+function D.pearl.trip()
+    local was = pauseMovers("Moon Pearls: going to Rhea", "Moon Pearls.")
+    D.shopAbort = false
+    local spot, sea = D.pearl.SPOT, ExtraMods.sea
+    local function alive() return not (D.tripStopped or D.shopAbort or Trade.key or Me.dead) and baseZone() == spot.zone end
+    local ok, made, why = pcall(function()
+        local deadline, there = os.clock() + 180, false
+        while alive() and not there and os.clock() < deadline do
+            there = sea.goTo(spot.zone, spot.x, spot.y, spot.reach) == true
+            if not there then task.wait(0.05) end
+        end
+        pcall(sea.halt)
+        if not there then return 0, "did not reach Rhea" end
+        task.wait(0.4)
+        return D.pearl.work(alive)
+    end)
+    if not ok then made, why = 0, "error: " .. tostring(made) end
+    pcall(sea.halt)
+    resumeMovers(was)
+    return made, why
+end
+
+-- Called from tick: by itself.
+function D.pearl.step()
+    local pearl, now = D.pearl, os.clock()
+    if pearl.busy or not CFG.PEARLS or D.dry or now < pearl.checkAt then return end
+    pearl.checkAt = now + 10
+    if now - D.loadedAt < 30 or now < pearl.waitUntil or not runningText() then return end
+    local most, total = 0, 0
+    for _, id in ipairs(pearl.KINDS) do
+        local n = pearl.count(id)
+        if n > 0 then most = math.max(most, D.ny.have(id)) end
+        total = total + n
+    end
+    pearl.status = total .. " pearls ready to trade"
+    if most < CFG.PEARL_FROM then
+        pearl.status = string.format("%d / %d of one kind", most, CFG.PEARL_FROM)
+        return
+    end
+    if baseZone() ~= pearl.SPOT.zone then return end
+    local ok, why = D.ny.allowed("pearl")
+    if ok and (D.ny.busy or D.amp.busy or D.store.busy) then ok, why = false, "Waits for another trip." end
+    if not ok then pearl.status = why return end
+    pearl.busy = true
+    task.spawn(function()
+        log("Moon Pearls: " .. total .. " to trade, going to Rhea")
+        local fine, made, problem = pcall(pearl.trip)
+        if not fine then
+            D.paused = nil
+            made, problem = 0, "error: " .. tostring(made)
+        end
+        pearl.busy = false
+        pearl.waitUntil = os.clock() + (made > 0 and not problem and 300 or 1800)
+        pearl.status = "Last trade: " .. made .. " pearls" .. (problem and " (" .. tostring(problem) .. ")" or "")
+        log("Moon Pearls: got " .. made .. (problem and " (" .. tostring(problem) .. ")" or ""))
     end)
 end
 
@@ -39491,6 +39721,11 @@ local function tick(dt)
     if not stored and not D.store.warned then
         D.store.warned = true
         log("Warehouse error: " .. tostring(problem12))
+    end
+    local pearled, problem13 = pcall(D.pearl.step)
+    if not pearled and not D.pearl.warned then
+        D.pearl.warned = true
+        log("Moon Pearls error: " .. tostring(problem13))
     end
     resumeStep()
     pcall(leaveMineStep)
@@ -40396,6 +40631,24 @@ do
     end })
     bottom = bottom + 74
 
+    -- Moon Pearls (V5.54).
+    local pearls = makeCard(Home, 10, bottom, W - 20, 36)
+    makeText(pearls, "Moon Pearls", 10, 0, 90, 36, 12, THEME.text)
+    local pearlNote = makeText(pearls, "", 102, 0, W - 20 - 102 - 106, 36, 11, THEME.muted)
+    pearlNote.TextWrapped = true
+    local pearlButton = makeButton(pearls, "", W - 20 - 98, 5, 90, 26, THEME.line, THEME.text)
+    pearlButton.MouseButton1Click:Connect(function()
+        CFG.PEARLS = not CFG.PEARLS
+        D.pearl.waitUntil = 0
+        saveSettings()
+        UIx.press(UIx.homeUpdate)
+    end)
+    table.insert(settings, { button = pearlButton, getText = function()
+        pearlNote.Text = CFG.PEARLS and D.pearl.status ~= "" and D.pearl.status or "5 Cinderdeep materials = 1"
+        return CFG.PEARLS and "Trade ON" or "Trade OFF", CFG.PEARLS and THEME.green
+    end })
+    bottom = bottom + 44
+
     -- What this session brought in.
     local stats = makeCard(Home, 10, bottom, W - 20, 88)
     for index, name in ipairs({ "Raids", "Gear", "Runes", "Bag", "Tower floors", "Bosses", "Ore", "Time running" }) do
@@ -40492,7 +40745,7 @@ do
     row("home", "demon", "Archdemon form", "DEMON", { options = { { "hard", "HARD BOSSES" }, { "all", "EVERY BOSS" }, { "off", "OFF" } } })
     row("home", "revive", "Revive our accounts", "REVIVE")
     row("home", "party", "Party with our accounts", "PARTY")
-    row("home", "store", "Store materials by itself", "STORE", { note = "Cave ore, Rune Fragments, candy, stones, essences: 999 of each stay in the bag. Only goes when that frees 10% of the full tab.", set = function(v)
+    row("home", "store", "Store materials by itself", "STORE", { note = "Cave ore, Rune Fragments, candy, stones, essences: 999 of each stay in the bag. Only goes when that frees 10% of the full tab. 10,000 Rune Fragments: at once, except in a raid or the Tower.", set = function(v)
         CFG.STORE = v
         D.store.waitUntil = 0
     end })
@@ -40502,6 +40755,12 @@ do
         D.storeRest = nil
     end,
         note = "0 = OFF. Buys as soon as the next slot fits into this share of the gold; the rest stays. Each slot costs 25% more than the last." })
+    row("home", "pearls", "Cinderdeep materials to Moon Pearls", "PEARLS", { note = "At Rhea, 5 Veil Glass, Gale Silk or Deep Shell Plate = 1 pearl. Only while farming on Cinderdeep Plain.", set = function(v)
+        CFG.PEARLS = v
+        D.pearl.waitUntil = 0
+    end })
+    row("home", "pearlFrom", "... goes at this many of one kind", "PEARL_FROM", { min = 200, max = 10000, step = 100 })
+    row("home", "pearlLeft", "... keep of each material", "PEARL_LEFT", { min = 0, max = 1000, step = 50 })
     row("director", "tower", "Auto Tower", "TOWER", { note = "OFF = raid only." })
     row("director", "raidFirst", "Raid first (leave the Tower)", "RAID_FIRST")
     row("director", "idle", "Tower after no raid", "IDLE_MIN", { min = 1, max = 60, step = 1, unit = "minutes" })
