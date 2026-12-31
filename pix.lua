@@ -1,5 +1,8 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.56
+-- PIXEL EMPIRE | ALL IN ONE V5.58
+-- V5.58: No salvage by itself any more, only from the website (button "Salvage all, no GOD"): gear up to
+--        Mythic. Stays: a Drop Rate line at its highest roll, GOD, locked, worn, +1 and up, with runes
+--        or Multiplier Stones, special gear.
 -- V5.56: No more long waits: shop trips (pearls -> FAAN), the warehouse and salvage from the website go
 --        at once: a fight gets 20 seconds, the New Year quests make way and go on afterwards, also out
 --        of the Mine. Never out of a raid or the Tower. A new mode from the website ends a trip that
@@ -35908,7 +35911,7 @@ function Web.runCommands()
                 table.insert(Web.results, Web.doneIds[command.id])
             elseif not Web.salvageIds[command.id] then
                 Web.salvageIds[command.id] = true
-                table.insert(Web.salvage, command)
+                if command.uid == "all" then D.salv.all(command) else table.insert(Web.salvage, command) end -- V5.57
             end
         elseif command.kind == "ampcraft" then -- V5.31: its own thread, the trip can take minutes
             table.remove(Web.commands, index)
@@ -36076,6 +36079,10 @@ Web.salvageBusy = false
 Web.salvageAt = -math.huge
 
 function Web.salvageAnswer(command, ok, why)
+    if command.auto then -- V5.57: one piece of a "salvage all"
+        D.salv.answer(command, ok, why)
+        return
+    end
     local answer = { id = command.id, ok = ok, why = why }
     Web.doneIds[command.id] = answer
     Web.salvageIds[command.id] = nil
@@ -36104,6 +36111,8 @@ function Web.salvageReady()
             Web.salvageAnswer(command, false, "equipped")
         elseif type(item.b) ~= "table" or item.b.g == "pet" or capsule then
             Web.salvageAnswer(command, false, "not equipment")
+        elseif command.auto and D.salv.keep(item) then
+            Web.salvageAnswer(command, false, "kept")
         else
             table.insert(ready, { command = command, key = key })
         end
@@ -39644,6 +39653,111 @@ function D.pearl.step()
         pearl.status = "Last trade: " .. made .. " pearls" .. (problem and " (" .. tostring(problem) .. ")" or "")
         log("Moon Pearls: got " .. made .. (problem and " (" .. tostring(problem) .. ")" or ""))
     end)
+end
+
+--==============================================================--
+-- SALVAGE ALL FROM THE WEBSITE (V5.57)
+-- Button "Salvage all, no GOD": gear up to Mythic goes the same way as the website's salvage
+-- (Web.salvage). Stays: a Drop Rate line at its highest roll, GOD, locked, worn, +1 and up, with runes
+-- or Multiplier Stones, special gear. What cannot be read for sure stays too. Never by itself.
+--==============================================================--
+
+D.salv = {}
+
+-- "max": a Drop Rate line at its highest roll, "low": one below it, nil: no Drop Rate line.
+function D.salv.drop(item)
+    local util, found = Web.ItemUtil, nil
+    local function line(value, high)
+        value, high = tonumber(value), tonumber(high)
+        if not value or not high or value >= high then found = "max" else found = found or "low" end
+    end
+    for _, entry in ipairs(type(item.a) == "table" and item.a or {}) do
+        local affix = util.AFFIX_BY_ID[entry.id]
+        if affix and affix.stat == "dropPct" then
+            local _, high = util.lineSpan(item, entry)
+            line(entry.v, high)
+        end
+    end
+    if type(item.pr) == "table" and item.pr.k == "dropPct" then found = "max" end -- its range is not known
+    if item.u then
+        local unique = util.uniqueOf(item)
+        local roll = unique and type(unique.special) == "table" and unique.special.dropPct
+        for _, entry in ipairs(util.orangeLines(item)) do
+            if entry[1] == "dropPct" then line(entry[2], type(roll) == "table" and roll[2] or nil) end
+        end
+    end
+    return found
+end
+
+-- Why this piece stays: text, or nil = may be salvaged. Worn is not looked at here.
+function D.salv.keep(item)
+    local base = type(item) == "table" and item.b
+    if type(base) ~= "table" or not D.ny.GEAR[base.g] then return "not gear" end
+    local rarity = Web.Items and Web.Items.RARITY
+    local own, top = rarity and rarity[item.r], rarity and rarity.Mythic
+    if not own or not top or own.idx > top.idx or item.r == "GOD" then return "rarity" end
+    if item.lock then return "locked" end
+    if (tonumber(item.enh) or 0) > 0 or item.ench then return "enhanced" end
+    if #Web.itemRunes(item) > 0 then return "runes" end
+    if type(item.amp) == "table" and next(item.amp) ~= nil then return "Multiplier Stone" end
+    if item.nv or WATCH_GEAR[baseIdOf(item)] then return "special" end
+    local ok, capsule = pcall(Web.ItemUtil.isCapsule, item)
+    if not ok or capsule then return "special" end
+    local read, drop = pcall(D.salv.drop, item)
+    if not read then return "not readable" end
+    if drop == "max" then return "max Drop Rate" end
+    return nil
+end
+
+-- The pieces to salvage, and how many stay because of their Drop Rate.
+function D.salv.list()
+    local data, list, kept, worn = type(Store.data) == "table" and Store.data or {}, {}, 0, {}
+    if not Web.ItemUtil or not Web.Items then return list, kept end
+    for _, uid in pairs(type(data.equip) == "table" and data.equip or {}) do worn[tostring(uid)] = true end
+    for uid, item in pairs(type(data.items) == "table" and data.items or {}) do
+        if not worn[tostring(uid)] then
+            local why = D.salv.keep(item)
+            if not why then table.insert(list, uid) elseif why == "max Drop Rate" then kept = kept + 1 end
+        end
+    end
+    return list, kept
+end
+
+function D.salv.answer(command, ok, why)
+    Web.salvageIds[command.id] = nil
+    local parent = command.parent
+    parent.left = parent.left - 1
+    if ok then parent.done = parent.done + 1 else parent.why = why end
+    if parent.left == 0 then
+        Web.salvageAnswer(parent.command, parent.done > 0, string.format("%d of %d salvaged, %d max Drop Rate kept%s",
+            parent.done, parent.count, parent.kept, parent.why and " (" .. tostring(parent.why) .. ")" or ""))
+    end
+end
+
+-- Hands the pieces to the salvage below the website's. Returns how many.
+function D.salv.queue(list, parent)
+    local names = {}
+    for _, uid in ipairs(list) do
+        local item, id = Store.data.items[uid], "auto:" .. tostring(uid)
+        if not Web.salvageIds[id] then
+            Web.salvageIds[id] = true
+            table.insert(Web.salvage, { id = id, uid = tostring(uid), kind = "salvage", auto = true, parent = parent })
+            local name = baseIdOf(item)
+            pcall(function() name = Web.ItemUtil.displayName(item, "en") or name end)
+            table.insert(names, tostring(item.r) .. " " .. tostring(name))
+        end
+    end
+    log("website: salvage all: " .. #names .. " pieces: " .. table.concat(names, ", "))
+    return #names
+end
+
+-- The website's "Salvage all gear": everything up to Mythic.
+function D.salv.all(command)
+    local list, kept = D.salv.list()
+    local parent = { command = command, left = 0, done = 0, kept = kept }
+    parent.count = D.salv.queue(list, parent)
+    parent.left = parent.count
+    if parent.count == 0 then Web.salvageAnswer(command, true, "nothing to salvage, " .. kept .. " max Drop Rate kept") end
 end
 
 local function tick(dt)
