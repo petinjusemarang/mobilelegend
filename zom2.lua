@@ -1,4 +1,4 @@
--- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.0
+-- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.2
 -- Built from the game dump of 2027-01-02. Uses the game's own functions: the waves are really
 -- played, nothing is reported that did not happen, and nothing ever opens a Robux purchase.
 --
@@ -21,9 +21,12 @@
 --              Players make the prices: it remembers them, waits in expensive hours, buys the dips
 --   * Chase:   Void, Omega, Cataclysm, Eternal: saves for one as soon as that beats every other
 --              way to spend the shards; the window shows which one and how long it takes
---   * Crew:    one MAIN account, the others (HELPERS, same PC) hatch for it, join its server and
+--   * Crew:    one MAIN account, the others (HELPERS, same PC or linked by the website) hatch for it, join its server and
 --              give it their Extinction+ zombies and Divine+ gear with the game's own Trade
 --   * Stays on: no AFK kick, joins again after a disconnect
+--
+-- Website (accounts on different devices): the loader on its page sets PZA_WEB = "address|key". The key is
+-- private: it is kept in pza_web.json on the device and must never be written into this file.
 --
 -- Files in the executor workspace: pza_auto_<id>.json (switches), pza_log_<name>.txt (log),
 -- pza_crew (how your accounts find each other).
@@ -46,7 +49,7 @@ local Player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local ENV = (type(getgenv) == "function" and getgenv()) or _G
 if ENV.PZA_STOP then pcall(ENV.PZA_STOP) end
 
-local VERSION = "V4.0"
+local VERSION = "V4.2"
 local CFG = {
     LOSSES = 3,            -- losses in one country before it leaves
     LOSSES_HELPED = 6,     -- same, while the game makes humans 10% weaker after every loss
@@ -117,6 +120,7 @@ local SWITCHES = {
 local Set = {}
 for _, row in ipairs(SWITCHES) do Set[row[1]] = true end
 Set.rare, Set.main = false, false
+Set.undercut = 10 -- percent under the cheapest seller on the Exchange; changed on the website
 
 local FILE = "pza_auto_" .. Player.UserId .. ".json"
 local function saveSettings()
@@ -125,7 +129,7 @@ end
 pcall(function()
     if isfile(FILE) then
         for key, value in pairs(HttpService:JSONDecode(readfile(FILE))) do
-            if Set[key] ~= nil and type(value) == "boolean" then Set[key] = value end
+            if Set[key] ~= nil and type(value) == type(Set[key]) then Set[key] = value end
         end
     end
 end)
@@ -662,6 +666,57 @@ end
 --==============================================================--
 
 local Lab = { hatched = 0, goal = "", why = "" }
+-- Every Void and better this account got: counted in the bag, so it also sees what the game's own
+-- hatching or you by hand brought in. Kept on the device; the website shows it for all accounts.
+local Jack = { file = "pza_jackpots_" .. Player.UserId .. ".json", list = {}, hint = {} }
+pcall(function()
+    if isfile(Jack.file) then
+        local old = HttpService:JSONDecode(readfile(Jack.file))
+        Jack.list, Jack.seen = old.list or {}, old.seen
+    end
+end)
+function Jack.big(id)
+    local z = Defs.Zombies[id or ""]
+    local rarity = z and z.rollable and Defs.Rarities[z.rarity or ""]
+    return rarity and rarity.order >= Defs.Rarities.Void.order and rarity or nil
+end
+function Jack.save()
+    pcall(function() writefile(Jack.file, HttpService:JSONEncode({ list = Jack.list, seen = Jack.seen })) end)
+end
+-- how: hatched, bought, trade, got (not by this script), had (before this log began), gave
+function Jack.add(id, n, how, who)
+    local rarity = Jack.big(id)
+    if not rarity then return end
+    Jack.count = (Jack.count or 0) + 1
+    local ok, color = pcall(function() return rarity.color:ToHex() end)
+    table.insert(Jack.list, { k = os.time() .. "-" .. id .. "-" .. Jack.count, at = os.time(), n = Defs.Zombies[id].name or id, q = n,
+        r = rarity.name or Defs.Zombies[id].rarity, c = ok and color or nil, s = how, w = who })
+    while #Jack.list > 30 do table.remove(Jack.list, 1) end
+    log(string.format("JACKPOT %dx %s %s: %s%s", n, rarity.name or "", Defs.Zombies[id].name or id, how, who and " " .. who or ""))
+end
+function Jack.step(d)
+    local first, changed = Jack.seen == nil, false
+    local seen = {}
+    for id, old in pairs(Jack.seen or {}) do seen[id] = old end
+    for id, count in pairs(d.zombies or {}) do
+        count = tonumber(count) or 0
+        if Jack.big(id) and count ~= (seen[id] or 0) then
+            if count > (seen[id] or 0) then
+                local hint = Jack.hint[id]
+                if not hint or os.clock() - hint.t > 60 then hint = nil end
+                Jack.add(id, count - (seen[id] or 0), first and "had" or hint and hint.how or "got", hint and hint.who)
+            end
+            seen[id], changed = count, true
+        end
+    end
+    for id, old in pairs(seen) do
+        if old > 0 and (tonumber((d.zombies or {})[id]) or 0) <= 0 then seen[id], changed = 0, true end
+    end
+    Jack.seen = seen
+    if changed or first then Jack.save() end
+end
+
+local Web = { on = false, others = {}, text = "" }
 local Crew = { folder = "pza_crew", can = false, mine = { id = Player.UserId, name = Player.Name }, ids = {}, main = nil,
     count = 1, startedLate = workspace.DistributedGameTime }
 pcall(function()
@@ -728,7 +783,7 @@ function Crew.wants(d, plainGain)
 end
 
 function Crew.step(d, plainGain)
-    if not Crew.can then return end
+    if not Crew.can and not Web.on then return end
     local mine = Crew.mine
     mine.at, mine.job, mine.main = os.time(), game.JobId, Set.main
     mine.countries = Rules.ClearedCount(WorldMap.Progress())
@@ -746,17 +801,31 @@ function Crew.step(d, plainGain)
             if count > 0 then mine.have[id] = count end
         end
     end
+    mine.sells = nil -- our prices on the Exchange: our accounts do not undercut each other
+    for _, slot in pairs(d.exchange and d.exchange.s or {}) do
+        if type(slot) == "table" and slot.k == "s" and slot.b and slot.p and (tonumber(slot.r) or 0) > 0 then
+            mine.sells = mine.sells or {}
+            mine.sells[slot.b] = slot.p
+        end
+    end
     mine.items = Set.main and Crew.spareItems(d) < CFG.MAIN_SPARE_ITEMS or nil
     pcall(function() writefile(Crew.folder .. "/" .. Player.UserId .. ".json", HttpService:JSONEncode(mine)) end)
     local ids, main, count = {}, nil, 1
-    local ok, files = pcall(listfiles, Crew.folder)
+    local function meet(other)
+        if type(other.id) ~= "number" or other.id == Player.UserId or os.time() - (other.at or 0) > (other.far and 180 or 60) then return end
+        local known = ids[other.id]
+        if known and known.at >= other.at then return end -- on this PC and on the website: the newer one
+        ids[other.id] = other
+        if not known then count = count + 1 end
+    end
+    local ok, files = false, nil
+    if Crew.can then ok, files = pcall(listfiles, Crew.folder) end
     for _, file in ipairs(ok and files or {}) do
-        pcall(function()
-            local other = HttpService:JSONDecode(readfile(file))
-            if type(other.id) ~= "number" or other.id == Player.UserId or os.time() - (other.at or 0) > 60 then return end
-            ids[other.id], count = other, count + 1
-            if other.main and (not main or other.at > main.at) then main = other end
-        end)
+        pcall(function() meet(HttpService:JSONDecode(readfile(file))) end)
+    end
+    for _, other in ipairs(Web.others) do meet(other) end
+    for _, other in pairs(ids) do
+        if other.main and (not main or other.at > main.at) then main = other end
     end
     Crew.ids, Crew.main, Crew.count = ids, not Set.main and main or nil, count
     Crew.held = {}
@@ -774,11 +843,11 @@ function Crew.follow()
     if Crew.mine.countries < 5 then return end -- trading opens there
     -- Only when this script comes back by itself after the jump.
     local comesBack = false
-    pcall(function() comesBack = isfile("pza_autorun.lua") end)
+    pcall(function() comesBack = type(queue_on_teleport) == "function" and (isfile("pza_autorun.lua") or Web.src ~= nil) end)
     if not comesBack and Crew.startedLate > 90 then
         if not Crew.told then
             Crew.told = true
-            log("to join the main's server: put this file in autoexec or save it as pza_autorun.lua in the workspace")
+            log("to join the main's server: use the loader of the website, or put this file in autoexec")
         end
         return
     end
@@ -789,6 +858,123 @@ function Crew.follow()
     log("joining the server of " .. tostring(main.name))
     flushLog()
     pcall(function() TeleportService:TeleportToPlaceInstance(PLACE, main.job, Player) end)
+end
+
+--==============================================================--
+-- WEBSITE: the same crew for accounts on other devices, and its page shows and switches them
+--==============================================================--
+
+pcall(function()
+    local address, key = tostring(ENV.PZA_WEB or ""):match("^(https?://[^|%s]+)|(%w+)$")
+    if address then
+        Web.url, Web.key = address, key
+        if type(ENV.PZA_SRC) == "string" and ENV.PZA_SRC:match("^https://") then Web.src = ENV.PZA_SRC end
+        pcall(function() writefile("pza_web.json", HttpService:JSONEncode({ url = address, key = key, src = Web.src })) end)
+    elseif isfile("pza_web.json") then
+        local old = HttpService:JSONDecode(readfile("pza_web.json"))
+        Web.url, Web.key, Web.src = old.url, old.key, old.src
+    end
+end)
+Web.send = request or http_request or (type(http) == "table" and http.request) or nil
+Web.on = Web.url ~= nil and Web.key ~= nil and type(Web.send) == "function"
+Web.text = Web.on and "connecting" or Web.url and "this executor cannot send web requests" or "not linked"
+
+local function rough(n) -- four digits are enough, and it keeps the report small
+    n = tonumber(n) or 0
+    if n ~= n or n == 0 or math.abs(n) == math.huge then return 0 end
+    local size = 10 ^ (3 - math.floor(math.log10(math.abs(n))))
+    return math.floor(n * size + 0.5) / size
+end
+
+local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
+
+-- The long parts go out only when they changed; the website keeps what it has for the rest.
+Web.sent, Web.wait = {}, 15
+function Web.light(body)
+    local now, skip = {}, {}
+    for _, key in ipairs({ "log", "jack", "team", "wants", "sells" }) do
+        now[key] = body[key]
+        if body[key] ~= nil and same(body[key], Web.sent[key]) then
+            body[key] = nil
+            table.insert(skip, key)
+        end
+    end
+    body.same = skip
+    return body, now
+end
+
+function Web.body()
+    local d, mine, progress = data(), Crew.mine, WorldMap.Progress()
+    local p, s = Earn.rate()
+    local wants, team, lines = nil, {}, {}
+    if mine.wants then
+        wants = {}
+        for id, want in pairs(mine.wants) do wants[id] = { g = rough(want.g), f = rough(want.f), n = want.n } end
+    end
+    for _, id in pairs(d and d.team or {}) do
+        local z = Defs.Zombies[id]
+        if z then
+            local rarity = Defs.Rarities[z.rarity or ""]
+            local ok, color = pcall(function() return rarity.color:ToHex() end)
+            table.insert(team, { n = z.name or id, c = ok and color or nil, l = Levels.Level(d, id), s = Growth.Strain(d, id),
+                t = table.find(Team.training or {}, id) ~= nil })
+        end
+    end
+    for i = #Log.lines, math.max(1, #Log.lines - 11), -1 do table.insert(lines, Log.lines[i]) end
+    local goal = Lab.saving or Lab.target
+    return { id = Player.UserId, name = Player.Name, v = VERSION, job = game.JobId, countries = Rules.ClearedCount(progress),
+        night = Rules.NightmareCount(progress), best = d and d.endless and d.endless.best or 0, p = math.floor(p), s = math.floor(s),
+        points = math.floor(points()), shards = math.floor(shards()), won = Session.won, lost = Session.lost, lead = Team.leader,
+        doing = Endless.Run and "Endless, wave " .. tostring(Endless.Run.wave) or Status.head, items = mine.items, have = mine.have, sells = mine.sells,
+        jack = { table.unpack(Jack.list, math.max(1, #Jack.list - 11)) },
+        wants = wants, rev = Web.rev, team = team, set = Set, log = lines,
+        saving = goal and { n = goal.name, cost = math.floor(goal.cost), wait = rough(goal.wait) } or nil }
+end
+
+-- change(key, value) turns a switch, also in the window.
+function Web.step(change)
+    local sent = os.time()
+    local report, now = Web.light(Web.body())
+    Web.wait = 30 -- no answer: not so fast again
+    local ok, answer = pcall(function()
+        return Web.send({ Url = Web.url .. "/api/zombie/report", Method = "POST",
+            Headers = { ["Content-Type"] = "application/json", ["x-zombie-key"] = Web.key }, Body = HttpService:JSONEncode(report) })
+    end)
+    local code = ok and type(answer) == "table" and tonumber(answer.StatusCode) or nil
+    local text = code == 200 and "connected" or code == 401 and "wrong key, copy the loader again" or code and "error " .. code
+        or ok and "no answer" or tostring(answer)
+    if text ~= Web.text then
+        Web.text = text
+        log("website: " .. text)
+    end
+    if code ~= 200 then return end
+    local body = HttpService:JSONDecode(answer.Body)
+    if body.full then -- the website was restarted and has nothing yet: everything once more
+        Web.sent, Web.wait = {}, 3
+        return
+    end
+    Web.sent, Web.wait = now, math.clamp(tonumber(body.next) or 15, 10, 90)
+    local others = {}
+    for _, other in ipairs(type(body.others) == "table" and body.others or {}) do
+        other.at, other.far = sent - (tonumber(other.age) or 0), true
+        if other.main then
+            if type(other.wants) == "table" then Web.wants, Web.rev = other.wants, other.rev end
+            other.wants = other.rev == Web.rev and Web.wants or nil
+        end
+        table.insert(others, other)
+    end
+    Web.others, Web.at = others, os.clock()
+    for key, value in pairs(type(body.set) == "table" and body.set or {}) do
+        if Set[key] ~= nil and type(value) == type(Set[key]) and Set[key] ~= value then
+            if key == "undercut" then value = math.clamp(math.floor(value), 0, 30) end
+            change(key, value)
+        end
+    end
 end
 
 --==============================================================--
@@ -917,6 +1103,17 @@ safe("trade events", function()
                 end
                 log("TRADE done with " .. tostring(info.name) .. ": " .. table.concat(parts, ", "))
                 Trade.nextAt = os.clock() + 25
+                safe("trade jackpots", function()
+                    for _, row in ipairs(info.got or {}) do
+                        local entry = TradeConfig.Get(row.k)
+                        if entry and entry.kind == "zombie" then Jack.hint[entry.id] = { how = "trade", who = "from " .. tostring(info.name), t = os.clock() } end
+                    end
+                    for _, row in ipairs(info.gave or {}) do
+                        local entry = TradeConfig.Get(row.k)
+                        if entry and entry.kind == "zombie" and Jack.big(entry.id) then Jack.add(entry.id, row.n, "gave", "to " .. tostring(info.name)) end
+                    end
+                    Jack.save()
+                end)
             else
                 log("trade closed: " .. tostring(info.why) .. " " .. tostring(info.reason or ""))
             end
@@ -928,7 +1125,7 @@ end)
 -- EXCHANGE: sells doubles nobody in the crew can use, buys zombies that are cheaper than hatching
 --==============================================================--
 
-local Market = { view = {}, at = -1000, off = 0, dear = {} }
+local Market = { view = {}, at = -1000, off = 0, dear = {}, bids = {} }
 
 function Market.open(d)
     return Set.exchange and ExchangeConfig and ExchangeConfig.Unlocked(d) and os.clock() >= Market.off
@@ -986,6 +1183,13 @@ function Market.guide(entry)
     if view and view.l and view.g then return view.g end
     local base = entry.base and Market.view[entry.base.key]
     return ExchangeConfig.Start(entry, base and base.l and base.g or nil)
+end
+-- Is this price of one of our other accounts?
+function Market.ours(key, price)
+    for _, other in pairs(Crew.ids) do
+        if type(other.sells) == "table" and other.sells[key] == price then return true end
+    end
+    return false
 end
 function Market.running(d, key)
     for _, slot in pairs(slotsOf(d)) do
@@ -1048,9 +1252,23 @@ function Market.step()
         local view = Market.view[slot.b]
         local entry = ExchangeConfig.Get(slot.b)
         if slot.k == "s" and slot.st ~= "opening" and slot.st ~= "closing" and (tonumber(slot.r) or 0) > 0 and slot.p and entry
-            and view and view.s and view.s < slot.p * 0.95 and view.s >= Prices.usual(entry, Market.guide(entry)) * 0.7 then
+            and view and view.s and view.s < slot.p * 0.95 and not Market.ours(slot.b, view.s) and view.s >= Prices.usual(entry, Market.guide(entry)) * 0.7 then
             if ask("Exchange_Ask", "cancel", tonumber(i) or i).ok then
                 log("exchange: " .. slot.b .. " undercut, new price")
+                task.wait(1)
+                ask("Exchange_Ask", "collect")
+                task.wait(1)
+            end
+            break
+        end
+    end
+    -- Our own bid that somebody else was quicker for: it would block the slot for buying and its shards.
+    for i, slot in pairs(slotsOf(data())) do
+        local bidAt = slot.k == "b" and Market.bids[slot.b]
+        if bidAt and os.clock() - bidAt > 60 and slot.st ~= "opening" and slot.st ~= "closing" and (tonumber(slot.r) or 0) > 0 then
+            if ask("Exchange_Ask", "cancel", tonumber(i) or i).ok then
+                Market.bids[slot.b] = nil
+                log("exchange: bid for " .. slot.b .. " not filled, taken back")
                 task.wait(1)
                 ask("Exchange_Ask", "collect")
                 task.wait(1)
@@ -1072,8 +1290,10 @@ function Market.step()
             if view.b and view.b >= usual * CFG.SELL_NOW then
                 price = view.b -- somebody waits with the shards: sold at once
             else
-                -- Just under the cheapest seller; in a cheap hour not below 70% of the usual price.
-                price = math.max(usual * 0.7, math.min(usual * 1.1, (view.s or math.huge) * 0.99))
+                -- Under the cheapest seller (the same price when that is one of us); in a cheap hour not
+                -- below 70% of the usual price.
+                local under = view.s and Market.ours(entry.key, view.s) and 1 or 1 - Set.undercut / 100
+                price = math.max(usual * 0.7, math.min(usual * 1.1, (view.s or math.huge) * under))
             end
             price = math.clamp(math.floor(price), low, high)
             local n = math.min(row.n, ExchangeConfig.MAX_QTY)
@@ -1120,6 +1340,8 @@ function Market.buy(offer)
     local result = ask("Exchange_Ask", "place", offer.key, "b", offer.cost, 1)
     Market.view[offer.key] = nil -- next time with a fresh price
     if not result.ok then return false end
+    Market.bids[offer.key] = os.clock()
+    Jack.hint[offer.id] = { how = "bought", who = "for " .. short(offer.cost), t = os.clock() }
     log("exchange: " .. offer.name .. " for " .. short(offer.cost))
     task.wait(1.5)
     ask("Exchange_Ask", "collect")
@@ -1335,6 +1557,7 @@ function Lab.hatch(offer, saving)
     for _, hit in ipairs(result.results or { result }) do
         local z = Defs.Zombies[hit.zombieId or ""]
         local rarity = z and Defs.Rarities[z.rarity or ""]
+        if rarity then Jack.hint[hit.zombieId] = { how = "hatched", t = os.clock() } end
         if rarity and (rarity.order >= 5 or hit.isNew and rarity.order >= 3) then
             log("hatched " .. rarity.name .. " " .. (z.name or hit.zombieId) .. (hit.isNew and " (new)" or ""))
         end
@@ -2075,8 +2298,11 @@ end)
 
 local function queueSelf()
     pcall(function()
-        if type(queue_on_teleport) == "function" and isfile("pza_autorun.lua") then
+        if type(queue_on_teleport) ~= "function" then return end
+        if isfile("pza_autorun.lua") then
             queue_on_teleport([[pcall(function() loadstring(readfile("pza_autorun.lua"))() end)]])
+        elseif Web.src then
+            queue_on_teleport(string.format("pcall(function() loadstring(game:HttpGet(%q))() end)", Web.src))
         end
     end)
 end
@@ -2237,6 +2463,7 @@ local function setSwitch(key, value)
     for _, row in ipairs(SWITCHES) do
         if row[1] == key then log(row[2] .. (value and " ON" or " OFF")) end
     end
+    if key == "undercut" then log("sells " .. value .. "% under the cheapest seller") end
     if key == "skip" then Skip.tune(value) end
     if key == "main" then Crew.at = nil end
     if key == "run" then
@@ -2633,7 +2860,7 @@ do
             return a.entry.key < b.entry.key
         end)
         local n = math.min(14, #list)
-        note.Text = string.format("Players set these prices. Last look %s ago, %d order slots free.", ago(os.clock() - Market.at), Market.free(d))
+        note.Text = string.format("Players set these prices. Last look %s ago, %d order slots free. Sells %d%% under the cheapest.", ago(os.clock() - Market.at), Market.free(d), Set.undercut)
         empty.Text = n == 0 and "No prices yet. The Exchange is read every few minutes while the script runs." or ""
         fill(n, function(i, row)
             local item = list[i]
@@ -2701,8 +2928,9 @@ do
             if (a.main == true) ~= (b.main == true) then return a.main == true end
             return tostring(a.name) < tostring(b.name)
         end)
-        note.Text = #list == 1 and "Only this account is online. Start the script on the others on this PC: switch Main on for one of them, the rest help it."
+        note.Text = #list == 1 and "Only this account is online. Accounts on this PC find each other; for other devices use the loader on the website."
             or string.format("%d accounts work together. Helpers hatch and buy what the main needs and trade it over.", #list)
+        note.Text = note.Text .. "\nWebsite: " .. Web.text .. (Web.at and ", last answer " .. ago(os.clock() - Web.at) .. " ago" or "")
         fill(#list, function(i, row)
             local a = list[i]
             row.frame.Position = UDim2.fromOffset(0, 38 + (i - 1) * 60)
@@ -2737,7 +2965,7 @@ end
 do
     local p, f = page("Log", true)
     local COLORS = { { "ERROR", C.blood }, { "STUCK", C.blood }, { "lost ", C.blood }, { "beaten", C.toxic }, { "TRADE", C.sky }, { "exchange", C.sky },
-        { "hatched", C.amber }, { "team slot", C.amber }, { "fuse", C.amber }, { "saving", C.amber } }
+        { "JACKPOT", C.sky }, { "hatched", C.amber }, { "team slot", C.amber }, { "fuse", C.amber }, { "saving", C.amber } }
     local fill = rows(function(i)
         local row = box(f, 0, (i - 1) * 20, BODY_W - 12, 19)
         return { frame = row, time = text(row, 4, 0, 62, 19, 11, { color = C.ash }), line = text(row, 70, 0, BODY_W - 86, 19, 12) }
@@ -2881,6 +3109,8 @@ task.spawn(function()
             if Set.upgrades then safe("upgrades", Buy.upgrades) end
             if Set.exchange then safe("exchange", Market.step) end
             if Set.fuse or Set.mutate or Set.hatch then safe("lab", Lab.step) end
+            -- Not while a trade is open: its end says who it came from.
+            if data() and not Trade.state then safe("jackpots", Jack.step, data()) end
             if Set.team then
                 if Combat.Round.Phase == "waiting" then Team.equip() end
                 safe("gear", Team.gear)
@@ -2888,6 +3118,19 @@ task.spawn(function()
             task.wait(3)
         end
     end)
+
+    if Web.on then
+        task.spawn(function()
+            while alive() do
+                safe("website", Web.step, function(key, value)
+                    pcall(identity, 8)
+                    log("from the website: " .. key)
+                    setSwitch(key, value)
+                end)
+                task.wait(Web.wait)
+            end
+        end)
+    end
 
     -- The window and the log file have their own thread: they go on whatever happens elsewhere. A game
     -- function can take away the right to write into the protected gui folder: then the window moves.
