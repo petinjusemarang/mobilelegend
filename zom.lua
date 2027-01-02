@@ -1,4 +1,4 @@
--- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V3.0
+-- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.0
 -- Built from the game dump of 2027-01-02. Uses the game's own functions: the waves are really
 -- played, nothing is reported that did not happen, and nothing ever opens a Robux purchase.
 --
@@ -12,10 +12,15 @@
 --              upgrade with the biggest real step for its price
 --   * Shards:  fuse, mutation and every luck lever are compared by "team strength per shard",
 --              with the real odds, the pity counter and your shards per minute
---   * Team:    strongest zombies in the slots, best gear on, spare cheap gear sold
+--   * Team:    every zombie has a worth measured in the game's own battle code (stats AND ability).
+--              Hard places: the strongest team of today. Easy places: one slot trains a new zombie
+--              that will be stronger later; it joins the real team once it really is
 --   * Free:    milestones, genes, daily serum, event drops, the free 3x speed trial
 --   * Popups:  tutorial, news, update log, VS card and the revive offer do not cost time
---   * Exchange (from 10 countries): sells doubles, buys zombies that are cheaper than hatching
+--   * Exchange (from 10 countries): sells doubles, buys zombies that are cheaper than hatching.
+--              Players make the prices: it remembers them, waits in expensive hours, buys the dips
+--   * Chase:   Void, Omega, Cataclysm, Eternal: saves for one as soon as that beats every other
+--              way to spend the shards; the window shows which one and how long it takes
 --   * Crew:    one MAIN account, the others (HELPERS, same PC) hatch for it, join its server and
 --              give it their Extinction+ zombies and Divine+ gear with the game's own Trade
 --   * Stays on: no AFK kick, joins again after a disconnect
@@ -41,7 +46,7 @@ local Player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local ENV = (type(getgenv) == "function" and getgenv()) or _G
 if ENV.PZA_STOP then pcall(ENV.PZA_STOP) end
 
-local VERSION = "V3.0"
+local VERSION = "V4.0"
 local CFG = {
     LOSSES = 3,            -- losses in one country before it leaves
     LOSSES_HELPED = 6,     -- same, while the game makes humans 10% weaker after every loss
@@ -66,11 +71,16 @@ local CFG = {
     MAIN_SPARE_ITEMS = 6,  -- the main takes gear until it has this many spare pieces
     EXCHANGE_SECONDS = 150, -- how often the Exchange is looked at
     SELL_NOW = 0.8,        -- sells at once to a buyer who pays at least this part of the guide price
-    BUY_MAX = 1.25,        -- never buys above this part of the guide price
+    BUY_MAX = 1.15,        -- never buys above this part of the usual price of the last days
+    PATIENCE = 30,         -- an offer this many minutes away counts half
+    CHASE_MINUTES = 120,   -- never saves longer than this for one thing
+    HORIZON = 1000,        -- "later" = after this many more turned humans for each zombie (about 1-2 hours)
+    TRAIN_GAIN = 1.1,      -- a new zombie is trained when it will be this much better than the one it replaces
+    REST_MINUTES = 8,      -- after a loss only the strongest team for this long
     SELL_BELOW = 4,        -- spare gear up to this rarity is sold (4 = Epic)
 }
 
-local Session = { alive = true, links = {} }
+local Session = { alive = true, links = {}, won = 0, lost = 0 }
 local function alive() return Session.alive end
 local function link(signal, fn)
     local connection = signal:Connect(fn)
@@ -83,26 +93,26 @@ end
 --==============================================================--
 
 local SWITCHES = {
-    { "run", "Auto battle", "plays the waves" },
-    { "route", "Smart route", "push, farm when stuck" },
-    { "nightmare", "Nightmare", "when easier than normal" },
-    { "endless", "Endless", "records + farm" },
-    { "upgrades", "Buy upgrades", "mutation points" },
-    { "hatch", "Hatch zombies", "shards" },
-    { "fuse", "Fuse zombies", "team only" },
-    { "mutate", "Roll mutations", "keeps S and SS" },
-    { "team", "Best team + gear", "after every wave" },
+    { "run", "Auto battle", "Plays wave after wave" },
+    { "route", "Smart route", "Takes new countries, earns when stuck" },
+    { "nightmare", "Nightmare", "When it is easier than the next country" },
+    { "endless", "Endless", "Record runs, and earning while stuck" },
+    { "upgrades", "Buy upgrades", "With mutation points, best value first" },
+    { "hatch", "Hatch zombies", "With shards, best lever for your income" },
+    { "fuse", "Fuse zombies", "Only zombies the team uses" },
+    { "mutate", "Roll mutations", "Keeps S and SS" },
+    { "team", "Best team and gear", "Checked after every wave" },
     { "sell", "Sell spare gear", "Epic and below" },
-    { "claim", "Claim free rewards", "milestones, genes, daily" },
-    { "items", "Use battle items", "cheap ones + 2x boosts" },
-    { "rare", "Use rare items too", "Divine and up" },
+    { "claim", "Claim free rewards", "Milestones, genes, daily" },
+    { "items", "Use battle items", "Cheap ones and 2x boosts" },
+    { "rare", "Use rare items too", "Divine and up, in hard fights" },
     { "trial", "Free trials", "3x speed, Plague King" },
-    { "rejoin", "Rejoin on disconnect", "" },
-    { "skip", "Skip popups", "tutorial, news, VS card" },
-    { "exchange", "Exchange", "sell doubles, buy cheap" },
-    { "main", "This is the MAIN", "ON for one account only" },
-    { "trade", "Trade in the crew", "helpers give to the main" },
-    { "follow", "Join the main's server", "helpers, needed to trade" },
+    { "rejoin", "Rejoin on disconnect", "Comes back to the game by itself" },
+    { "skip", "Skip popups", "Tutorial, news, FREE windows" },
+    { "exchange", "Exchange", "Sells doubles, buys what the team needs" },
+    { "main", "This is the main account", "On for one account only" },
+    { "trade", "Trade between accounts", "Helpers give to the main" },
+    { "follow", "Join the main's server", "Helpers, needed to trade" },
 }
 local Set = {}
 for _, row in ipairs(SWITCHES) do Set[row[1]] = true end
@@ -134,6 +144,7 @@ end
 
 -- Runs fn; an error goes to the log once per place, never into the game's own code.
 local seenErrors = {}
+local identity = setthreadidentity or setidentity or set_thread_identity or function() end
 local function safe(name, fn, ...)
     local result = table.pack(pcall(fn, ...))
     if result[1] then return table.unpack(result, 2, result.n) end
@@ -145,11 +156,33 @@ local function safe(name, fn, ...)
     return nil
 end
 
+-- The same for the steps of the main loop, each in its own thread: a game call that never answers
+-- stops only its own step, and the log says where.
+local running = {}
+local function guard(name, fn)
+    local old = running[name]
+    if old then
+        local seconds = os.clock() - old.t
+        if seconds > 20 and not old.told then
+            old.told = true
+            log("STUCK in " .. name .. ": " .. tostring(debug.traceback(old.thread)):gsub("%s*\n%s*", " < "))
+        end
+        if seconds < 90 then return end
+    end
+    local entry = { t = os.clock() }
+    running[name] = entry
+    entry.thread = coroutine.create(function()
+        safe(name, fn)
+        if running[name] == entry then running[name] = nil end
+    end)
+    task.spawn(entry.thread)
+end
+
 --==============================================================--
 -- GAME MODULES
 --==============================================================--
 
-local Status = { crew = "", head = "Waiting for the game...", phase = "", plan = "", luck = "", earn = "", last = "" }
+local Status = { chase = "", team = "", crew = "", head = "Waiting for the game...", phase = "", plan = "", luck = "", earn = "", last = "" }
 
 local Foundation = RS:WaitForChild("Foundation")
 local Game = require(Foundation:WaitForChild("Game"))
@@ -253,68 +286,186 @@ function Team.stock(d, id)
         + Upgrades.Rules.Level(d, "FreshBatch")
 end
 
+-- What a zombie is worth in a fight when all have the same level (Walker = 1), ability and stock
+-- included. Measured: the game's own battle code, outside Roblox, in Japan, Japan (Nightmare) and
+-- USA (Nightmare) with tanks, snipers and bosses. The stats alone say little: a Leviathan has nine
+-- times the stats of a Screamer and wins less.
+Team.WORTH = {
+    -- Rotten
+    Stumbler = 1.5, Gnasher = 1.2, Walker = 1, Shuffler = 1, Crawler = 1, Mutt = 0.8,
+    -- Festering
+    Legger = 2.5, SporeHead = 2.1, Burner = 2.1, Bloatbag = 1.8, Lurker = 1.1,
+    -- Rabid
+    Juggernaut = 3, Wailer = 2, Hocker = 1.5, Frostbite = 1.5, Leaper = 1.4, Ripper = 0.6,
+    -- Plagued
+    RiotHusk = 5.3, Wrecker = 3.5, Splitter = 3.5, Mimic = 3.3, Screamer = 3.1, Ember = 3.1, Leech = 2.6, Broodmother
+    = 1.9,
+    -- Abomination
+    Molotov = 6.5, LiveWire = 5.3, Gravecaller = 3.3, Titan = 3.1, Stitcher = 2.8, Hurler = 0.8,
+    -- Nightmare
+    Blitz7 = 20.1, Stalker = 8.6, Puppeteer = 7.9, Crusher7 = 4.3, TermiteQueen = 3.9, Gloop7 = 3.7, Hivemind = 2.8,
+    Ratking = 2.2, Admin = 2.1,
+    -- Extinction
+    Chimera = 17.6, Glutton = 11, Leviathan = 5.7, SubjectZero = 5.2, Host = 4.7,
+    -- Apocalypse
+    PlagueKing = 116.2, Gearhead = 57, Kraken = 26.8, WreckingBall = 18.3, Digger = 17.4, Stormcaller = 13.1, Shrinker
+    = 12.8, MadameHex = 3.4,
+    -- Void
+    BlackHole = 96.4, Rainmaker = 60.8, TickTock = 58.9, Goalie = 42.2, Phantom = 26.9, Tremor = 23.8,
+    -- Omega
+    Parasite = 101.3, Magnetar = 66.4, Goliath = 38.1, Gatekeeper = 6.7, QueenEclipse = 6.6,
+    -- Cataclysm
+    Starfall = 347.5, Rift = 150.3, Legion = 98.6,
+    -- Eternal
+    Pulsar = 491.9, Nebula = 198.1,
+}
+
+-- Not measured (new after an update): from the stats, like the average of its rarity.
+function Team.worth(id)
+    local known = Team.WORTH[id]
+    if known then return known end
+    local z = Defs.Zombies[id]
+    local rarity = z and Defs.Rarities[z.rarity or ""]
+    if not z then return 0 end
+    local base = math.sqrt((z.hp or 1) * (z.damage or 1) * (z.attackRate or 1)) / 24.5
+    return base ^ 0.9 * math.sqrt(rarity and rarity.statMult or 1) * 0.6
+end
+
+local Infection
+pcall(function() Infection = require(RS:WaitForChild("Balance", 10):WaitForChild("Infection", 10)) end)
+
+-- A level gives 1.5% stats, and below 40 a zombie also turns fewer humans and in a smaller circle.
+local function levelWorth(level)
+    local worth = Levels.StatMult(level)
+    if Infection then
+        worth = worth * (Infection.TurnChance(level) / Infection.TurnChance(40)) ^ 0.7 * Infection.RadiusMult(level) ^ 0.3
+    end
+    return worth
+end
+
 -- level: what it is counted as; nil = the level it has.
 function Team.score(d, id, level)
     local z = Defs.Zombies[id]
     if not z then return 0 end
-    local rarity = Defs.Rarities[z.rarity or ""]
     local stats = Items.StatsFor(d, id)
-    local base = math.sqrt((z.hp or 1) * (z.damage or 1) * (z.attackRate or 1))
-    local ability = math.sqrt(rarity and rarity.statMult or 1) -- abilities get better with rarity
-    local strain = Growth.StatMult(Growth.Strain(d, id))
-    local levels = Levels.StatMult(level or Levels.Level(d, id))
     local mutation = 1 + ((stats.hp or 0) + (stats.damage or 0) + (stats.atkSpeed or 0)) / 3
-    return base * ability * strain * levels * mutation * Team.stock(d, id) ^ 0.8
-end
-
--- Levels come back fast, so a fresh zombie counts as half the best level you own: a level 1
--- Nightmare must not lose against a level 90 Rabid for ever.
-function Team.levelFloor(d)
-    local best = 1
-    for id in pairs(d.zombieXp or {}) do best = math.max(best, Levels.Level(d, id)) end
-    return best * 0.5
+    local fresh = Upgrades.Rules.Level(d, "FreshBatch")
+    local stock = Team.stock(d, id)
+    return 10 * Team.worth(id) * Growth.StatMult(Growth.Strain(d, id)) * levelWorth(level or Levels.Level(d, id)) * mutation
+        * (stock / math.max(1, stock - fresh)) ^ 0.6
 end
 
 -- Without gear: gear moves to whoever is in the team, it must not decide who gets in.
-function Team.bare(d, id, floor)
-    local shown = { mut = d.mut, growth = d.growth, zombieXp = d.zombieXp, upgrades = d.upgrades }
-    return Team.score(shown, id, math.max(Levels.Level(d, id), floor or Team.levelFloor(d)))
+function Team.now(d, id, level)
+    return Team.score({ mut = d.mut, growth = d.growth, zombieXp = d.zombieXp, upgrades = d.upgrades }, id, level)
+end
+
+-- The same after HORIZON more humans: the first levels are quick, so a fresh zombie catches up.
+function Team.later(d, id)
+    return Team.now(d, id, (Levels.FromXp(Levels.Xp(d, id) + CFG.HORIZON * Levels.XP_PER_HUMAN)))
 end
 
 function Team.slots(d)
     return Shop.Rules.Slots(d, Incubator.Config.BASE_SLOTS, Incubator.Config.MAX_SLOTS)
 end
 
-function Team.ranked(d)
-    local list, floor = {}, Team.levelFloor(d)
+-- The best group of this size. 330 random teams were tested for a bonus of mixing roles (tanks, stunners,
+-- summoners, area): there is none that can be measured. What counts is the worth of every member.
+function Team.best(list, size, key)
+    table.sort(list, function(a, b)
+        if a[key] ~= b[key] then return a[key] > b[key] end
+        return a.id < b.id
+    end)
+    local best = {}
+    for i = 1, math.min(size, #list) do best[i] = list[i] end
+    return best
+end
+
+-- Wins follow the DOUBLINGS of every member added up: one member twice as strong helps as much as
+-- another one twice as strong. So everything that is bought is counted in doublings.
+Team.EMPTY = 1.7 -- an empty slot, on the same scale
+function Team.doublings(new, old)
+    return math.log(math.max(new, Team.EMPTY) / math.max(old, Team.EMPTY), 2)
+end
+
+function Team.owned(d)
+    local list = {}
     for id, count in pairs(d.zombies or {}) do
         local z = Defs.Zombies[id]
         if (tonumber(count) or 0) > 0 and z and (z.rollable or z.exclusive) then
-            table.insert(list, { id = id, score = Team.bare(d, id, floor) })
+            table.insert(list, { id = id, now = Team.now(d, id), later = Team.later(d, id) })
         end
     end
     -- The free trial: he is not in the bag, but he may be used.
     if (tonumber((d.zombies or {}).PlagueKing) or 0) <= 0 and Defs.Zombies.PlagueKing and table.find(d.team or {}, "PlagueKing")
         and Shop.Has("PlagueKing") then
-        table.insert(list, { id = "PlagueKing", score = math.huge })
+        table.insert(list, { id = "PlagueKing", now = 1e9, later = 0 })
     end
-    table.sort(list, function(a, b)
-        if a.score ~= b.score then return a.score > b.score end
-        return a.id < b.id
-    end)
     return list
+end
+
+-- The team we are going to have: shards are spent on these. { [id] = true }, and the weakest of them.
+function Team.goal(d)
+    local slots, set, weakest, count = Team.slots(d), {}, math.huge, 0
+    for _, entry in ipairs(Team.best(Team.owned(d), slots, "later")) do
+        if entry.later > 0 then
+            set[entry.id] = true
+            weakest = math.min(weakest, entry.later)
+            count = count + 1
+        end
+    end
+    return set, count < slots and 0 or weakest
+end
+
+-- May a slot be used for training now? Never where a loss costs something.
+function Team.mayTrain()
+    if Team.trainOk then return Team.trainOk() end
+    return false
+end
+
+-- Who goes in: the strongest of today, and in easy places the best newcomers instead of the
+-- weakest members that will be replaced anyway.
+function Team.pick(d)
+    local slots, owned = Team.slots(d), Team.owned(d)
+    local fight, training = Team.best(owned, slots, "now"), {}
+    Team.lineup = {}
+    if not Team.mayTrain() then return fight, training end
+    local goal, inFight = Team.best(owned, slots, "later"), {}
+    local isGoal = {}
+    for _, entry in ipairs(goal) do isGoal[entry.id] = true end
+    for _, entry in ipairs(fight) do inFight[entry.id] = true end
+    table.sort(goal, function(a, b) return a.later > b.later end)
+    for _, entry in ipairs(goal) do
+        if #training >= (slots >= 6 and 2 or 1) then break end
+        if not inFight[entry.id] then
+            local out
+            for i, old in ipairs(fight) do
+                if not isGoal[old.id] and old.now < 1e9 and (not out or old.now < fight[out].now) then out = i end
+            end
+            if out and entry.later >= fight[out].later * CFG.TRAIN_GAIN then
+                fight[out] = entry
+                table.insert(training, entry.id)
+            end
+        end
+    end
+    return fight, training
 end
 
 -- One number for "how strong am I", to know when a lost country is worth a new try.
 function Team.power()
     local d = data()
     if not d then return 1 end
-    local total = 0
+    local total, best, leader = 0, 0, nil
     for _, id in pairs(d.team or {}) do
-        if type(id) == "string" then total = total + Team.score(d, id) end
+        if type(id) == "string" then
+            local score = Team.score(d, id)
+            total = total + Team.doublings(score, Team.EMPTY)
+            if score > best then best, leader = score, id end
+        end
     end
+    Team.leader = leader
     local mods = Combat.Mods or {}
-    return math.max(1, total)
+    return 2 ^ (total / 5)
         * math.sqrt((mods.damage or 1) / math.max(0.1, mods.damageTaken or 1))
         * (1 + (mods.turnBonus or 0)) * math.sqrt((mods.lifespan or 1) * (mods.infected or 1))
 end
@@ -325,12 +476,11 @@ function Team.equip()
     if not d or Team.busy then return end
     Team.busy = true
     safe("team", function()
-        local slots, ranked = Team.slots(d), Team.ranked(d)
-        local wanted, want = {}, {}
-        for i = 1, math.min(slots, #ranked) do
-            wanted[ranked[i].id] = true
-            want[i] = ranked[i]
-        end
+        local slots = Team.slots(d)
+        local want, training = Team.pick(d)
+        local wanted = {}
+        for _, entry in ipairs(want) do wanted[entry.id] = true end
+        Team.training = training
         local team, used = d.team or {}, {}
         for i = 1, slots do
             if type(team[i]) == "string" and wanted[team[i]] then used[team[i]] = true end
@@ -343,9 +493,13 @@ function Team.equip()
                 end
                 if nextSlot > slots then break end
                 local old = team[nextSlot]
-                if type(old) ~= "string" or entry.score > Team.bare(d, old) * 1.03 then
+                local trains = table.find(training, entry.id)
+                -- A trainee that stays out of a hard place is replaced even for a small difference.
+                if type(old) ~= "string" or trains or not Team.now(d, old) or entry.now > Team.now(d, old) * 1.03 then
                     Incubator.SetTeamSlot(nextSlot, entry.id)
-                    log("team slot " .. nextSlot .. ": " .. (Defs.Zombies[entry.id].name or entry.id))
+                    log(string.format("team slot %d: %s level %d%s%s", nextSlot, Defs.Zombies[entry.id].name or entry.id,
+                        Levels.Level(d, entry.id), trains and " (training)" or "",
+                        type(old) == "string" and ", out: " .. (Defs.Zombies[old] and Defs.Zombies[old].name or old) or ""))
                     task.wait(0.2)
                 end
                 nextSlot = nextSlot + 1
@@ -353,6 +507,17 @@ function Team.equip()
         end
     end)
     Team.busy = false
+end
+
+function Team.line()
+    local d, parts = data(), {}
+    for _, id in pairs(d and d.team or {}) do
+        if Defs.Zombies[id] then
+            table.insert(parts, string.format("%s L%d S%d%s", Defs.Zombies[id].name or id, Levels.Level(d, id), Growth.Strain(d, id),
+                table.find(Team.training or {}, id) and " (training)" or ""))
+        end
+    end
+    return table.concat(parts, ", ")
 end
 
 -- Gear: the game's own free EQUIP BEST, when something changed. Then the spare cheap gear is sold.
@@ -460,6 +625,10 @@ function Buy.upgrades()
             end
         end
         table.sort(list, function(a, b) return a.value > b.value end)
+        Buy.list, Buy.next = {}, nil
+        for i = 1, math.min(6, #list) do
+            Buy.list[i] = { name = Defs.Upgrades[list[i].id].name, cost = list[i].cost, level = Upgrades.Rules.Level(d, list[i].id) }
+        end
         local pick
         for _, entry in ipairs(list) do
             if entry.cost <= have then
@@ -467,10 +636,15 @@ function Buy.upgrades()
                 break
             elseif entry.cost - have <= perMinute * CFG.SAVE_MINUTES then
                 Buy.goal = Defs.Upgrades[entry.id].name .. " " .. short(entry.cost)
+                Buy.next = { name = Defs.Upgrades[entry.id].name, cost = entry.cost }
                 return -- soon enough: save for it
             end
         end
-        if not pick or not Upgrades.Buy(pick.id) then return end
+        if not pick then
+            Buy.next = Buy.list[1]
+            return
+        end
+        if not Upgrades.Buy(pick.id) then return end
         local wait = os.clock() + 5
         repeat task.wait(0.1) until Upgrades.Buying <= 0 or os.clock() > wait
         task.wait(0.15)
@@ -487,6 +661,7 @@ end
 --   SOLO   = no main online
 --==============================================================--
 
+local Lab = { hatched = 0, goal = "", why = "" }
 local Crew = { folder = "pza_crew", can = false, mine = { id = Player.UserId, name = Player.Name }, ids = {}, main = nil,
     count = 1, startedLate = workspace.DistributedGameTime }
 pcall(function()
@@ -534,20 +709,19 @@ function Crew.spareItems(d)
 end
 
 -- What the main wants: how much stronger (part of its team) one copy makes it, and how many copies.
+-- g = the next copy, f = a copy after that (only good to fuse).
 function Crew.wants(d, plainGain)
-    local total, floor = 0, Team.levelFloor(d)
-    for _, id in pairs(d.team or {}) do
-        if type(id) == "string" and Defs.Zombies[id] then total = total + Team.bare(d, id, floor) end
-    end
+    local goal = Team.goal(d)
     local list = {}
     for id in pairs(Defs.Zombies) do
         if tradeable(id) then
             local need = Crew.useful(d, id)
             local strain = Growth.Strain(d, id)
-            local score = Team.bare(d, id, floor)
-            local gain = table.find(d.team or {}, id) and Growth.FuseCost(strain)
-                and score * 0.15 / Growth.StatMult(strain) / Growth.FuseCost(strain) or plainGain(id)
-            if need > 0 and gain > 0 then list[id] = { g = gain / math.max(1, total), n = need } end
+            local copy = Lab.fuseGain(strain)
+            local gain = goal[id] and copy or plainGain(id)
+            if need > 0 and gain > 0 then
+                list[id] = { g = gain, f = math.min(copy, gain), n = need }
+            end
         end
     end
     return list
@@ -559,6 +733,19 @@ function Crew.step(d, plainGain)
     mine.at, mine.job, mine.main = os.time(), game.JobId, Set.main
     mine.countries = Rules.ClearedCount(WorldMap.Progress())
     mine.wants = Set.main and Crew.wants(d, plainGain) or nil
+    mine.p, mine.s = Earn.rate()
+    mine.p, mine.s = math.floor(mine.p), math.floor(mine.s)
+    mine.lead = Team.leader
+    mine.doing = Endless.Run and "Endless, wave " .. tostring(Endless.Run.wave) or countryName(WorldMap.Progress().currentCountry or "")
+    -- What a helper keeps ready for the main, so two helpers do not pay for the same thing.
+    mine.have = nil
+    if Crew.main and Crew.main.wants then
+        mine.have = {}
+        for id in pairs(Crew.main.wants) do
+            local count = tonumber((d.zombies or {})[id]) or 0
+            if count > 0 then mine.have[id] = count end
+        end
+    end
     mine.items = Set.main and Crew.spareItems(d) < CFG.MAIN_SPARE_ITEMS or nil
     pcall(function() writefile(Crew.folder .. "/" .. Player.UserId .. ".json", HttpService:JSONEncode(mine)) end)
     local ids, main, count = {}, nil, 1
@@ -572,6 +759,12 @@ function Crew.step(d, plainGain)
         end)
     end
     Crew.ids, Crew.main, Crew.count = ids, not Set.main and main or nil, count
+    Crew.held = {}
+    for _, other in pairs(ids) do
+        if not other.main then
+            for id, n in pairs(other.have or {}) do Crew.held[id] = (Crew.held[id] or 0) + n end
+        end
+    end
 end
 
 -- Trading needs the same server: a helper moves to the main's server, once, and plays on there.
@@ -735,7 +928,7 @@ end)
 -- EXCHANGE: sells doubles nobody in the crew can use, buys zombies that are cheaper than hatching
 --==============================================================--
 
-local Market = { view = {}, at = -1000, off = 0 }
+local Market = { view = {}, at = -1000, off = 0, dear = {} }
 
 function Market.open(d)
     return Set.exchange and ExchangeConfig and ExchangeConfig.Unlocked(d) and os.clock() >= Market.off
@@ -749,6 +942,45 @@ function Market.free(d)
     end
     return free
 end
+-- Players set the prices, so they move all day. What the cheapest seller asked in the last days, seen
+-- by all your accounts on this PC: { [key] = { { time, price }, ... } }
+local Prices = { file = "pza_prices.json", seen = {} }
+pcall(function()
+    if isfile(Prices.file) then Prices.seen = HttpService:JSONDecode(readfile(Prices.file)) end
+end)
+function Prices.note(view)
+    pcall(function() -- what the other accounts saw since then
+        if not isfile(Prices.file) then return end
+        for key, list in pairs(HttpService:JSONDecode(readfile(Prices.file))) do
+            local mine = Prices.seen[key]
+            if not mine or (list[#list] or { 0 })[1] > (mine[#mine] or { 0 })[1] then Prices.seen[key] = list end
+        end
+    end)
+    local t = os.time()
+    for key, row in pairs(view) do
+        if type(row) == "table" and row.s and (row.sn or 0) > 0 then
+            local list = Prices.seen[key] or {}
+            Prices.seen[key] = list
+            local last = list[#list]
+            if not last or t - last[1] >= 1200 then table.insert(list, { t, row.s }) end
+            while #list > 60 or list[1] and t - list[1][1] > 4 * 86400 do table.remove(list, 1) end
+        end
+    end
+    pcall(function() writefile(Prices.file, HttpService:JSONEncode(Prices.seen)) end)
+end
+
+-- The usual price: the middle of what was asked; with few notes yet, the guide of the game helps.
+function Prices.usual(entry, guide)
+    local list = {}
+    for _, row in ipairs(Prices.seen[entry.key] or {}) do table.insert(list, row[2]) end
+    local view = Market.view[entry.key]
+    if #list < 6 and (view and view.l or #list == 0) then
+        for _ = 1, 3 do table.insert(list, guide) end
+    end
+    table.sort(list)
+    return list[math.ceil(#list / 2)]
+end
+
 function Market.guide(entry)
     local view = Market.view[entry.key]
     if view and view.l and view.g then return view.g end
@@ -764,11 +996,11 @@ end
 
 -- Things nobody of us can use: { entry, n }.
 function Market.spare(d)
-    local list, main = {}, Crew.main
+    local list, main, goal = {}, Crew.main, Team.goal(d)
     for id in pairs(d.zombies or {}) do
         local base = tradeable(id) and ExchangeConfig.Get("z_" .. id)
         if base then
-            local own = math.max(Crew.useful(d, id) > 0 and table.find(d.team or {}, id) and math.huge or 0,
+            local own = math.max(Crew.useful(d, id) > 0 and (goal[id] or table.find(d.team or {}, id)) and math.huge or 0,
                 main and main.wants and main.wants[id] and math.huge or 0)
             if own == 0 then
                 for _, row in ipairs(ExchangeConfig.SellList(d, base)) do
@@ -810,6 +1042,22 @@ function Market.step()
         return
     end
     Market.view = result.market
+    Prices.note(Market.view)
+    -- Our own order that somebody undercuts: taken back, it goes up again below at the new price.
+    for i, slot in pairs(slotsOf(d)) do
+        local view = Market.view[slot.b]
+        local entry = ExchangeConfig.Get(slot.b)
+        if slot.k == "s" and slot.st ~= "opening" and slot.st ~= "closing" and (tonumber(slot.r) or 0) > 0 and slot.p and entry
+            and view and view.s and view.s < slot.p * 0.95 and view.s >= Prices.usual(entry, Market.guide(entry)) * 0.7 then
+            if ask("Exchange_Ask", "cancel", tonumber(i) or i).ok then
+                log("exchange: " .. slot.b .. " undercut, new price")
+                task.wait(1)
+                ask("Exchange_Ask", "collect")
+                task.wait(1)
+            end
+            break
+        end
+    end
     d = data()
     -- One slot stays free: to buy.
     local free = Market.free(d) - 1
@@ -819,11 +1067,13 @@ function Market.step()
         if row.n > 0 and not Market.running(d, entry.key) then
             local view, guide = Market.view[entry.key] or {}, Market.guide(entry)
             local low, high = ExchangeConfig.Range(entry, guide)
+            local usual = Prices.usual(entry, guide)
             local price
-            if view.b and view.b >= guide * CFG.SELL_NOW then
+            if view.b and view.b >= usual * CFG.SELL_NOW then
                 price = view.b -- somebody waits with the shards: sold at once
             else
-                price = math.max(guide * 0.7, math.min(guide, (view.s or math.huge) * 0.99))
+                -- Just under the cheapest seller; in a cheap hour not below 70% of the usual price.
+                price = math.max(usual * 0.7, math.min(usual * 1.1, (view.s or math.huge) * 0.99))
             end
             price = math.clamp(math.floor(price), low, high)
             local n = math.min(row.n, ExchangeConfig.MAX_QTY)
@@ -842,19 +1092,31 @@ end
 -- Zombies somebody sells right now, as offers for the shard plan.
 function Market.offers(d, gain, offers)
     if not Market.open(d) or os.clock() - Market.at > CFG.EXCHANGE_SECONDS * 2 or Market.free(d) < 1 then return end
+    Market.dear = {}
     for key, view in pairs(Market.view) do
         local entry = type(view) == "table" and view.s and (view.sn or 0) > 0 and ExchangeConfig.Get(key)
         if entry and entry.kind == "zombie" and not entry.variant and not Market.running(d, key)
-            and view.s <= Market.guide(entry) * CFG.BUY_MAX then
-            local value = gain(entry.id)
-            if value > 0 then
-                table.insert(offers, { kind = "buy", key = key, cost = view.s, value = value / view.s, name = "buy " .. entry.name })
+            then
+            local value, usual = gain(entry.id), Prices.usual(entry, Market.guide(entry))
+            if value > 0 and view.s > usual * CFG.BUY_MAX then
+                Market.dear[entry.name] = view.s / usual -- an expensive hour: it comes down again
+            elseif value > 0 then
+                table.insert(offers, { kind = "buy", key = key, cost = view.s, value = value / view.s, name = "buy " .. entry.name, id = entry.id,
+                    rarity = (Defs.Rarities[Defs.Zombies[entry.id].rarity] or {}).order })
             end
         end
     end
 end
 
 function Market.buy(offer)
+    -- The price of this second, not of two minutes ago.
+    local book = ask("Exchange_Ask", "book", offer.key)
+    local live = book.ok and type(book.view) == "table" and book.view.s
+    if live and live > offer.cost * 1.02 then
+        Market.view[offer.key] = book.view
+        return false
+    end
+    offer.cost = live or offer.cost
     local result = ask("Exchange_Ask", "place", offer.key, "b", offer.cost, 1)
     Market.view[offer.key] = nil -- next time with a fresh price
     if not result.ok then return false end
@@ -871,29 +1133,30 @@ end
 
 -- Everything that costs shards answers one question: how much stronger does the team get per shard?
 -- The best answer is paid first; a better one that is only minutes away is saved for.
-local Lab = { hatched = 0, goal = "", why = "" }
 
--- What one hatched zombie of this kind would add to the own team.
+-- One copy more, as its part of the next fusion (+15% stats).
+function Lab.fuseGain(strain)
+    local need = Growth.FuseCost(strain)
+    return need and math.log(1 + 0.15 / Growth.StatMult(strain), 2) / need or 0
+end
+
+-- What one hatched zombie of this kind would add to the team we are going to have.
 function Lab.plainGains(d)
-    local floor, slots = Team.levelFloor(d), Team.slots(d)
-    local inTeam, weakest, count = {}, math.huge, 0
-    for _, id in pairs(d.team or {}) do
-        if type(id) == "string" and Defs.Zombies[id] then
-            inTeam[id] = true
-            weakest = math.min(weakest, Team.bare(d, id, floor))
-            count = count + 1
-        end
-    end
-    if count < slots then weakest = 0 end
-    return function(id)
-        local score = Team.bare(d, id, floor)
-        if not inTeam[id] then return math.max(0, score - weakest) end
+    local goal, weakest = Team.goal(d)
+    local known = {}
+    local function gain(id)
+        local later = Team.later(d, id)
+        if not goal[id] then return math.max(0, Team.doublings(later, weakest)) end
         local strain = Growth.Strain(d, id)
         local need = Growth.FuseCost(strain)
         if not need then return 0 end -- strain V: copies are worth nothing
         local state = Growth.FuseState(d, id, math.huge)
         if state ~= "copies" then return 0 end -- enough copies for the next fusion already
-        return score * 0.15 / Growth.StatMult(strain) / need
+        return Lab.fuseGain(strain)
+    end
+    return function(id)
+        if not known[id] then known[id] = gain(id) end
+        return known[id]
     end
 end
 
@@ -901,13 +1164,13 @@ end
 function Lab.gains(d)
     local plain, main = Lab.plainGains(d), Crew.main
     if not main or not main.wants or not Set.trade then return plain end
-    local total, floor = 0, Team.levelFloor(d)
-    for _, id in pairs(d.team or {}) do
-        if type(id) == "string" and Defs.Zombies[id] then total = total + Team.bare(d, id, floor) end
-    end
     return function(id)
         local want = main.wants[id]
-        return plain(id) + (want and want.n > 0 and want.g * total * CFG.HELPER_WEIGHT or 0)
+        if not want then return plain(id) end
+        -- Copies that wait in the bags of the crew: the main gets those already.
+        local ready = (Crew.held and Crew.held[id] or 0) + (tonumber((d.zombies or {})[id]) or 0)
+        if ready >= want.n then return plain(id) end
+        return plain(id) + (ready > 0 and want.f or want.g) * CFG.HELPER_WEIGHT
     end
 end
 
@@ -959,11 +1222,39 @@ function Lab.lever(d, gain, income)
     return best
 end
 
+-- When do we go for Void, Omega, Cataclysm, Eternal? As soon as one of them is the best thing to
+-- pay for, the time it takes included. This line says how far away that is.
+function Lab.chaseLine(d, offers)
+    if not ExchangeConfig or not ExchangeConfig.Unlocked(d) then return "Chase: opens with the Exchange (10 countries)" end
+    Lab.target = nil
+    local top, from, best = offers[1], Defs.Rarities.Void.order, nil
+    for _, offer in ipairs(offers) do
+        if offer.rarity and offer.rarity >= from then
+            best = offer
+            break
+        end
+    end
+    if not best then
+        local name, times = next(Market.dear)
+        return name and string.format("Chase: %s costs %.1fx its usual price, waiting", name, times)
+            or "Chase: nobody sells a Void+ that makes the team stronger"
+    end
+    local what = string.format("%s %s, %d min", (best.name:gsub("^buy ", "")), short(best.cost), math.ceil(best.wait))
+    Lab.target = best
+    if best == top then return "Chase NOW: " .. what end
+    return string.format("Chase later: %s (%s is %.1fx better per shard)", what, top.name, top.rank / math.max(best.rank, 1e-12))
+end
+
 function Lab.market(d, income)
-    local offers, floor = {}, Team.levelFloor(d)
+    local offers, goal, spend = {}, Team.goal(d), {}
+    for id in pairs(goal) do spend[id] = true end
     for _, id in pairs(d.team or {}) do
-        if type(id) == "string" and (tonumber((d.zombies or {})[id]) or 0) > 0 and Defs.Zombies[id] then
-            local score = Team.bare(d, id, floor)
+        if type(id) == "string" then spend[id] = true end
+    end
+    for id in pairs(spend) do
+        if (tonumber((d.zombies or {})[id]) or 0) > 0 and Defs.Zombies[id] then
+            -- It fights today but will be replaced: only what is very cheap.
+            local weight = goal[id] and 1 or 0.25
             local name = Defs.Zombies[id].name or id
             -- A helper does not fuse what the main is waiting for.
             local forMain = Crew.main and Set.trade and Crew.main.wants and Crew.main.wants[id]
@@ -971,8 +1262,8 @@ function Lab.market(d, income)
                 local state, _, cost = Growth.FuseState(d, id, shards())
                 if (state == "ready" or state == "shards") and cost and cost > 0 then
                     local strain = Growth.Strain(d, id)
-                    local gain = score * 0.15 / Growth.StatMult(strain)
-                    if strain + 1 == Mutations.SLOT2_STRAIN then gain = gain + score * 0.05 end -- second mutation slot
+                    local gain = weight * Lab.fuseGain(strain) * Growth.FuseCost(strain)
+                    if strain + 1 == Mutations.SLOT2_STRAIN then gain = gain + weight * 0.07 end -- second mutation slot
                     table.insert(offers, { kind = "fuse", id = id, cost = cost, value = gain / cost, name = "fuse " .. name })
                 end
             end
@@ -980,7 +1271,7 @@ function Lab.market(d, income)
                 for slot = 1, Mutations.SlotCount(d, id) do
                     if not Mutations.Get(d, id, slot) then
                         local cost = Mutations.Cost(id)
-                        table.insert(offers, { kind = "mutate", id = id, slot = slot, cost = cost, value = score * 0.08 / cost,
+                        table.insert(offers, { kind = "mutate", id = id, slot = slot, cost = cost, value = weight * 0.11 / cost,
                             name = "mutation " .. name })
                         break
                     end
@@ -997,10 +1288,16 @@ function Lab.market(d, income)
         end
     end
     safe("exchange offers", Market.offers, d, Lab.gains(d), offers)
+    -- Something that is an hour away must be much better than what can be had now.
+    for _, offer in ipairs(offers) do
+        offer.wait = math.max(0, offer.cost - shards()) / math.max(1, income)
+        offer.rank = offer.value / (1 + offer.wait / CFG.PATIENCE)
+    end
     table.sort(offers, function(a, b)
-        if a.value ~= b.value then return a.value > b.value end
+        if a.rank ~= b.rank then return a.rank > b.rank end
         return a.name < b.name
     end)
+    Lab.offers, Lab.chase = offers, Lab.chaseLine(d, offers)
     return offers
 end
 
@@ -1052,12 +1349,12 @@ function Lab.step()
     if not d then return end
     if Set.mutate and Mutations.Unlocked(d) and Mutations.Mutagen(d) >= Mutations.MUTAGEN_COST then
         local best
-        for _, id in pairs(d.team or {}) do
-            if type(id) == "string" and (tonumber((d.zombies or {})[id]) or 0) > 0 then
+        for id in pairs((Team.goal(d))) do
+            if (tonumber((d.zombies or {})[id]) or 0) > 0 then
                 for slot = 1, Mutations.SlotCount(d, id) do
                     local def = Mutations.Get(d, id, slot)
                     if not def or Mutations.Grades[def.grade].order < 4 then
-                        local value = Team.bare(d, id) * (def and 1 or 1.5)
+                        local value = Team.later(d, id) * (def and 1 or 1.5)
                         if not best or value > best.value then best = { id = id, slot = slot, value = value } end
                     end
                 end
@@ -1069,7 +1366,7 @@ function Lab.step()
         d = data()
         if not d or not alive() or Trade.busy then return end
         local _, income = Earn.rate()
-        Lab.goal = ""
+        Lab.goal, Lab.saving = "", nil
         local done, saving = false, 0
         for _, offer in ipairs(Lab.market(d, income)) do
             if offer.kind == "hatch" then
@@ -1082,9 +1379,13 @@ function Lab.step()
                 else
                     done = Lab.mutate(offer.id, offer.slot, "shards")
                 end
-            elseif saving == 0 and offer.cost - shards() <= income * CFG.SAVE_MINUTES then
-                saving = offer.cost
-                Lab.goal = offer.name .. " " .. short(offer.cost)
+            elseif saving == 0 and offer.wait <= CFG.CHASE_MINUTES then
+                saving, Lab.saving = offer.cost, offer
+                Lab.goal = string.format("%s %s (%d min)", offer.name, short(offer.cost), math.ceil(offer.wait))
+                if Lab.told ~= offer.name then
+                    Lab.told = offer.name
+                    log("saving for " .. Lab.goal)
+                end
             end
             if done then break end
         end
@@ -1424,6 +1725,9 @@ function Route.take(plan)
         Route.endless, Route.endlessAt = math.max(Route.endless or 0, Team.power()), os.clock()
         Crew.mine.week = plan.week or Crew.mine.week
     end
+    if plan.country and not plan.farm then
+        plan.relative = Route.relative(plan)
+    end
     if plan.country then
         log((plan.farm and "farm " or "push ") .. countryName(plan.country) .. (plan.night and " (Nightmare)" or ""))
     else
@@ -1434,8 +1738,8 @@ end
 -- Goes to the plan now (not through the game's countdown after a beaten country).
 function Route.go()
     local plan = Route.plan
-    if not plan or Route.busy then return end
-    Route.busy = true
+    if not plan or Route.busy and os.clock() - Route.busyAt < 40 then return end
+    Route.busy, Route.busyAt = true, os.clock()
     safe("travel", function()
         if plan.farm == "endless" then
             local ok, why = Endless.Play()
@@ -1453,6 +1757,19 @@ function Route.go()
         end
     end)
     Route.busy = false
+end
+
+-- Training is for places where a weaker slot costs nothing: farm rounds (not a record run), and new
+-- countries clearly easier than one we already beat without a loss.
+function Route.relative(plan)
+    local progress = WorldMap.Progress()
+    return Route.hard(progress, plan.kind, plan.country) / Team.power()
+end
+function Team.trainOk()
+    local plan = Route.plan
+    if not plan or os.clock() < (Team.restUntil or 0) or Route.losses > 0 then return false end
+    if plan.farm then return not plan.record end
+    return Route.proven ~= nil and Route.relative(plan) <= Route.proven * 0.75
 end
 
 -- After a beaten country the game travels by itself: these two tell it where to.
@@ -1481,6 +1798,7 @@ end
 -- Fired by the game before its countdown starts, so the new plan is ready in time.
 link(WorldMap.CountryCleared, function(country, _, night)
     if not alive() then return end
+    Session.won = Session.won + 1
     safe("cleared", function()
         log("beaten: " .. countryName(country) .. (night and " (Nightmare)" or ""))
         if not Set.run or not Set.route then return end
@@ -1488,6 +1806,9 @@ link(WorldMap.CountryCleared, function(country, _, night)
         if plan and plan.farm then
             Route.settle()
         else
+            if plan and plan.country == country and plan.relative and Route.losses == 0 then
+                Route.proven = math.max(Route.proven or 0, plan.relative)
+            end
             Route.stuck[kindOf(country, night == true)] = nil
             Route.drop = math.max(0, Route.drop - 1)
         end
@@ -1504,14 +1825,19 @@ end)
 
 link(WorldMap.WipedOut, function(country, _, wave)
     if not alive() then return end
+    Session.lost = Session.lost + 1
     safe("lost", function()
         if not Set.run or not Set.route then return end
         Route.losses = Route.losses + 1
+        -- Only the strongest team now, right away for the next try.
+        Team.restUntil = os.clock() + CFG.REST_MINUTES * 60
+        if Route.plan and Route.plan.relative then Route.proven = math.min(Route.proven or math.huge, Route.plan.relative * 0.9) end
         local progress = WorldMap.Progress()
         local night = Rules.InNightmare(progress, country)
         local limit = night and CFG.LOSSES_NIGHT
             or (Rules.LossHelpOpen(progress, country) and CFG.LOSSES_HELPED or CFG.LOSSES)
-        log(string.format("lost %s wave %s (%d/%d)", countryName(country), tostring(wave), Route.losses, limit))
+        log(string.format("lost %s%s wave %s (%d/%d), humans left %s, team %s", countryName(country), night and " (Nightmare)" or "",
+            tostring(wave), Route.losses, limit, tostring(State.Get("humansLeft")), Team.line()))
         if Route.losses < limit then return end
         Route.leave(country, night)
     end)
@@ -1564,7 +1890,35 @@ function Skip.tune(on)
     end
 end
 
+-- FREE TRIAL (when a trial ends) and FREE REWARD open by themselves, and while a window is open the
+-- game does not restart Endless. Closed at once; a window you opened yourself stays until nobody
+-- has touched anything for 30 seconds.
+local touchedAt = -100
+link(UIS.InputBegan, function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.Keyboard then touchedAt = os.clock() end
+end)
+function Skip.panel()
+    local panels = PixelUI.Panels
+    local open = panels and panels.Current
+    if not alive() or not Set.skip or not Set.run or not open then return end
+    if open == "WorldMap" and WorldMap.Picking() then return end
+    local idle = os.clock() - touchedAt
+    if idle > 30 or idle > 1.5 and (open == "Trial" or open == "Social") and Skip.opened ~= "hand" then
+        panels.Close()
+        log("closed the window " .. tostring(open))
+    end
+end
+safe("panel events", function()
+    link(PixelUI.Panels.Changed, function(open)
+        if not alive() then return end
+        Skip.opened = open and os.clock() - touchedAt <= 1.5 and "hand" or "game"
+        if open then task.delay(0.4, function() guard("panel", Skip.panel) end) end
+    end)
+end)
+
 function Skip.step()
+    Skip.panel()
     local gui = Player:FindFirstChild("PlayerGui")
     local function shown(name)
         local screen = gui and gui:FindFirstChild(name)
@@ -1639,6 +1993,12 @@ function Battle.step()
     end
     local speed = Shop.Has("Speed3x") and 3 or 2 -- 3x only with the pass or the free trial
     if State.Get("speed") ~= speed then Game.SetSpeed(speed) end
+
+    -- The most humans this wave had, for the window.
+    local humans = tonumber(State.Get("humansLeft")) or 0
+    local scene = tostring(State.Get("sceneId")) .. tostring(Endless.Run and Endless.Run.wave)
+    if scene ~= Battle.scene or Combat.Round.Phase ~= "playing" then Battle.scene, Battle.most = scene, humans end
+    Battle.most = math.max(Battle.most or 0, humans)
 
     local run = Endless.Run
     if run then
@@ -1738,7 +2098,8 @@ link(GuiService.ErrorMessageChanged, function(text)
 end)
 
 --==============================================================--
--- WINDOW
+-- WINDOW: a control room for the outbreak. Pictures and colors come from the game itself.
+-- One thread writes it (see LOOPS); only the page that is open is drawn.
 --==============================================================--
 
 local Gui = Instance.new("ScreenGui")
@@ -1750,8 +2111,16 @@ if not pcall(function() Gui.Parent = type(gethui) == "function" and gethui() or 
     Gui.Parent = Player:WaitForChild("PlayerGui")
 end
 
-local DARK, ROW, GREEN, GREY = Color3.fromRGB(20, 22, 28), Color3.fromRGB(32, 35, 44), Color3.fromRGB(104, 196, 72),
-    Color3.fromRGB(84, 88, 102)
+local rgb = Color3.fromRGB
+local C = {
+    ink = rgb(27, 20, 48), deep = rgb(19, 13, 36), panel = rgb(40, 31, 70), raised = rgb(58, 46, 98), line = rgb(84, 68, 136),
+    bone = rgb(245, 238, 222), ash = rgb(172, 161, 206), toxic = rgb(150, 224, 78), amber = rgb(250, 188, 70),
+    blood = rgb(238, 84, 88), sky = rgb(104, 200, 255), sea = rgb(22, 17, 44), land = rgb(50, 41, 84), open = rgb(92, 78, 146),
+}
+local ICON = PixelUI.Theme and type(PixelUI.Theme.IconImages) == "table" and PixelUI.Theme.IconImages or {}
+local WIDTH, HEIGHT, NAV = 860, 562, 134
+local BODY_W, BODY_H = WIDTH - NAV - 28, HEIGHT - 56 - 14
+
 local function make(class, parent, props)
     local object = Instance.new(class)
     for key, value in pairs(props) do object[key] = value end
@@ -1759,82 +2128,691 @@ local function make(class, parent, props)
     return object
 end
 local function round(object, px) make("UICorner", object, { CornerRadius = UDim.new(0, px) }) end
-local function label(parent, props)
-    local base = { BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = Color3.fromRGB(226, 230, 238),
-        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "" }
-    for key, value in pairs(props) do base[key] = value end
-    return make("TextLabel", parent, base)
+local function box(parent, x, y, w, h, color, radius)
+    local frame = make("Frame", parent, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BorderSizePixel = 0,
+        BackgroundColor3 = color or C.panel, BackgroundTransparency = color and 0 or 1 })
+    if radius then round(frame, radius) end
+    return frame
 end
-
-local Main = make("Frame", Gui, { Size = UDim2.fromOffset(360, 440), Position = UDim2.new(0, 90, 0.5, -200),
-    BackgroundColor3 = DARK, BorderSizePixel = 0, Active = true, ClipsDescendants = true })
-round(Main, 8)
-make("UISizeConstraint", Main, { MaxSize = Vector2.new(360, 440) })
-local Header = make("Frame", Main, { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Active = true })
-label(Header, { Text = "Zombie Apocalypse " .. VERSION, Font = Enum.Font.GothamBold, TextSize = 14,
-    Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(12, 0) })
-local function headerButton(text, x)
-    return make("TextButton", Header, { Text = text, Size = UDim2.fromOffset(30, 26), Position = UDim2.new(1, x, 0, 5),
-        BackgroundColor3 = ROW, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.new(1, 1, 1) })
+-- opts: bold, right, center, wrap, color
+local function text(parent, x, y, w, h, size, opts)
+    opts = opts or {}
+    return make("TextLabel", parent, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1,
+        Font = opts.bold and Enum.Font.GothamBold or Enum.Font.GothamMedium, TextSize = size, TextColor3 = opts.color or C.bone,
+        TextXAlignment = opts.right and Enum.TextXAlignment.Right or opts.center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+        TextYAlignment = opts.wrap and not opts.middle and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center, TextWrapped = opts.wrap == true,
+        TextTruncate = Enum.TextTruncate.AtEnd, Text = opts.text or "" })
 end
-local FoldButton, CloseButton = headerButton("-", -72), headerButton("X", -36)
-round(FoldButton, 6)
-round(CloseButton, 6)
-
-local Info = {}
-for i, key in ipairs({ "head", "phase", "plan", "luck", "earn", "crew", "last" }) do
-    Info[key] = label(Main, { Size = UDim2.new(1, -24, 0, 18), Position = UDim2.fromOffset(12, 36 + (i - 1) * 18),
-        TextSize = 12, TextColor3 = i == 1 and Color3.fromRGB(170, 255, 110) or Color3.fromRGB(190, 196, 208) })
+local function picture(parent, x, y, size, image)
+    return make("ImageLabel", parent, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1,
+        ScaleType = Enum.ScaleType.Fit, ResampleMode = Enum.ResamplerMode.Pixelated, Image = image or "" })
 end
-
-local List = make("ScrollingFrame", Main, { Size = UDim2.new(1, -16, 1, -176), Position = UDim2.fromOffset(8, 168),
-    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y })
-make("UIListLayout", List, { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder })
-
-for i, row in ipairs(SWITCHES) do
-    local key = row[1]
-    local line = make("TextButton", List, { Size = UDim2.new(1, -8, 0, 30), LayoutOrder = i, BackgroundColor3 = ROW,
-        BorderSizePixel = 0, AutoButtonColor = false, Text = "" })
-    round(line, 6)
-    label(line, { Text = row[2], Size = UDim2.new(0.5, -10, 1, 0), Position = UDim2.fromOffset(10, 0) })
-    label(line, { Text = row[3], TextSize = 11, TextColor3 = Color3.fromRGB(140, 146, 160),
-        Size = UDim2.new(0.5, -56, 1, 0), Position = UDim2.new(0.5, 0, 0, 0) })
-    local mark = make("TextLabel", line, { Size = UDim2.fromOffset(42, 20), Position = UDim2.new(1, -48, 0.5, -10),
-        BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Color3.new(1, 1, 1) })
-    round(mark, 5)
-    local function show()
-        mark.Text = Set[key] and "ON" or "OFF"
-        mark.BackgroundColor3 = Set[key] and GREEN or GREY
+-- A bar with a pale part behind it: where it is now, where it will be.
+local function meter(parent, x, y, w, h, color)
+    local back = box(parent, x, y, w, h, C.deep, math.floor(h / 2))
+    local ghost = box(back, 0, 0, w, h, color, math.floor(h / 2))
+    ghost.BackgroundTransparency = 0.68
+    local fill = box(back, 0, 0, w, h, color, math.floor(h / 2))
+    return function(part, later, newColor)
+        part = math.clamp(part == part and part or 0, 0, 1)
+        later = math.clamp(later and later == later and later or 0, 0, 1)
+        fill.Size, ghost.Size = UDim2.new(part, 0, 1, 0), UDim2.new(math.max(part, later), 0, 1, 0)
+        fill.Visible, ghost.Visible = part > 0.004, later > part
+        if newColor then fill.BackgroundColor3, ghost.BackgroundColor3 = newColor, newColor end
     end
-    show()
-    line.Activated:Connect(function()
-        Set[key] = not Set[key]
-        show()
-        saveSettings()
-        log(row[2] .. (Set[key] and " ON" or " OFF"))
-        if key == "skip" then Skip.tune(Set.skip) end
-        if key == "main" then Crew.at = nil end
-        if key == "run" then
-            if not Set.run then
-                State.Set("autoBattle", false)
-                State.Set("autoPlace", false)
-            end
-        end
+end
+-- The five strains of a zombie as five squares.
+local function pips(parent, x, y, size)
+    local list = {}
+    for i = 1, 5 do list[i] = box(parent, x + (i - 1) * (size + 2), y, size, size, C.raised, 1) end
+    return function(strain)
+        for i = 1, 5 do list[i].BackgroundColor3 = i <= strain and C.amber or C.raised end
+    end
+end
+local function button(parent, x, y, w, h, label, color, fn)
+    local object = make("TextButton", parent, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BorderSizePixel = 0,
+        BackgroundColor3 = color, AutoButtonColor = true, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.bone, Text = label })
+    round(object, 7)
+    object.Activated:Connect(fn)
+    return object
+end
+local function tween(object, seconds, props)
+    pcall(function()
+        game:GetService("TweenService"):Create(object, TweenInfo.new(seconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
     end)
 end
 
-local folded = false
-FoldButton.Activated:Connect(function()
+local function zombieImage(id)
+    local z = Defs.Zombies[id or ""]
+    return z and type(z.icon) == "string" and z.icon or ICON.zombie or ""
+end
+local function zombieName(id) return Defs.Zombies[id or ""] and Defs.Zombies[id].name or tostring(id) end
+local function rarityColor(id)
+    local z = Defs.Zombies[id or ""]
+    local rarity = z and Defs.Rarities[z.rarity or ""]
+    return rarity and typeof(rarity.color) == "Color3" and rarity.color or C.ash
+end
+local function ago(seconds)
+    seconds = math.max(0, math.floor(seconds))
+    if seconds < 60 then return seconds .. " s" end
+    if seconds < 3600 then return seconds // 60 .. " min" end
+    return string.format("%d h %d min", seconds // 3600, seconds // 60 % 60)
+end
+
+local function waitText(minutes) return ago(math.ceil(minutes) * 60) end
+-- "hatch MUTANT" reads as "Hatch, mutant lever"
+local function title(name)
+    local lever = name:match("^hatch (.+)$")
+    if lever then return "Hatch, " .. lever:lower() .. " lever" end
+    return name:sub(1, 1):upper() .. name:sub(2)
+end
+
+local Main = make("Frame", Gui, { Size = UDim2.fromOffset(WIDTH, HEIGHT), Position = UDim2.fromScale(0.5, 0.5),
+    AnchorPoint = Vector2.new(0.5, 0), BackgroundColor3 = C.ink, BorderSizePixel = 0, Active = true, ClipsDescendants = true })
+round(Main, 12)
+make("UIStroke", Main, { Color = C.line, Thickness = 1.5 })
+local Zoom = make("UIScale", Main, { Scale = 1 })
+local Head = make("Frame", Main, { Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C.deep, BorderSizePixel = 0, Active = true })
+local face = box(Head, 12, 8, 40, 40, C.panel, 8)
+local facePicture = picture(face, 3, 3, 34, ICON.zombie)
+local headTitle = text(Head, 62, 9, 400, 20, 16, { bold = true, text = "Outbreak autopilot" })
+local headLine = text(Head, 62, 29, WIDTH - 300, 17, 12, { color = C.ash })
+local runButton, foldButton, Body, Nav
+local Pages, Tabs, current, folded = {}, {}, "Overview", false
+
+local function zoomNow()
+    local size = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+    return math.clamp(math.min(size.X * 0.94 / WIDTH, size.Y * 0.9 / HEIGHT), 0.45, 1)
+end
+
+local function showRun()
+    runButton.Text = Set.run and "Pause" or "Start"
+    runButton.BackgroundColor3 = Set.run and C.raised or C.toxic
+    runButton.TextColor3 = Set.run and C.bone or C.deep
+end
+local switchShows = {}
+local function setSwitch(key, value)
+    Set[key] = value
+    saveSettings()
+    for _, row in ipairs(SWITCHES) do
+        if row[1] == key then log(row[2] .. (value and " ON" or " OFF")) end
+    end
+    if key == "skip" then Skip.tune(value) end
+    if key == "main" then Crew.at = nil end
+    if key == "run" then
+        if not value then
+            State.Set("autoBattle", false)
+            State.Set("autoPlace", false)
+        end
+        showRun()
+    end
+    if switchShows[key] then switchShows[key]() end
+end
+runButton = button(Head, WIDTH - 202, 12, 92, 32, "Pause", C.raised, function() setSwitch("run", not Set.run) end)
+foldButton = button(Head, WIDTH - 102, 12, 42, 32, "–", C.raised, function()
     folded = not folded
-    FoldButton.Text = folded and "+" or "-"
-    List.Visible = not folded
-    Main.Size = UDim2.fromOffset(360, folded and 168 or 440)
+    foldButton.Text = folded and "+" or "–"
+    Body.Visible, Nav.Visible = not folded, not folded
+    tween(Main, 0.16, { Size = UDim2.fromOffset(folded and 540 or WIDTH, folded and 56 or HEIGHT) })
 end)
+local closeButton = button(Head, WIDTH - 54, 12, 42, 32, "×", C.raised, function() ENV.PZA_STOP() end)
+for object, x in pairs({ [runButton] = -202, [foldButton] = -102, [closeButton] = -54 }) do object.Position = UDim2.new(1, x, 0, 12) end
+showRun()
+
+Nav = box(Main, 0, 56, NAV, HEIGHT - 56, C.deep)
+Body = box(Main, NAV + 14, 70, BODY_W, BODY_H)
+local function open(name)
+    current = name
+    for key, page in pairs(Pages) do page.frame.Visible = key == name end
+    for key, tab in pairs(Tabs) do
+        tab.button.BackgroundColor3 = key == name and C.panel or C.deep
+        tab.button.TextColor3 = key == name and C.bone or C.ash
+        tab.mark.Visible = key == name
+    end
+    if Pages[name] and Pages[name].draw then pcall(Pages[name].draw) end
+end
+-- draw() is called once a second while the page is open.
+local function page(name, scroll)
+    local frame
+    if scroll then
+        frame = make("ScrollingFrame", Body, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+            ScrollBarThickness = 5, ScrollBarImageColor3 = C.line, CanvasSize = UDim2.new(), Visible = false,
+            ScrollingDirection = Enum.ScrollingDirection.Y })
+    else
+        frame = make("Frame", Body, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false })
+    end
+    Pages[name] = { frame = frame }
+    local index = 0
+    for _ in pairs(Tabs) do index = index + 1 end
+    local tab = make("TextButton", Nav, { Position = UDim2.fromOffset(10, 12 + index * 42), Size = UDim2.fromOffset(NAV - 20, 36),
+        BorderSizePixel = 0, AutoButtonColor = false, BackgroundColor3 = C.deep, Font = Enum.Font.GothamMedium, TextSize = 14,
+        TextColor3 = C.ash, TextXAlignment = Enum.TextXAlignment.Left, Text = "     " .. name })
+    round(tab, 7)
+    local mark = box(tab, 5, 9, 4, 18, C.amber, 2)
+    Tabs[name] = { button = tab, mark = mark }
+    tab.Activated:Connect(function() open(name) end)
+    return Pages[name], frame
+end
+-- Rows that are made once and filled again and again.
+local function rows(build)
+    local list = {}
+    return function(count, fill)
+        for i = 1, math.max(count, #list) do
+            if i <= count and not list[i] then list[i] = build(i) end
+            list[i].frame.Visible = i <= count
+            if i <= count then fill(i, list[i]) end
+        end
+    end
+end
+
+----------------------------------------------------------------- overview
+-- The world of the game itself (WorldMap.MapData: a grid of 512 x 280 country numbers), three grid
+-- squares to one small square here. Every run of the same country is one frame, so a country is colored at once.
+local Atlas = { parts = {}, center = {}, names = {} }
+function Atlas.build(parent, x, y, px, top, bottom)
+    local folder = RS:WaitForChild("WorldMap")
+    local map, art = require(folder:WaitForChild("MapData", 5)), nil
+    pcall(function() art = require(folder:WaitForChild("Art", 5)) end)
+    local pictures = art and art.Countries or {}
+    local idOf = {}
+    for _, id in ipairs(Rules.Ids()) do
+        local known = Defs.Countries[id]
+        if known then idOf[pictures[id] and pictures[id].mapName or known.name or id] = id end
+        local middle = pictures[id] and pictures[id].center
+        if middle and art.World then
+            Atlas.center[id] = Vector2.new(x + middle[1] / art.World.w * map.W / 3 * px, y + (middle[2] / art.World.h * map.H / 3 - top) * px)
+        end
+    end
+    local cells, at = {}, 0
+    for code, count in map.grid:gmatch("(%u%u)([%l%d]+)") do
+        local number, n = (code:byte(1) - 65) * 26 + code:byte(2) - 65, tonumber(count, 36)
+        if number > 0 then
+            for i = at, at + n - 1 do cells[i] = number end
+        end
+        at = at + n
+    end
+    local wide = map.W // 3
+    for row = top, bottom do
+        local from, last = 0, nil
+        for column = 0, wide do
+            local number = column < wide and cells[(row * 3 + 1) * map.W + column * 3 + 1] or nil
+            local id = number and (idOf[map.names[number]] or "other") or nil
+            if id ~= last then
+                if last then
+                    local part = make("Frame", parent, { Position = UDim2.fromOffset(x + from * px, y + (row - top) * px),
+                        Size = UDim2.fromOffset((column - from) * px, px), BorderSizePixel = 0, BackgroundColor3 = last == "other" and C.land or C.open })
+                    if last ~= "other" then
+                        Atlas.parts[last] = Atlas.parts[last] or {}
+                        table.insert(Atlas.parts[last], part)
+                    end
+                end
+                from, last = column, id
+            end
+        end
+    end
+end
+local shown = {}
+function Atlas.color(id, color)
+    if shown[id] == color then return end
+    shown[id] = color
+    for _, part in ipairs(Atlas.parts[id] or {}) do part.BackgroundColor3 = color end
+end
+
+do
+    local p, f = page("Overview")
+    local MAP_H = 246
+    local world = box(f, 0, 0, BODY_W, MAP_H, C.sea, 10)
+    world.ClipsDescendants = true
+    local mapped, problem = pcall(Atlas.build, world, 4, 2, 3, 8, 88)
+    if not mapped then log("map: " .. tostring(problem)) end
+    local ids = {}
+    for _, id in ipairs(Rules.Ids()) do
+        if not (Rules.IsSpace and Rules.IsSpace(id)) then table.insert(ids, id) end
+    end
+    -- The ring around the country that is played now.
+    local ring = box(world, 0, 0, 16, 16, nil)
+    ring.AnchorPoint, ring.ZIndex, ring.Visible = Vector2.new(0.5, 0.5), 5, false
+    make("UICorner", ring, { CornerRadius = UDim.new(0, 30) })
+    make("UIStroke", ring, { Color = C.amber, Thickness = 2 })
+    -- What the colors mean, with the numbers, in the empty ocean.
+    local legend = {}
+    for i, color in ipairs({ C.toxic, C.blood, C.open }) do
+        box(world, 14, 172 + (i - 1) * 21, 10, 10, color, 2)
+        legend[i] = text(world, 30, 168 + (i - 1) * 21, 110, 18, 12)
+    end
+
+    local x, w = 524, BODY_W - 524 - 14
+    local place = text(world, x, 12, w, 24, 19, { bold = true })
+    place.TextScaled = true
+    make("UITextSizeConstraint", place, { MaxTextSize = 19, MinTextSize = 11 })
+    local wave = text(world, x, 37, w, 16, 12)
+    local why = text(world, x, 54, w, 32, 12, { color = C.ash, wrap = true })
+    local humans = text(world, x, 90, w, 16, 12)
+    local turned = meter(world, x, 110, w, 12, C.toxic)
+    picture(world, x, 140, 36, ICON.coin)
+    local coins = text(world, x + 44, 138, w - 44, 22, 19, { bold = true })
+    local coinRate = text(world, x + 44, 160, w - 44, 16, 12, { color = C.ash })
+    picture(world, x, 191, 36, ICON.shard)
+    local gems = text(world, x + 44, 189, w - 44, 22, 19, { bold = true })
+    local gemRate = text(world, x + 44, 211, w - 44, 16, 12, { color = C.ash })
+
+    local tiles, wide = {}, (BODY_W + 7) / 8
+    for i = 1, 8 do
+        local tw = math.floor(wide - 7)
+        local tile = box(f, math.floor((i - 1) * wide), MAP_H + 10, tw, 112, C.panel, 8)
+        local image = picture(tile, (tw - 58) // 2, 5, 58)
+        local level = text(tile, 4, 66, tw - 8, 16, 12, { bold = true, center = true })
+        local strain = pips(tile, (tw - 43) // 2, 87, 7)
+        local edge = box(tile, 10, 102, tw - 20, 3, C.ash, 1)
+        tiles[i] = { image = image, level = level, strain = strain, edge = edge, frame = tile }
+    end
+
+    local goals, third = {}, (BODY_W + 10) / 3
+    for i, label in ipairs({ "Next upgrade", "Next for shards", "Long-term chase" }) do
+        local cw = math.floor(third - 10)
+        local card = box(f, math.floor((i - 1) * third), MAP_H + 132, cw, 60, C.panel, 8)
+        text(card, 12, 6, cw - 90, 15, 11, { color = C.ash, text = label })
+        goals[i] = { name = text(card, 12, 21, cw - 24, 18, 13, { bold = true }), cost = text(card, cw - 92, 6, 80, 15, 11, { right = true }),
+            bar = meter(card, 12, 45, cw - 24, 7, i == 1 and C.amber or i == 2 and C.toxic or C.sky) }
+    end
+    local lines = {}
+    for i = 1, 2 do lines[i] = text(f, 2, MAP_H + 200 + (i - 1) * 18, BODY_W - 4, 16, 12, { color = i == 1 and C.bone or C.ash }) end
+
+    function p.draw()
+        local d = data()
+        if not d then return end
+        local progress, run, plan = WorldMap.Progress(), Endless.Run, Route.plan
+        local country = progress.currentCountry or ""
+        local night = not run and Rules.InNightmare(progress, country)
+        place.Text = run and "Endless" or country == "" and "First lab wave" or countryName(country)
+        place.TextColor3 = night and C.blood or C.bone
+        wave.Text = run and string.format("Wave %s, best %s", tostring(run.wave), tostring(d.endless and d.endless.best or 0))
+            or string.format("%s %d of %d", night and "Nightmare, wave" or "Wave", progress.sceneIndex or 1, math.max(1, #Rules.SceneList(country, progress)))
+        why.Text = not Set.run and "Paused. Press Start to go on."
+            or (plan and (plan.record and "Playing for a new record" or plan.farm and "Earning until the team is stronger"
+                or "Taking a new country") or "Starting") .. (Route.losses > 0 and string.format(", lost %d here", Route.losses) or "")
+        local left, horde = tonumber(State.Get("humansLeft")) or 0, tonumber(State.Get("infected")) or 0
+        local all = math.max(Battle.most or 0, left)
+        humans.Text = all > 0 and string.format("%d humans left, horde %d", left, horde) or "Waiting for the next wave"
+        turned(all > 0 and 1 - left / all or 0, 0, night and C.blood or C.toxic)
+        local perPoint, perShard = Earn.rate()
+        coins.Text, gems.Text = short(points()), short(shards())
+        coinRate.Text, gemRate.Text = short(perPoint) .. " a minute", short(perShard) .. " a minute"
+
+        local count = { 0, 0, 0 }
+        for _, id in ipairs(ids) do
+            local state = Rules.IsNightmareCleared(progress, id) and 2 or Rules.IsCleared(progress, id) and 1 or 3
+            count[state] = count[state] + 1
+            Atlas.color(id, id == country and not run and C.amber or state == 2 and C.blood or state == 1 and C.toxic or C.open)
+        end
+        legend[1].Text, legend[2].Text, legend[3].Text = count[1] .. " infected", count[2] .. " in Nightmare", count[3] .. " still clean"
+        local middle = not run and Atlas.center[country]
+        ring.Visible = middle ~= nil and middle ~= false
+        if middle then
+            ring.Position, ring.Size = UDim2.fromOffset(middle.X, middle.Y), UDim2.fromOffset(6, 6)
+            tween(ring, 0.8, { Size = UDim2.fromOffset(26, 26) })
+        end
+
+        local slots, team = Team.slots(d), d.team or {}
+        for i, tile in ipairs(tiles) do
+            local id = team[i]
+            local known = type(id) == "string" and Defs.Zombies[id] ~= nil
+            tile.frame.BackgroundTransparency = i <= slots and 0 or 0.65
+            tile.image.Image = known and zombieImage(id) or i > slots and ICON.lock or ""
+            tile.image.ImageTransparency = known and 0 or 0.6
+            tile.edge.BackgroundColor3 = known and rarityColor(id) or C.raised
+            tile.strain(known and Growth.Strain(d, id) or 0)
+            local trains = known and table.find(Team.training or {}, id)
+            tile.level.Text = known and (trains and "Trains " or "Level ") .. Levels.Level(d, id) or i <= slots and "Empty" or "Locked"
+            tile.level.TextColor3 = trains and C.amber or known and C.bone or C.ash
+        end
+
+        local function goal(i, name, cost, have, rate)
+            goals[i].name.Text = name
+            goals[i].cost.Text = cost and short(cost) or ""
+            goals[i].bar(cost and have / cost or 0, cost and (have + rate * 10) / cost or 0)
+        end
+        local up = Buy.next
+        goal(1, up and up.name or "All affordable ones bought", up and up.cost, points(), perPoint)
+        local offer = Lab.saving or Lab.offers and Lab.offers[1]
+        goal(2, offer and title(offer.name) or "Nothing to buy yet", offer and offer.cost, shards(), perShard)
+        local chase = Lab.target
+        goal(3, chase and chase.name:gsub("^buy ", "") .. (chase.wait > 0 and ", in " .. waitText(chase.wait) or ", now")
+            or "Nothing within reach yet", chase and chase.cost, shards(), perShard)
+        for i, line in ipairs(lines) do line.Text = Log.lines[#Log.lines - i + 1] or "" end
+        facePicture.Image = zombieImage(Team.leader)
+    end
+end
+
+----------------------------------------------------------------- team
+do
+    local p, f = page("Team", true)
+    local note = text(f, 2, 0, BODY_W - 20, 18, 12, { color = C.ash })
+    local bench = text(f, 2, 0, 400, 20, 14, { bold = true, text = "On the bench" })
+    local fill = rows(function()
+        local row = box(f, 0, 0, BODY_W - 12, 54, C.panel, 9)
+        return { frame = row, image = picture(row, 8, 6, 42), name = text(row, 60, 8, 180, 18, 14, { bold = true }),
+            what = text(row, 60, 28, 200, 16, 11, { color = C.ash }), level = text(row, 268, 8, 90, 16, 12), xp = meter(row, 268, 30, 84, 8, C.sky),
+            strain = pips(row, 372, 23, 8), now = text(row, 440, 7, 130, 16, 12, { bold = true }), bar = meter(row, 440, 30, 120, 8, C.toxic),
+            state = text(row, 572, 6, BODY_W - 12 - 584, 42, 11, { right = true, wrap = true, middle = true, color = C.ash }) }
+    end)
+    function p.draw()
+        local d = data()
+        if not d then return end
+        local list, inTeam, most = {}, {}, 1
+        for _, id in pairs(d.team or {}) do
+            if type(id) == "string" and Defs.Zombies[id] then
+                inTeam[id] = true
+                table.insert(list, { id = id, now = Team.now(d, id), later = Team.later(d, id) })
+            end
+        end
+        table.sort(list, function(a, b) return a.now > b.now end)
+        local size, rest = #list, {}
+        for _, entry in ipairs(Team.owned(d)) do
+            if not inTeam[entry.id] then table.insert(rest, entry) end
+        end
+        table.sort(rest, function(a, b) return a.later > b.later end)
+        for i = 1, math.min(8, #rest) do table.insert(list, rest[i]) end
+        for _, entry in ipairs(list) do most = math.max(most, entry.later < 1e8 and entry.later or 0) end
+        local goal = Team.goal(d)
+        note.Text = "Strength counts stats, level, strain and what the ability really does in a fight. Pale: after training."
+        bench.Position = UDim2.fromOffset(2, 28 + size * 60)
+        fill(#list, function(i, row)
+            local entry = list[i]
+            local id, z = entry.id, Defs.Zombies[entry.id]
+            row.frame.Position = UDim2.fromOffset(0, 24 + (i - 1) * 60 + (i > size and 30 or 0))
+            row.image.Image, row.name.Text, row.name.TextColor3 = zombieImage(id), z.name or id, rarityColor(id)
+            row.what.Text = tostring(z.rarity) .. ", " .. (tostring(z.desc or ""):match("^([^:]+):") or "no ability")
+            local level, have, need = Levels.FromXp(Levels.Xp(d, id))
+            row.level.Text = "Level " .. level
+            row.xp((tonumber(need) or 0) > 0 and have / need or 1)
+            row.strain(Growth.Strain(d, id))
+            row.now.Text = "Strength " .. math.floor(math.min(entry.now, 99999))
+            row.bar((entry.now / most) ^ 0.5, (entry.later / most) ^ 0.5)
+            local trains = table.find(Team.training or {}, id)
+            row.state.Text = i <= size and (trains and "Training in easy waves" or goal[id] and "Fights, stays" or "Fights until a better one is ready")
+                or goal[id] and "Next to be trained" or "Not needed"
+            row.state.TextColor3 = trains and C.amber or (i <= size or goal[id]) and C.toxic or C.ash
+        end)
+        f.CanvasSize = UDim2.fromOffset(0, 30 + #list * 60 + 30)
+    end
+end
+
+----------------------------------------------------------------- spending
+do
+    local p, f = page("Spending", true)
+    local luck = box(f, 0, 0, BODY_W - 12, 62, C.panel, 9)
+    picture(luck, 10, 10, 42, ICON.tube)
+    local lever = text(luck, 64, 11, 480, 20, 14, { bold = true })
+    local leverWhy = text(luck, 64, 32, 480, 18, 12, { color = C.ash })
+    text(f, 2, 72, 500, 20, 14, { bold = true, text = "Best use of shards, strongest first" })
+    local upgradeTitle = text(f, 2, 0, 400, 20, 14, { bold = true, text = "Next upgrades" })
+    local function build()
+        local row = box(f, 0, 0, BODY_W - 12, 42, C.panel, 8)
+        return { frame = row, image = picture(row, 8, 5, 32), name = text(row, 52, 4, 220, 18, 13), sub = text(row, 52, 21, 220, 15, 11, { color = C.ash }),
+            bar = meter(row, 290, 17, 240, 8, C.toxic), cost = text(row, 540, 4, BODY_W - 12 - 552, 18, 13, { right = true, bold = true }),
+            wait = text(row, 540, 21, BODY_W - 12 - 552, 15, 11, { right = true, color = C.ash }) }
+    end
+    local fillOffers, fillUpgrades = rows(build), rows(build)
+    function p.draw()
+        local offers, ups = Lab.offers or {}, Buy.list or {}
+        lever.Text = "Lab lever: " .. (Lab.why ~= "" and Lab.why:gsub(" %(.*", "") or "not chosen yet")
+        leverWhy.Text = (Lab.why:match("%((.*)%)") or "chosen for your shards a minute") .. ". Hatched " .. Lab.hatched .. " this session."
+        local n = math.min(8, #offers)
+        local top = offers[1] and offers[1].rank or 1
+        fillOffers(n, function(i, row)
+            local offer = offers[i]
+            row.frame.Position = UDim2.fromOffset(0, 96 + (i - 1) * 47)
+            row.image.Image = offer.id and zombieImage(offer.id) or ICON.tube or ""
+            row.name.Text = title(offer.name)
+            row.sub.Text = offer.kind == "fuse" and "15% stronger" or offer.kind == "mutate" and "a free slot for a mutation"
+                or offer.kind == "buy" and "from another player" or "real odds and pity counted"
+            row.bar(offer.rank / math.max(top, 1e-12), 0, i == 1 and C.toxic or C.line)
+            row.cost.Text = short(offer.cost)
+            row.wait.Text = offer.wait > 0 and "in " .. waitText(offer.wait) or "affordable"
+        end)
+        local y = 104 + n * 47
+        upgradeTitle.Position = UDim2.fromOffset(2, y)
+        local m, have = math.min(6, #ups), points()
+        fillUpgrades(m, function(i, row)
+            local up = ups[i]
+            row.frame.Position = UDim2.fromOffset(0, y + 24 + (i - 1) * 47)
+            row.image.Image = ICON.upgrade or ""
+            row.name.Text, row.sub.Text = up.name, "level " .. up.level
+            row.bar(have / up.cost, 0, C.amber)
+            row.cost.Text, row.wait.Text = short(up.cost), have >= up.cost and "affordable" or math.floor(have / up.cost * 100) .. "%"
+        end)
+        f.CanvasSize = UDim2.fromOffset(0, y + 30 + m * 47)
+    end
+end
+
+----------------------------------------------------------------- market
+do
+    local p, f = page("Market", true)
+    local note = text(f, 2, 0, BODY_W - 16, 18, 12, { color = C.ash })
+    local empty = text(f, 2, 30, BODY_W - 30, 60, 14, { wrap = true })
+    local HISTORY = 26
+    local fill = rows(function()
+        local row = box(f, 0, 0, BODY_W - 12, 50, C.panel, 8)
+        local bars = {}
+        for i = 1, HISTORY do
+            bars[i] = make("Frame", row, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromOffset(250 + (i - 1) * 6, 42),
+                Size = UDim2.fromOffset(4, 4), BorderSizePixel = 0, BackgroundColor3 = C.line })
+        end
+        return { frame = row, bars = bars, image = picture(row, 8, 6, 38), name = text(row, 56, 7, 166, 18, 13, { bold = true }),
+            sub = text(row, 56, 26, 166, 16, 11, { color = C.ash }), price = text(row, 428, 7, 90, 18, 14, { right = true, bold = true }),
+            usual = text(row, 428, 26, 90, 16, 11, { right = true, color = C.ash }),
+            verdict = text(row, 530, 7, BODY_W - 12 - 542, 36, 12, { right = true, wrap = true }) }
+    end)
+    function p.draw()
+        local d = data()
+        if not d then return end
+        if not ExchangeConfig or not ExchangeConfig.Unlocked(d) then
+            note.Text, empty.Text = "", "The Exchange opens at 10 countries. Prices show up here after that."
+            fill(0)
+            return
+        end
+        local list = {}
+        for _, slot in pairs(d.exchange and d.exchange.s or {}) do
+            local entry = type(slot) == "table" and ExchangeConfig.Get(slot.b)
+            if entry then table.insert(list, { entry = entry, order = slot, rank = 1e9 }) end
+        end
+        local value = {}
+        for _, offer in ipairs(Lab.offers or {}) do
+            if offer.kind == "buy" then value[offer.key] = offer end
+        end
+        for key, view in pairs(Market.view) do
+            local entry = type(view) == "table" and view.s and ExchangeConfig.Get(key)
+            if entry and entry.kind == "zombie" and not entry.variant then
+                table.insert(list, { entry = entry, view = view, offer = value[key], rank = value[key] and value[key].rank
+                    or (Market.dear[entry.name] and 1e-9 or 1e-12 / view.s) })
+            end
+        end
+        table.sort(list, function(a, b)
+            if a.rank ~= b.rank then return a.rank > b.rank end
+            return a.entry.key < b.entry.key
+        end)
+        local n = math.min(14, #list)
+        note.Text = string.format("Players set these prices. Last look %s ago, %d order slots free.", ago(os.clock() - Market.at), Market.free(d))
+        empty.Text = n == 0 and "No prices yet. The Exchange is read every few minutes while the script runs." or ""
+        fill(n, function(i, row)
+            local item = list[i]
+            local entry, view, order = item.entry, item.view, item.order
+            row.frame.Position = UDim2.fromOffset(0, 24 + (i - 1) * 55)
+            row.image.Image = entry.kind == "zombie" and zombieImage(entry.id) or Items.Defs[entry.id] and Items.Defs[entry.id].icon or ""
+            row.name.Text = ExchangeConfig.FullName(entry)
+            row.name.TextColor3 = entry.kind == "zombie" and rarityColor(entry.id) or C.bone
+            local seen = Prices.seen[entry.key] or {}
+            local low, high = math.huge, 0
+            for k = math.max(1, #seen - HISTORY + 1), #seen do low, high = math.min(low, seen[k][2]), math.max(high, seen[k][2]) end
+            for k, bar in ipairs(row.bars) do
+                local note2 = seen[#seen - HISTORY + k]
+                bar.Visible = note2 ~= nil
+                if note2 then
+                    local part = high > low and (note2[2] - low) / (high - low) or 0.4
+                    bar.Size = UDim2.fromOffset(4, math.floor(6 + part * 28))
+                    bar.BackgroundColor3 = k == HISTORY and C.amber or C.line
+                end
+            end
+            if order then
+                row.sub.Text = order.k == "s" and "our sale" or "our bid"
+                row.price.Text, row.usual.Text = short(order.p), string.format("%d of %d left", order.r or 0, order.q or 0)
+                row.verdict.Text, row.verdict.TextColor3 = order.k == "s" and "Selling" or "Buying", C.sky
+                return
+            end
+            local usual = Prices.usual(entry, Market.guide(entry))
+            local change = math.floor((view.s / usual - 1) * 100 + 0.5)
+            row.sub.Text = tostring(Defs.Zombies[entry.id].rarity) .. ", " .. (view.sn or 0) .. " for sale"
+            row.price.Text, row.usual.Text = short(view.s), "usual " .. short(usual)
+            local percent = change == 0 and "usual price" or math.abs(change) .. (change < 0 and "% cheaper" or "% dearer")
+            row.verdict.Text = percent .. "\n" .. (item.offer and (item.offer.wait <= 0 and "Worth it"
+                or (Lab.target == item.offer or Lab.saving == item.offer) and "Saving, " .. waitText(item.offer.wait) or "Possible in " .. waitText(item.offer.wait))
+                or Market.dear[entry.name] and "Waiting" or "Not needed")
+            row.verdict.TextColor3 = item.offer and C.toxic or Market.dear[entry.name] and C.blood or C.ash
+        end)
+        f.CanvasSize = UDim2.fromOffset(0, 30 + n * 55)
+    end
+end
+
+----------------------------------------------------------------- accounts
+do
+    local p, f = page("Accounts", true)
+    local note = text(f, 2, 0, BODY_W - 16, 34, 12, { color = C.ash, wrap = true })
+    local wantsTitle = text(f, 2, 0, 400, 20, 14, { bold = true, text = "The main wants" })
+    local fill = rows(function()
+        local row = box(f, 0, 0, BODY_W - 12, 54, C.panel, 9)
+        return { frame = row, image = picture(row, 8, 6, 42), name = text(row, 60, 8, 190, 18, 14, { bold = true }),
+            what = text(row, 60, 28, 190, 16, 11, { color = C.ash }), countries = text(row, 262, 8, 120, 18, 13), place = text(row, 262, 28, 180, 16, 11, { color = C.ash }),
+            coins = text(row, 430, 8, 90, 18, 13, { right = true }), gems = text(row, 430, 28, 90, 16, 11, { right = true, color = C.ash }),
+            seen = text(row, 536, 8, BODY_W - 12 - 548, 38, 12, { right = true, color = C.ash }) }
+    end)
+    local fillWants = rows(function()
+        local tile = box(f, 0, 0, 79, 84, C.panel, 8)
+        return { frame = tile, image = picture(tile, 17, 6, 44), name = text(tile, 3, 52, 73, 14, 10, { center = true }),
+            n = text(tile, 3, 66, 73, 14, 10, { center = true, color = C.ash }) }
+    end)
+    function p.draw()
+        local perPoint, perShard = Earn.rate()
+        local mine = { name = Player.Name, main = Set.main, countries = Crew.mine.countries, job = game.JobId, at = os.time(), p = perPoint, s = perShard,
+            lead = Team.leader, doing = Crew.mine.doing }
+        local list = { mine }
+        for _, other in pairs(Crew.ids) do table.insert(list, other) end
+        table.sort(list, function(a, b)
+            if (a.main == true) ~= (b.main == true) then return a.main == true end
+            return tostring(a.name) < tostring(b.name)
+        end)
+        note.Text = #list == 1 and "Only this account is online. Start the script on the others on this PC: switch Main on for one of them, the rest help it."
+            or string.format("%d accounts work together. Helpers hatch and buy what the main needs and trade it over.", #list)
+        fill(#list, function(i, row)
+            local a = list[i]
+            row.frame.Position = UDim2.fromOffset(0, 38 + (i - 1) * 60)
+            row.image.Image = zombieImage(a.lead)
+            row.name.Text, row.name.TextColor3 = tostring(a.name), a.main and C.amber or C.bone
+            row.what.Text = (a.main and "Main account" or Crew.main and "Helper" or "On its own") .. (a == mine and ", this one" or "")
+            row.countries.Text, row.place.Text = (a.countries or 0) .. " countries", tostring(a.doing or "")
+            row.coins.Text, row.gems.Text = short(a.p) .. " a min", short(a.s) .. " shards"
+            row.seen.Text = a.job == game.JobId and "Same server" or "Other server"
+            row.seen.TextColor3 = a.job == game.JobId and C.toxic or C.ash
+        end)
+        local wants = {}
+        for id, want in pairs(Set.main and Crew.mine.wants or Crew.main and Crew.main.wants or {}) do
+            table.insert(wants, { id = id, g = want.g, n = want.n })
+        end
+        table.sort(wants, function(a, b)
+            if a.g ~= b.g then return a.g > b.g end
+            return a.id < b.id
+        end)
+        local y, n = 46 + #list * 60, math.min(16, #wants)
+        wantsTitle.Visible, wantsTitle.Position = n > 0, UDim2.fromOffset(2, y)
+        fillWants(n, function(i, tile)
+            tile.frame.Position = UDim2.fromOffset(((i - 1) % 8) * 86, y + 26 + ((i - 1) // 8) * 90)
+            tile.image.Image, tile.name.Text, tile.name.TextColor3 = zombieImage(wants[i].id), zombieName(wants[i].id), rarityColor(wants[i].id)
+            tile.n.Text = "up to " .. wants[i].n
+        end)
+        f.CanvasSize = UDim2.fromOffset(0, y + 40 + math.ceil(n / 8) * 90)
+    end
+end
+
+----------------------------------------------------------------- log
+do
+    local p, f = page("Log", true)
+    local COLORS = { { "ERROR", C.blood }, { "STUCK", C.blood }, { "lost ", C.blood }, { "beaten", C.toxic }, { "TRADE", C.sky }, { "exchange", C.sky },
+        { "hatched", C.amber }, { "team slot", C.amber }, { "fuse", C.amber }, { "saving", C.amber } }
+    local fill = rows(function(i)
+        local row = box(f, 0, (i - 1) * 20, BODY_W - 12, 19)
+        return { frame = row, time = text(row, 4, 0, 62, 19, 11, { color = C.ash }), line = text(row, 70, 0, BODY_W - 86, 19, 12) }
+    end)
+    function p.draw()
+        local n = math.min(80, #Log.lines)
+        fill(n, function(i, row)
+            local line = Log.lines[#Log.lines - i + 1]
+            row.time.Text, row.line.Text = line:sub(1, 8), line:sub(10)
+            local color = C.bone
+            for _, pair in ipairs(COLORS) do
+                if line:find(pair[1], 10, true) then
+                    color = pair[2]
+                    break
+                end
+            end
+            row.line.TextColor3 = color
+        end)
+        f.CanvasSize = UDim2.fromOffset(0, n * 20 + 6)
+    end
+end
+
+----------------------------------------------------------------- settings
+do
+    local _, f = page("Settings", true)
+    local w = math.floor((BODY_W - 22) / 2)
+    for i, row in ipairs(SWITCHES) do
+        local key = row[1]
+        local line = make("TextButton", f, { Position = UDim2.fromOffset(((i - 1) % 2) * (w + 10), ((i - 1) // 2) * 44), Size = UDim2.fromOffset(w, 39),
+            BackgroundColor3 = C.panel, BorderSizePixel = 0, AutoButtonColor = false, Text = "" })
+        round(line, 8)
+        text(line, 12, 4, w - 76, 18, 13, { text = row[2] })
+        text(line, 12, 20, w - 76, 15, 11, { color = C.ash, text = row[3] })
+        local track = box(line, w - 54, 9, 42, 21, C.raised, 10)
+        local knob = box(track, 3, 3, 15, 15, C.bone, 7)
+        switchShows[key] = function()
+            tween(track, 0.12, { BackgroundColor3 = Set[key] and C.toxic or C.raised })
+            tween(knob, 0.12, { Position = UDim2.fromOffset(Set[key] and 24 or 3, 3) })
+        end
+        track.BackgroundColor3 = Set[key] and C.toxic or C.raised
+        knob.Position = UDim2.fromOffset(Set[key] and 24 or 3, 3)
+        line.Activated:Connect(function() setSwitch(key, not Set[key]) end)
+    end
+    f.CanvasSize = UDim2.fromOffset(0, math.ceil(#SWITCHES / 2) * 44 + 4)
+end
+
+local facts = {}
+for i = 1, 5 do facts[i] = text(Nav, 16, HEIGHT - 56 - 20 - (6 - i) * 18, NAV - 20, 16, 11, { color = C.ash }) end
+facts[5].Text = "Version " .. VERSION:sub(2)
+
+-- Once a second, from its own thread.
+local function drawWindow()
+    headLine.Text = Status.head
+    facts[1].Text = "Running " .. ago(os.clock() - Earn.startedAt)
+    facts[2].Text, facts[3].Text = Session.won .. " countries won", Session.lost .. (Session.lost == 1 and " fight lost" or " fights lost")
+    facts[4].Text = Lab.hatched .. " hatched"
+    if folded then
+        local perPoint, perShard = Earn.rate()
+        headTitle.Text = string.format("%s points, %s shards a minute", short(perPoint), short(perShard))
+    else
+        headTitle.Text = "Outbreak autopilot"
+        if Pages[current].draw then Pages[current].draw() end
+    end
+end
+open("Overview")
+Main.Position = UDim2.new(0.5, 0, 0.5, -HEIGHT / 2 * zoomNow())
+Zoom.Scale = zoomNow() * 0.92
+tween(Zoom, 0.2, { Scale = zoomNow() })
+if workspace.CurrentCamera then
+    link(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function() Zoom.Scale = zoomNow() end)
+end
 
 do -- drag
     local from, start
-    Header.InputBegan:Connect(function(input)
+    Head.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             from, start = input.Position, Main.Position
         end
@@ -1859,7 +2837,6 @@ ENV.PZA_STOP = function()
     flushLog()
     Gui:Destroy()
 end
-CloseButton.Activated:Connect(function() ENV.PZA_STOP() end)
 
 --==============================================================--
 -- LOOPS
@@ -1912,58 +2889,50 @@ task.spawn(function()
         end
     end)
 
+    -- The window and the log file have their own thread: they go on whatever happens elsewhere. A game
+    -- function can take away the right to write into the protected gui folder: then the window moves.
+    task.spawn(function()
+        local moved = false
+        while alive() do
+            local ok, problem = pcall(function()
+                drawWindow()
+            end)
+            if not ok and not moved then
+                moved = true
+                log("window: " .. tostring(problem))
+                pcall(identity, 8)
+                if not pcall(drawWindow) then
+                    pcall(function() Gui.Parent = Player:WaitForChild("PlayerGui") end)
+                end
+            end
+            flushLog()
+            task.wait(1)
+        end
+    end)
+
     -- A line to learn from: how fast is every phase, where is the time lost?
     local function report()
-        local d = data()
         local stage, cleared = phase()
-        local team = {}
-        for _, id in pairs(d.team or {}) do
-            if Defs.Zombies[id] then
-                table.insert(team, string.format("%s L%d S%d", id, Levels.Level(d, id), Growth.Strain(d, id)))
-            end
-        end
         local p, s = Earn.rate()
         log(string.format("REPORT " .. Crew.role() .. " %s countries %d nightmare %d power %s points %s (%s/min) shards %s (%s/min) luck %s team %s",
             stage.name, cleared, Rules.NightmareCount(WorldMap.Progress()), short(Team.power()), short(points()), short(p),
-            short(shards()), short(s), Lab.why, table.concat(team, ", ")))
+            short(shards()), short(s), Lab.why, Team.line()))
     end
 
     local tick = 0
     while alive() do
         tick = tick + 1
+        pcall(identity, 8)
         if Set.run then
-            safe("battle", Battle.step)
-            if Set.items then safe("items", function() Use.step(Battle.hard()) end) end
+            guard("battle", Battle.step)
+            if Set.items then guard("items", function() Use.step(Battle.hard()) end) end
         else
             Status.head = "Auto battle is off"
         end
-        if Set.skip then safe("popups", Skip.step) end
-        if Trade.state then safe("trade accept", Trade.accept) end
+        if Set.skip then guard("popups", Skip.step) end
+        if Trade.state then guard("trade accept", Trade.accept) end
         if tick % 10 == 1 then Earn.step() end
         if tick % 300 == 60 then safe("report", report) end
-        if tick % 15 == 0 then flushLog() end
-        safe("status", function()
-            local plan = Route.plan
-            Status.plan = not Set.route and "Route: the game's own order"
-                or plan and ((plan.farm and "Farming " or "Pushing ") .. (plan.country and countryName(plan.country) or "Endless")
-                    .. (plan.night and " (Nightmare)" or "") .. "   losses " .. Route.losses) or "Route: starting"
-            local stage, cleared = phase()
-            Status.phase = string.format("%s GAME (%d countries): %s", stage.name, cleared, stage.goal)
-            Status.luck = "Luck: " .. (Lab.why ~= "" and Lab.why or "-")
-            local saving = {}
-            if Buy.goal ~= "" then table.insert(saving, Buy.goal) end
-            if Lab.goal ~= "" then table.insert(saving, Lab.goal) end
-            if #saving > 0 then Status.luck = Status.luck .. "   saving: " .. table.concat(saving, ", ") end
-            local p, s = Earn.rate()
-            Status.earn = string.format("%s points/min   %s shards/min   hatched %d", short(p), short(s), Lab.hatched)
-            local role = Crew.role()
-            Status.crew = role == "SOLO" and "Crew: no MAIN online (" .. Crew.count .. " account)"
-                or role == "MAIN" and string.format("Crew: MAIN, %d helper online", Crew.count - 1)
-                or string.format("Crew: HELPER of %s%s", tostring(Crew.main.name),
-                    Crew.main.job == game.JobId and " (same server)" or " (other server)")
-            Status.last = Log.lines[#Log.lines] or ""
-        end)
-        for key, object in pairs(Info) do object.Text = Status[key] end
         task.wait(1)
     end
 end)
