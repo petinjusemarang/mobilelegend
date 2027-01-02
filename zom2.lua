@@ -1,4 +1,4 @@
--- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.2
+-- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.4
 -- Built from the game dump of 2027-01-02. Uses the game's own functions: the waves are really
 -- played, nothing is reported that did not happen, and nothing ever opens a Robux purchase.
 --
@@ -25,8 +25,8 @@
 --              give it their Extinction+ zombies and Divine+ gear with the game's own Trade
 --   * Stays on: no AFK kick, joins again after a disconnect
 --
--- Website (accounts on different devices): the loader on its page sets PZA_WEB = "address|key". The key is
--- private: it is kept in pza_web.json on the device and must never be written into this file.
+-- Website (accounts on different devices): every account shows up there with its username; press Accept
+-- once. Its key is private: it stays in pza_web_<id>.json on the device, never write it into this file.
 --
 -- Files in the executor workspace: pza_auto_<id>.json (switches), pza_log_<name>.txt (log),
 -- pza_crew (how your accounts find each other).
@@ -49,7 +49,25 @@ local Player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local ENV = (type(getgenv) == "function" and getgenv()) or _G
 if ENV.PZA_STOP then pcall(ENV.PZA_STOP) end
 
-local VERSION = "V4.2"
+-- Raids and co-op run on servers of their own: nothing to farm there, and travelling would spoil the
+-- fight. The script waits for the way back to the normal server.
+do
+    local coop, from, mode = RS:WaitForChild("Coop", 10), os.clock(), nil
+    repeat
+        mode = coop and coop:GetAttribute("Mode")
+        if not mode then task.wait(0.2) end
+    until mode or not coop or os.clock() - from > 10
+    if mode and mode ~= "lobby" then
+        pcall(function()
+            queue_on_teleport(isfile("pza_autorun.lua") and [[pcall(function() loadstring(readfile("pza_autorun.lua"))() end)]]
+                or string.format("pcall(function() loadstring(game:HttpGet(%q))() end)", ENV.PZA_SRC
+                    or "https://raw.githubusercontent.com/petinjusemarang/mobilelegend/refs/heads/main/zom2.lua"))
+        end)
+        return
+    end
+end
+
+local VERSION = "V4.4"
 local CFG = {
     LOSSES = 3,            -- losses in one country before it leaves
     LOSSES_HELPED = 6,     -- same, while the game makes humans 10% weaker after every loss
@@ -847,7 +865,7 @@ function Crew.follow()
     if not comesBack and Crew.startedLate > 90 then
         if not Crew.told then
             Crew.told = true
-            log("to join the main's server: use the loader of the website, or put this file in autoexec")
+            log("to join the main's server: put this file in autoexec")
         end
         return
     end
@@ -864,20 +882,27 @@ end
 -- WEBSITE: the same crew for accounts on other devices, and its page shows and switches them
 --==============================================================--
 
+-- No loader and no key to copy: the account asks the website with its username, you press Accept there
+-- once, and the website gives this account its own key, kept on this device.
+Web.url = ENV.PZA_WEB or "https://vezapix-production.up.railway.app"
+Web.src = ENV.PZA_SRC or "https://raw.githubusercontent.com/petinjusemarang/mobilelegend/refs/heads/main/zom2.lua"
+Web.file = "pza_web_" .. Player.UserId .. ".json"
+function Web.save()
+    pcall(function() writefile(Web.file, HttpService:JSONEncode({ key = Web.key, me = Web.me })) end)
+end
 pcall(function()
-    local address, key = tostring(ENV.PZA_WEB or ""):match("^(https?://[^|%s]+)|(%w+)$")
-    if address then
-        Web.url, Web.key = address, key
-        if type(ENV.PZA_SRC) == "string" and ENV.PZA_SRC:match("^https://") then Web.src = ENV.PZA_SRC end
-        pcall(function() writefile("pza_web.json", HttpService:JSONEncode({ url = address, key = key, src = Web.src })) end)
-    elseif isfile("pza_web.json") then
-        local old = HttpService:JSONDecode(readfile("pza_web.json"))
-        Web.url, Web.key, Web.src = old.url, old.key, old.src
+    if isfile(Web.file) then
+        local old = HttpService:JSONDecode(readfile(Web.file))
+        Web.key, Web.me = old.key, old.me
     end
 end)
+if not Web.me then
+    Web.me = HttpService:GenerateGUID(false)
+    Web.save()
+end
 Web.send = request or http_request or (type(http) == "table" and http.request) or nil
-Web.on = Web.url ~= nil and Web.key ~= nil and type(Web.send) == "function"
-Web.text = Web.on and "connecting" or Web.url and "this executor cannot send web requests" or "not linked"
+Web.on = type(Web.send) == "function"
+Web.text = Web.on and "connecting" or "this executor cannot send web requests"
 
 local function rough(n) -- four digits are enough, and it keeps the report small
     n = tonumber(n) or 0
@@ -939,21 +964,39 @@ end
 -- change(key, value) turns a switch, also in the window.
 function Web.step(change)
     local sent = os.time()
-    local report, now = Web.light(Web.body())
+    local report, now
+    if Web.key then
+        report, now = Web.light(Web.body())
+    else
+        report = { id = Player.UserId, name = Player.Name, me = Web.me }
+    end
     Web.wait = 30 -- no answer: not so fast again
     local ok, answer = pcall(function()
         return Web.send({ Url = Web.url .. "/api/zombie/report", Method = "POST",
-            Headers = { ["Content-Type"] = "application/json", ["x-zombie-key"] = Web.key }, Body = HttpService:JSONEncode(report) })
+            Headers = { ["Content-Type"] = "application/json", ["x-zombie-key"] = Web.key or "" }, Body = HttpService:JSONEncode(report) })
     end)
     local code = ok and type(answer) == "table" and tonumber(answer.StatusCode) or nil
-    local text = code == 200 and "connected" or code == 401 and "wrong key, copy the loader again" or code and "error " .. code
+    local body = code == 200 and HttpService:JSONDecode(answer.Body) or nil
+    local text = body and body.wait and "waiting, press Accept for " .. Player.Name .. " on the page Zombie" or code == 200 and "connected"
+        or code == 401 and "asking again" or code and "error " .. code
         or ok and "no answer" or tostring(answer)
     if text ~= Web.text then
         Web.text = text
         log("website: " .. text)
     end
-    if code ~= 200 then return end
-    local body = HttpService:JSONDecode(answer.Body)
+    if code == 401 and Web.key then
+        Web.key, Web.sent, Web.wait = nil, {}, 3
+        Web.save()
+    end
+    if not body then return end
+    if body.wait or body.key then
+        if type(body.key) == "string" then
+            Web.key = body.key
+            Web.save()
+        end
+        Web.wait = math.clamp(tonumber(body.next) or 20, 3, 300)
+        return
+    end
     if body.full then -- the website was restarted and has nothing yet: everything once more
         Web.sent, Web.wait = {}, 3
         return
@@ -2928,7 +2971,7 @@ do
             if (a.main == true) ~= (b.main == true) then return a.main == true end
             return tostring(a.name) < tostring(b.name)
         end)
-        note.Text = #list == 1 and "Only this account is online. Accounts on this PC find each other; for other devices use the loader on the website."
+        note.Text = #list == 1 and "Only this account is online. Accounts on this PC find each other; the others join on the website, page Zombie."
             or string.format("%d accounts work together. Helpers hatch and buy what the main needs and trade it over.", #list)
         note.Text = note.Text .. "\nWebsite: " .. Web.text .. (Web.at and ", last answer " .. ago(os.clock() - Web.at) .. " ago" or "")
         fill(#list, function(i, row)
