@@ -3,7 +3,7 @@
 -- played, nothing is reported that did not happen, and nothing ever opens a Robux purchase.
 --
 -- What it does by itself:
---   * Phases:  EARLY (under 7 countries), MID (under 20), LATE (under 50), END: each has its own plan
+--   * Phases:  EARLY (under 7 countries), MID (under 20), LATE (under 50), END: each has its own plana
 --   * Battle:  the game's own AUTO places the zombies, map travel skipped, best speed you own
 --   * Route:   the easiest new country first: normal, Nightmare (from 20) or Space (from 50).
 --              Loses too often: farms where it earns the most per minute, comes back stronger.
