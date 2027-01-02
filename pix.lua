@@ -1,5 +1,6 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.62
+-- PIXEL EMPIRE | ALL IN ONE V5.63
+-- V5.63: Zombie game V5.1: after a server change it loads itself from pix.lua, zom2.lua is not needed any more.
 -- V5.62: Zombie game V5.0: raids as a team. The website makes the teams, by itself when a boss is ready or at
 --        once with Start raid now; the 5 full wins a day go to the bosses that pay the most.
 -- V5.61: Zombie game V4.9: raids get their turn before the next Endless run; the window and the log say why
@@ -437,13 +438,13 @@ do
         pcall(function()
             queue_on_teleport(isfile("pza_autorun.lua") and [[pcall(function() loadstring(readfile("pza_autorun.lua"))() end)]]
                 or string.format("pcall(function() loadstring(game:HttpGet(%q))() end)", ENV.PZA_SRC
-                    or "https://raw.githubusercontent.com/petinjusemarang/mobilelegend/refs/heads/main/zom2.lua"))
+                    or "https://raw.githubusercontent.com/petinjusemarang/mobilelegend/refs/heads/main/pix.lua"))
         end)
         return
     end
 end
 
-local VERSION = "V5.0"
+local VERSION = "V5.1"
 local CFG = {
     LOSSES = 3,            -- losses in one country before it leaves
     LOSSES_HELPED = 6,     -- same, while the game makes humans 10% weaker after every loss
@@ -1346,7 +1347,7 @@ end
 -- No loader and no key to copy: the account asks the website with its username, you press Accept there
 -- once, and the website gives this account its own key, kept on this device.
 Web.url = ENV.PZA_WEB or "https://vezapix-production.up.railway.app"
-Web.src = ENV.PZA_SRC or "https://raw.githubusercontent.com/petinjusemarang/mobilelegend/refs/heads/main/zom2.lua"
+Web.src = ENV.PZA_SRC or "https://raw.githubusercontent.com/petinjusemarang/mobilelegend/refs/heads/main/pix.lua"
 Web.file = "pza_web_" .. Player.UserId .. ".json"
 function Web.save()
     pcall(function() writefile(Web.file, HttpService:JSONEncode({ key = Web.key, me = Web.me })) end)
