@@ -1,5 +1,9 @@
 --==============================================================--
--- PIXEL EMPIRE | ALL IN ONE V5.60
+-- PIXEL EMPIRE | ALL IN ONE V5.62
+-- V5.62: Zombie game V5.0: raids as a team. The website makes the teams, by itself when a boss is ready or at
+--        once with Start raid now; the 5 full wins a day go to the bosses that pay the most.
+-- V5.61: Zombie game V4.9: raids get their turn before the next Endless run; the window and the log say why
+--        no raid starts; sales on the Exchange no longer count as farming income.
 -- V5.60: Zombie game V4.8: accounts give each other only zombies that make the other one stronger, no gear;
 --        copies with a mutation are never asked for a fusion; the best mutation fights, old ones go to a helper or are sold.
 -- V5.59: One loadstring for two games: in Pixel Zombie Apocalypse (also on its raid servers) this file runs
@@ -223,7 +227,7 @@
 
 if game.PlaceId == 123439348072949 then
     local source = [==[
--- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.8
+-- PIXEL ZOMBIE APOCALYPSE | AUTO FARM V4.9
 -- Built from the game dump of 2027-01-02. Uses the game's own functions: the waves are really
 -- played, nothing is reported that did not happen, and nothing ever opens a Robux purchase.
 --
@@ -321,7 +325,7 @@ do
             saved.lines = Pilot.lines
             pcall(function() writefile(folderName, HttpService:JSONEncode(saved)) end)
         end
-        local wanted = read("pza_auto_" .. Player.UserId .. ".json").raid == true
+        local wanted = read("pza_auto_" .. Player.UserId .. ".json").raid ~= false
         if wanted and coop:GetAttribute("Raid") then
             ENV.PZA_STOP = function() Pilot.stop = true end
             task.spawn(function()
@@ -439,7 +443,7 @@ do
     end
 end
 
-local VERSION = "V4.8"
+local VERSION = "V5.0"
 local CFG = {
     LOSSES = 3,            -- losses in one country before it leaves
     LOSSES_HELPED = 6,     -- same, while the game makes humans 10% weaker after every loss
@@ -511,25 +515,33 @@ local SWITCHES = {
     { "main", "This is the main account", "On for one account only" },
     { "trade", "Trade between accounts", "Only what makes the other stronger" },
     { "follow", "Join the main's server", "Helpers, needed to trade" },
-    { "raid", "Raids with your accounts", "Leaves for the fight, comes back" },
+    { "raid", "Raids with your accounts", "The website makes the teams" },
     { "find", "Find a team for raids", "Other players, when yours are too few" },
 }
 local Set = {}
 for _, row in ipairs(SWITCHES) do Set[row[1]] = true end
-Set.rare, Set.main, Set.raid = false, false, false
+Set.rare, Set.main = false, false
 Set.undercut = 10 -- percent under the cheapest seller on the Exchange; changed on the website
 
 local FILE = "pza_auto_" .. Player.UserId .. ".json"
 local function saveSettings()
-    pcall(function() writefile(FILE, HttpService:JSONEncode(Set)) end)
+    pcall(function()
+        local all = table.clone(Set)
+        all.raids = true
+        writefile(FILE, HttpService:JSONEncode(all))
+    end)
 end
 pcall(function()
     if isfile(FILE) then
-        for key, value in pairs(HttpService:JSONDecode(readfile(FILE))) do
+        local old = HttpService:JSONDecode(readfile(FILE))
+        if not old.raids then old.raid = nil end -- before V5.0 the switch meant raids by itself: it starts ON now
+        for key, value in pairs(old) do
             if Set[key] ~= nil and type(value) == type(Set[key]) then Set[key] = value end
         end
     end
 end)
+
+saveSettings() -- the raid server reads it
 
 local Log = { lines = {}, dirty = false }
 local function log(text)
@@ -628,7 +640,7 @@ end
 -- EARNINGS (only what comes in, spending does not count)
 --==============================================================--
 
-local Earn = { points = 0, shards = 0, startedAt = os.clock(), slices = {} }
+local Earn = { points = 0, shards = 0, sold = 0, startedAt = os.clock(), slices = {} }
 do
     local lastPoints, lastShards
     local function gained(key, last, value)
@@ -644,7 +656,7 @@ end
 -- Per minute over the last ten minutes.
 function Earn.step()
     local t = os.clock()
-    table.insert(Earn.slices, { t = t, p = Earn.points, s = Earn.shards })
+    table.insert(Earn.slices, { t = t, p = Earn.points, s = Earn.shards, x = Earn.sold })
     while #Earn.slices > 2 and t - Earn.slices[1].t > 600 do table.remove(Earn.slices, 1) end
 end
 function Earn.rate()
@@ -653,7 +665,13 @@ function Earn.rate()
     local minutes = math.max(0.5, (os.clock() - first.t) / 60)
     return (Earn.points - first.p) / minutes, (Earn.shards - first.s) / minutes
 end
-
+-- Shards a minute from playing only: without sales and bids that came back from the Exchange.
+function Earn.played()
+    local first = Earn.slices[1]
+    if not first then return 0 end
+    local minutes = math.max(0.5, (os.clock() - first.t) / 60)
+    return math.max(0, (Earn.shards - first.s) - (Earn.sold - first.x)) / minutes
+end
 --==============================================================--
 -- PHASES: the same question has another answer early and late
 --   payback = Rich Marrow is bought first while it earns itself back within this many minutes
@@ -1401,7 +1419,20 @@ function Web.body()
         doing = Endless.Run and "Endless, wave " .. tostring(Endless.Run.wave) or Status.head, need = mine.need, have = mine.have, sells = mine.sells,
         jack = { table.unpack(Jack.list, math.max(1, #Jack.list - 11)) },
         wants = wants, rev = Web.rev, team = team, set = Set, log = lines,
-        raid = mine.raid, saving = goal and { n = goal.name, cost = math.floor(goal.cost), wait = rough(goal.wait) } or nil }
+        raid = mine.raid, raidNow = Session.raidNews, saving = goal and { n = goal.name, cost = math.floor(goal.cost), wait = rough(goal.wait) } or nil }
+end
+
+-- One question stays open at the website for 20 seconds: that is how a press on Start raid now gets here at once.
+function Web.listen()
+    local ok, answer = pcall(function()
+        return Web.send({ Url = Web.url .. "/api/zombie/report/wait", Method = "POST",
+            Headers = { ["Content-Type"] = "application/json", ["x-zombie-key"] = Web.key },
+            Body = HttpService:JSONEncode({ id = Player.UserId }) })
+    end)
+    if not ok or type(answer) ~= "table" or tonumber(answer.StatusCode) ~= 200 then return false end
+    local read, body = pcall(function() return HttpService:JSONDecode(answer.Body) end)
+    if read and type(body) == "table" then Web.order(body.order) end
+    return read
 end
 
 -- change(key, value) turns a switch, also in the window.
@@ -1444,7 +1475,8 @@ function Web.step(change)
         Web.sent, Web.wait = {}, 3
         return
     end
-    Web.sent, Web.wait = now, math.clamp(tonumber(body.next) or 15, 10, 90)
+    Web.sent, Web.wait = now, math.clamp(tonumber(body.next) or 15, 3, 90)
+    if Web.order then Web.order(body.order) end
     local others = {}
     for _, other in ipairs(type(body.others) == "table" and body.others or {}) do
         other.at, other.far = sent - (tonumber(other.age) or 0), true
@@ -1601,7 +1633,7 @@ safe("trade events", function()
     link(Net.Event("Trade_Push").OnClientEvent, function(kind, info)
         if not alive() or type(info) ~= "table" then return end
         if kind == "request" then
-            if Set.trade and Crew.ids[info.from] and not Trade.state and not Trade.busy then
+            if Set.trade and Crew.ids[info.from] and not Trade.state and not Trade.busy and not Session.raid then
                 task.wait(0.5)
                 ask("Trade_Ask", "answer", info.from, true)
             end
@@ -1792,6 +1824,14 @@ function Market.spare(d)
     return list
 end
 
+function Market.collect()
+    local total = 0
+    for _, slot in pairs(slotsOf(data())) do total = total + (tonumber(ExchangeConfig.SlotInfo(slot).shards) or 0) end
+    local result = ask("Exchange_Ask", "collect")
+    if result.ok then Earn.sold = Earn.sold + total end
+    return result
+end
+
 function Market.step()
     local d = data()
     if not d or os.clock() - Market.at < CFG.EXCHANGE_SECONDS or not Market.open(d) then return end
@@ -1799,7 +1839,7 @@ function Market.step()
     for _, slot in pairs(slotsOf(d)) do
         local info = ExchangeConfig.SlotInfo(slot)
         if slot.st ~= "opening" and slot.st ~= "closing" and (info.items > 0 or info.shards > 0) then
-            local result = ask("Exchange_Ask", "collect")
+            local result = Market.collect()
             if result.ok then
                 log(slot.k == "s" and info.shards > 0 and "exchange: SOLD " .. tostring(slot.b) .. ", +" .. short(info.shards) .. " shards"
                     or "exchange: collected")
@@ -1824,7 +1864,7 @@ function Market.step()
             if ask("Exchange_Ask", "cancel", tonumber(i) or i).ok then
                 log("exchange: " .. slot.b .. " undercut, new price")
                 task.wait(1)
-                ask("Exchange_Ask", "collect")
+                Market.collect()
                 task.wait(1)
             end
             break
@@ -1838,7 +1878,7 @@ function Market.step()
                 Market.bids[slot.b] = nil
                 log("exchange: bid for " .. slot.b .. " not filled, taken back")
                 task.wait(1)
-                ask("Exchange_Ask", "collect")
+                Market.collect()
                 task.wait(1)
             end
             break
@@ -1912,7 +1952,7 @@ function Market.buy(offer)
     Jack.hint[offer.id] = { how = "bought", who = "for " .. short(offer.cost), t = os.clock() }
     log("exchange: " .. offer.name .. " for " .. short(offer.cost))
     task.wait(1.5)
-    ask("Exchange_Ask", "collect")
+    Market.collect()
     task.wait(1)
     return true
 end
@@ -2528,7 +2568,7 @@ function Route.settle()
     end
     local minutes = (os.clock() - mark.t) / 60
     if minutes < 0.2 then return end
-    local rate = ((Earn.points - mark.p) + (Earn.shards - mark.s) * CFG.SHARD_VALUE) / minutes
+    local rate = ((Earn.points - mark.p) + math.max(0, Earn.shards - mark.s - (Earn.sold - mark.x)) * CFG.SHARD_VALUE) / minutes
     local known = Route.farm[plan.farm]
     if known then rate = known.rate * 0.4 + rate * 0.6 end
     Route.farm[plan.farm] = { rate = rate, round = Route.clears }
@@ -2539,7 +2579,7 @@ end
 function Route.take(plan)
     Route.plan = plan
     Route.losses = 0
-    Route.mark = { t = os.clock(), p = Earn.points, s = Earn.shards }
+    Route.mark = { t = os.clock(), p = Earn.points, s = Earn.shards, x = Earn.sold }
     if not plan then return end
     if plan.farm == "endless" then
         Route.endless, Route.endlessAt = math.max(Route.endless or 0, Team.power()), os.clock()
@@ -2558,6 +2598,7 @@ end
 -- Goes to the plan now (not through the game's countdown after a beaten country).
 function Route.go()
     local plan = Route.plan
+    if Session.raid then return end
     if not plan or Route.busy and os.clock() - Route.busyAt < 40 then return end
     Route.busy, Route.busyAt = true, os.clock()
     safe("travel", function()
@@ -2895,13 +2936,15 @@ do
         partyRemote = RS:WaitForChild("Coop", 10):WaitForChild("PartyRemote", 10)
     end)
     function Raid.save(going)
-        pcall(function() writefile(Raid.file, HttpService:JSONEncode({ lost = Raid.lost, alone = Raid.alone, rate = Raid.rate, going = going })) end)
+        pcall(function() writefile(Raid.file, HttpService:JSONEncode({ lost = Raid.lost, alone = Raid.alone,
+            peak = Raid.peak, style = Raid.style, rate = Raid.rate, done = Raid.done, going = going })) end)
     end
     -- What happened in the last raid.
     pcall(function()
         if not isfile(Raid.file) then return end
         local old = HttpService:JSONDecode(readfile(Raid.file))
-        Raid.lost, Raid.alone, Raid.rate = old.lost or {}, old.alone or {}, tonumber(old.rate)
+        Raid.lost, Raid.alone = old.lost or {}, old.alone or {}
+        Raid.peak, Raid.style, Raid.done, Raid.rate = tonumber(old.peak), old.style, old.done, tonumber(old.rate)
         for _, line in ipairs(old.lines or {}) do log(line:sub(10)) end
         local result, going = old.result, old.going
         if result and result.outcome ~= "win" and going and result.boss == going.boss then
@@ -2911,8 +2954,10 @@ do
                 Raid.lost[going.boss] = going.x
             end
         elseif going and not result then
-            log("raid: no result from " .. tostring(going.boss) .. ", pause of 20 minutes")
-            Raid.off = os.clock() + 1200
+            log("raid: no result from " .. tostring(going.boss))
+        end
+        if going and Raid.done then
+            Session.raidNews = { id = Raid.done, s = result and (result.outcome == "win" and "won" or "lost") or "back", t = tostring(going.boss or "") }
         end
         Raid.save()
     end)
@@ -2922,12 +2967,17 @@ do
             if kind == "state" and type(info) == "table" then
                 Raid.info = info
             elseif kind == "note" then
-                if Raid.busy then log("raid: " .. tostring(info)) end
+                if Raid.job then log("raid: " .. tostring(info)) end
                 if more == "lost" then Raid.refused = os.clock() end
             elseif kind == "going" then
                 Raid.leaving = os.clock()
+                if Raid.job then
+                    Raid.done = Raid.job.id
+                    Raid.tell("go", "on the way to " .. tostring(info))
+                end
                 -- A helper did not choose the boss: the fight itself tells which one it was.
-                if not Raid.busy then Raid.save({ boss = type(info) == "string" and info or nil, x = Raid.info and tonumber(Raid.info.power) or 0 }) end
+                -- Only the leader chose the boss: for the others the fight itself tells which one it was.
+                Raid.save(Raid.going or { boss = type(info) == "string" and info or nil, x = Raid.info and tonumber(Raid.info.power) or 0 })
                 log("raid: leaving for " .. tostring(info))
                 flushLog()
             end
@@ -2935,7 +2985,9 @@ do
         link(partyRemote.OnClientEvent, function(kind, info)
             if not alive() or type(info) ~= "table" then return end
             if kind == "state" then
-                Raid.party = type(info.party) == "table" and info.party or nil
+                Raid.party, Raid.mute = type(info.party) == "table" and info.party or nil, info.mute == true
+            elseif kind == "invited" and Raid.job then
+                if info.from == Raid.job.lead then partyRemote:FireServer("answer", info.party, true) end
             elseif kind == "invited" and Set.raid and Crew.ids[info.from] and not Endless.Run then
                 task.wait(0.5)
                 partyRemote:FireServer("answer", info.party, true)
@@ -2945,9 +2997,16 @@ do
                 Team.equip()
                 task.wait(2)
                 partyRemote:FireServer("ready", true)
-                task.delay(90, function() Team.raiding, Team.style = nil, nil end)
+                task.delay(90, function() if not Raid.job then Team.raiding, Team.style = nil, nil end end)
             end
         end)
+    end
+
+    -- What this account does for Start raid now: in the log, in the window and on the website.
+    function Raid.tell(step, line)
+        log("raid: " .. line)
+        Raid.why, Web.soon = line, true
+        Session.raidNews = { id = Raid.job and Raid.job.id, s = step, t = line }
     end
 
     local function members()
@@ -2963,14 +3022,6 @@ do
         local margin = x / (need * grown)
         return n >= RaidConfig.Needs(key) and margin >= 0.999 and x >= (Raid.lost[key] or 0) * 1.3, x, margin
     end
-    -- What farming earns. Right after the start that is not known yet: the number from before the last raid.
-    function Raid.farm()
-        local p, s = Earn.rate()
-        local rate = p + s * CFG.SHARD_VALUE
-        if os.clock() - Earn.startedAt < 240 then return Raid.rate and math.max(rate, Raid.rate) end
-        Raid.rate = rate
-        return rate
-    end
     -- How many players does it take when FIND TEAM fills the party of these accounts up? Strangers are
     -- counted as 70% of what the boss asks for; lost with strangers: not again for 12 hours or until stronger.
     function Raid.fill(key, powers)
@@ -2984,6 +3035,13 @@ do
             if ok then return #list, x, margin end
         end
         return nil
+    end
+    -- What farming earns. Right after the start that is not known yet: the number from before the last raid.
+    function Raid.farm()
+        local rate = (Earn.rate()) + Earn.played() * CFG.SHARD_VALUE
+        if os.clock() - Earn.startedAt < 240 then return Raid.rate and math.max(rate, Raid.rate) end
+        Raid.rate = rate
+        return rate
     end
     -- What one win pays, in points: points, shards, the item (never under the boss's own rarity) and the
     -- chance of his own zombie. The dear bosses pay mostly with the last two.
@@ -3025,49 +3083,46 @@ do
         end)
         return (tonumber(pay.points) or 0) + shardsToo * CFG.SHARD_VALUE
     end
-    -- The best raid for the first 1, 2, 3 or 4 of these accounts, alone or filled up with strangers. Wins
-    -- that pay in full are few, so what counts is the whole gain of one win over farming in that time.
-    function Raid.choose(crew)
+    local function need(key) return RaidConfig.PowerNumber(RaidConfig.BOSSES[key].power) end
+    -- The bosses for this account as leader, for the website. Only 5 wins a day pay in full, whatever the boss,
+    -- and the first win over each boss pays twice. So the wins left today go to the best ones: v = what the next
+    -- win over him brings more than farming in that time; d = it is one of the best wins left for today.
+    function Raid.bosses(power)
+        local list, wins, rests, left = {}, {}, {}, 0
         local farm = Raid.farm()
-        if not farm then return end
-        local list, left = {}, math.huge
-        for _, key in ipairs(RaidConfig.ORDER) do
+        for i, key in ipairs(RaidConfig.ORDER) do
             local boss, mine = RaidConfig.BOSSES[key], Raid.info.bosses and Raid.info.bosses[key]
-            -- Not by machine: in these two every player has a job of his own (a circle, a soul stone).
-            if key ~= "Reaper" and key ~= "Dragon" and boss.ready and mine and mine.unlocked and type(mine.next) == "table" then
-                if mine.next.full then left = tonumber(mine.next.left) or left end
-                local pay = Raid.prize(key, mine.next)
-                local cost = farm * 1.2 * (boss.seconds / 60 * 0.7 + 2)
-                local powers, best = {}, nil
-                local function add(win, n, x, find)
-                    local gain = pay * win - cost
-                    local value = gain * (1 + 0.5 * (n - 1))
-                    if gain > 0 and (not best or value > best.value) then
-                        best = { key = key, n = n, x = x, find = find, value = value, name = boss.name, ready = (tonumber(mine.cd) or 0) <= now() }
-                    end
-                end
-                local total = 0
-                for n, one in ipairs(crew) do
-                    powers[n], total = one.p, total + one.p
-                    -- He gets health for every player: one far too weak makes it harder and earns little.
-                    if one.p < total / n * 0.4 then break end
-                    local ok, x, margin = Raid.chance(key, powers)
-                    if ok then
-                        add(math.clamp(0.7 + (margin - 1) * 0.85, 0.7, 0.95), n, x)
+            local pay = mine and type(mine.next) == "table" and mine.next
+            if pay then
+                local rest = math.ceil((tonumber(mine.cd) or 0) - now())
+                if rest > 0 then rests[key] = rest end
+                if pay.full then left = tonumber(pay.left) or 1 end
+                -- Not by machine: in these two every player has a job of his own (a circle, a soul stone).
+                if key ~= "Reaper" and key ~= "Dragon" and boss.ready and mine.unlocked then
+                    local cost = (farm or 0) * (boss.seconds / 60 * 0.7 + 2)
+                    local function gain(next) return Raid.prize(key, next) * 0.9 - cost end
+                    local row = { k = key, i = i, t = boss.name, n = need(key), m = RaidConfig.Needs(key), r = math.max(0, rest),
+                        s = Raid.chance(key, { power }) and 1 or nil, l = Raid.lost[key] and math.floor(Raid.lost[key] * 1.3) or nil,
+                        a = Raid.fill(key, { power }) and 1 or nil, v = math.floor(gain(pay)) }
+                    table.insert(list, row)
+                    -- Wins that are out of reach take no place from the others.
+                    if power >= row.n * 0.7 then
+                        table.insert(wins, { row = row, v = row.v })
+                        local again = table.clone(pay)
+                        if pay.first then again.points, again.shards = (tonumber(pay.points) or 0) / 2, (tonumber(pay.shards) or 0) / 2 end
+                        local v = gain(again)
+                        for _ = 2, 5 do table.insert(wins, { v = v }) end
                     else
-                        local need, with, more = Raid.fill(key, powers)
-                        if need then add(math.clamp(0.5 + (more - 1) * 0.6, 0.5, 0.75), n, with, need) end
+                        row.d = farm and row.v > 0 and 1 or nil
                     end
                 end
-                if best then table.insert(list, best) end
             end
         end
-        table.sort(list, function(a, b) return a.value > b.value end)
-        -- Three full wins left: only the three best bosses, also when one of them still rests.
-        for i, plan in ipairs(list) do
-            if i > math.max(1, left) then break end
-            if plan.ready then return plan end
+        table.sort(wins, function(a, b) return a.v > b.v end)
+        for n = 1, math.min(left, #wins) do
+            if wins[n].row and farm and wins[n].v > 0 then wins[n].row.d = 1 end
         end
+        return list, next(rests) and rests or nil, left
     end
 
     local function waitFor(seconds, test)
@@ -3109,142 +3164,223 @@ do
         log(string.format("raid: power %s%s", short(best), style and " with the raid team, " .. short(usual) .. " with the farm team" or ""))
     end
 
+    -- The website makes the teams and starts them, by itself or with its button. It hears from here how strong
+    -- this account is and which bosses are ready.
     function Raid.step()
         local mine = Crew.mine
-        if not Set.raid or not Set.run or not RaidConfig or not remote or not partyRemote or RaidConfig.OPEN == false then
+        if not Set.raid or not RaidConfig or not remote or not partyRemote or RaidConfig.OPEN == false or type(queue_on_teleport) ~= "function" then
             mine.raid = nil
             return
         end
-        if os.clock() - Raid.at < 20 or Raid.busy then return end
-        Raid.at = os.clock()
-        remote:FireServer("state")
-        waitFor(3, function() return Raid.info ~= nil end)
-        local info = Raid.info
-        if info and type(info.search) == "table" then return end -- you are looking for a team by hand
-        if not info or info.allowed == false or type(queue_on_teleport) ~= "function" then return end
-        if not Raid.peak or os.clock() - Raid.peakAt > 2700 then
-            Raid.dueAt = Raid.dueAt or os.clock()
-            if Endless.Run or Trade.state or Trade.busy or Combat.Round.Phase ~= "waiting" and os.clock() - Raid.dueAt < 120 then
-                if not Raid.peak then Raid.at = os.clock() - 18 end -- soon again: waits for the end of a wave
-                if not Raid.peak then return end
-            else
-                Raid.dueAt = nil
+        if os.clock() - Raid.at >= 30 then
+            Raid.at = os.clock()
+            remote:FireServer("state")
+            waitFor(3, function() return Raid.info ~= nil end)
+            local info = Raid.info
+            if info and type(info.search) ~= "table" and not Raid.party and not Endless.Run and not Trade.state and not Trade.busy
+                and Combat.Round.Phase == "waiting" and (not Raid.peakAt or os.clock() - Raid.peakAt > 2700) then
                 Raid.measure()
-                info = Raid.info
-                if not info then return end
+                Raid.save()
             end
         end
-        local power = math.max(tonumber(info.power) or 0, Raid.peak)
-        local solo = Raid.choose({ { p = power } })
-        mine.raid = { p = Endless.Run and 0 or power, w = solo and os.clock() >= Raid.off and not Endless.Run and 0 or 1 }
-        if os.clock() < Raid.off or Endless.Run or Trade.state or Trade.busy or Battle.locked() > 0 then return end
-        -- A helper waits for the main when both are on one server.
-        local main = Crew.main
-        if main and main.job == game.JobId and main.raid and main.raid.w == 0 then return end
-        local crew = { { p = power } }
-        if os.clock() >= (Raid.teamOff or 0) then
-            local others = {}
-            for _, other in pairs(Crew.ids) do
-                if other.raid and (tonumber(other.raid.p) or 0) > 0 and Players:GetPlayerByUserId(other.id) and (Set.main or not main) then
-                    table.insert(others, { id = other.id, name = other.name, p = tonumber(other.raid.p) })
-                end
-            end
-            table.sort(others, function(a, b) return a.p > b.p end)
-            for i = 1, math.min(RaidConfig.MAX_PLAYERS - 1, #others) do table.insert(crew, others[i]) end
+        local info = Raid.info
+        if not info or info.allowed == false then
+            mine.raid = nil
+            return
         end
-        local plan = Raid.choose(crew)
-        if not plan then return end
-        Raid.busy = true
-        safe("raid", function()
-            Team.raiding = true
-            wear(Raid.style)
-            if #members() > 1 or Raid.party and Raid.party.leader ~= Player.UserId then
-                partyRemote:FireServer("leave")
-                waitFor(4, function() return Raid.party == nil end)
+        local power = math.floor(math.max(Raid.peak or 0, tonumber(info.power) or 0))
+        local list, rests, left = Raid.bosses(power)
+        mine.raid = { o = 1, p = power, b = list, c = rests,
+            f = left, -- wins left today that pay in full
+            w = Endless.Run and Route.plan and Route.plan.record and 1 or nil } -- in a record run: no raid by itself
+    end
+
+    -- Goes to the boss with the party that is there. true = on the way.
+    function Raid.go(plan, n, power)
+        log(string.format("raid: %s with %d account%s%s", plan.name, n, n == 1 and "" or "s", plan.find and " + FIND TEAM" or ""))
+        Raid.going, Raid.refused = { boss = plan.key, x = plan.x, find = plan.find and power or nil }, nil
+        if not plan.find then
+            remote:FireServer("start", plan.key)
+            waitFor(20, function() return Raid.leaving ~= nil or Raid.refused ~= nil end)
+            return Raid.leaving ~= nil
+        end
+        -- The search ends by itself after half a minute, also with too few players: then it is stopped.
+        Raid.info = nil
+        remote:FireServer("find", plan.key)
+        local stop, askedAt, seen, over = os.clock() + RaidConfig.FINDER.SECONDS + 20, os.clock(), false, false
+        while alive() and os.clock() < stop and not Raid.leaving and not Raid.refused do
+            local search = Raid.info and type(Raid.info.search) == "table" and Raid.info.search
+            if search then
+                seen = true
+                local seconds = (tonumber(search.ends) or math.huge) - now()
+                if (tonumber(search.n) or 1) < plan.find and seconds < 5 then
+                    log(string.format("raid: only %s of %d players found", tostring(search.n or 1), plan.find))
+                    break
+                end
+            elseif seen and not over then
+                over = true
+                stop = math.min(stop, os.clock() + 15) -- found, or stopped by the game: the trip starts now or never
             end
-            if plan.n > 1 then
-                for i = 2, plan.n do
-                    partyRemote:FireServer("invite", crew[i].id)
-                    task.wait(0.5)
+            if os.clock() - askedAt > 3 then
+                askedAt = os.clock()
+                remote:FireServer("state")
+            end
+            task.wait(0.5)
+        end
+        if Raid.leaving then return true end
+        remote:FireServer("cancel")
+        Raid.findOff[plan.key] = os.clock() + 900
+        waitFor(3, function() return Raid.leaving ~= nil end)
+        return Raid.leaving ~= nil
+    end
+
+    -- START RAID NOW. job = { id, lead, leadName, job = server of the leader, left = seconds, team = { { id, name, p, s } } }
+    -- Returns why it did not work; nil = on the way.
+    function Raid.run(job)
+        local leads = job.lead == Player.UserId
+        local function left() return job.ends - os.clock() end
+        local function memberOf(id)
+            for _, member in ipairs(members()) do if member.id == id then return member end end
+        end
+        Raid.leaving = nil
+        Raid.tell("ready", string.format("%s with a team of %d, %s", tostring(job.name), #job.team, leads and "this account leads" or tostring(job.leadName) .. " leads"))
+        if Trade.state then ask("Trade_Ask", "cancel") end
+        if Endless.Run then
+            Route.settle()
+            pcall(Endless.Leave)
+            waitFor(8, function() return not Endless.Run end)
+            pcall(PixelUI.Panels.Close)
+        end
+        local tries = 0
+        while not leads and job.job ~= game.JobId and alive() do
+            tries = tries + 1
+            if tries > 2 or left() < 40 then return "could not get into the server of " .. tostring(job.leadName) end
+            Raid.tell("join", "joins the server of " .. tostring(job.leadName))
+            flushLog()
+            task.wait(1) -- the website hears it first
+            pcall(function() TeleportService:TeleportToPlaceInstance(PLACE, job.job, Player) end)
+            waitFor(25, function() return job.job == game.JobId end)
+        end
+
+        partyRemote:FireServer("state")
+        task.wait(0.5)
+        if Raid.party and Raid.party.leader ~= job.lead then
+            partyRemote:FireServer("leave")
+            waitFor(4, function() return Raid.party == nil end)
+        end
+        if Raid.mute and not leads then partyRemote:FireServer("mute", false) end
+        if not Raid.peak then Raid.measure() end
+        Team.raiding = true
+        wear(Raid.style)
+        local power = Raid.peak or 0
+
+        if not leads then
+            Raid.tell("wait", "ready, waits for " .. tostring(job.leadName))
+            local readyAt, stopAt = 0, nil
+            while alive() and not Raid.leaving and left() > 0 do
+                if not Set.raid then return "switched off" end
+                local member = Raid.party and Raid.party.leader == job.lead and memberOf(Player.UserId)
+                if member and not member.ready and os.clock() - readyAt > 3 then
+                    readyAt = os.clock()
+                    partyRemote:FireServer("ready", true)
                 end
-                waitFor(25, function() return #members() >= plan.n end)
-                task.wait(3) -- they put on their best team
-                local here = { crew[1] }
-                for i = 2, plan.n do
-                    for _, member in ipairs(members()) do
-                        if member.id == crew[i].id then table.insert(here, crew[i]) end
-                    end
+                for _, one in ipairs(job.team) do
+                    if one.id == job.lead and (one.s == "fail" or one.s == "go") then stopAt = stopAt or os.clock() + 15 end
                 end
-                if #here < plan.n then
-                    log(string.format("raid: only %d of %d joined the party", #here, plan.n))
-                    Raid.teamOff = os.clock() + 900
-                    local powers = {}
-                    for i, one in ipairs(here) do powers[i] = one.p end
-                    local ok, x = Raid.chance(plan.key, powers)
-                    plan.x, plan.n, plan.find = x, #here, nil
-                    if not ok then plan.find, plan.x = Raid.fill(plan.key, powers) end
-                    if not ok and not plan.find then
-                        partyRemote:FireServer("leave")
-                        return
+                if stopAt and os.clock() > stopAt then return tostring(job.leadName) .. " could not take it along" end
+                task.wait(0.3)
+            end
+            return not Raid.leaving and "the raid did not start in time" or nil
+        end
+
+        -- The leader: calls everybody who is on this server, until all are ready or the time is up.
+        Raid.tell("wait", "calls the team")
+        local askedAt = {}
+        while alive() and not Raid.leaving do
+            if not Set.raid then return "switched off" end
+            local missing = 0
+            for _, one in ipairs(job.team) do
+                if one.id ~= Player.UserId and one.s ~= "fail" then
+                    local member = memberOf(one.id)
+                    if not (member and member.ready) then missing = missing + 1 end
+                    -- The game lets us invite the same player only every 30 seconds: not before its script says it waits.
+                    if not member and (one.s == "wait" or left() < 150) and Players:GetPlayerByUserId(one.id)
+                        and os.clock() - (askedAt[one.id] or -100) > 31 then
+                        askedAt[one.id] = os.clock()
+                        partyRemote:FireServer("invite", one.id)
                     end
                 end
             end
-            log(string.format("raid: %s with %d account%s%s, power %s", plan.name, plan.n, plan.n == 1 and "" or "s",
-                plan.find and " + FIND TEAM" or "", short(power)))
-            Raid.save({ boss = plan.key, x = plan.x, find = plan.find and power or nil })
-            Raid.leaving, Raid.refused = nil, nil
-            if plan.find then
-                -- The search ends by itself after half a minute, also with too few players: then it is stopped.
-                Raid.info = nil
-                remote:FireServer("find", plan.key)
-                local stop, askedAt, seen = os.clock() + RaidConfig.FINDER.SECONDS + 20, os.clock(), false
-                while alive() and os.clock() < stop and not Raid.leaving and not Raid.refused do
-                    local search = Raid.info and type(Raid.info.search) == "table" and Raid.info.search
-                    if search then
-                        seen = true
-                        local seconds = (tonumber(search.ends) or math.huge) - now()
-                        if (tonumber(search.n) or 1) < plan.find and seconds < 5 then
-                            remote:FireServer("cancel")
-                            log(string.format("raid: only %s of %d players found", tostring(search.n or 1), plan.find))
-                            break
-                        end
-                    elseif seen and not Raid.over then
-                        Raid.over = true
-                        stop = math.min(stop, os.clock() + 15) -- found, or stopped by the game: the trip starts now or never
-                    end
-                    if os.clock() - askedAt > 3 then
-                        askedAt = os.clock()
-                        remote:FireServer("state")
-                    end
-                    task.wait(0.5)
+            if missing == 0 or left() < 100 then break end
+            task.wait(0.3)
+        end
+        local powers = { power }
+        for _, member in ipairs(table.clone(members())) do
+            if member.id ~= Player.UserId then
+                if member.ready then
+                    local p = 0
+                    for _, one in ipairs(job.team) do if one.id == member.id then p = tonumber(one.p) or 0 end end
+                    table.insert(powers, p > 0 and p or power * 0.5)
+                else
+                    log("raid: not ready in time: " .. tostring(member.name))
+                    partyRemote:FireServer("kick", member.id)
                 end
-                Raid.over = nil
-                if not Raid.leaving then
-                    if Raid.info and type(Raid.info.search) == "table" then remote:FireServer("cancel") end
-                    Raid.findOff[plan.key] = os.clock() + 900
-                    Raid.save()
-                    partyRemote:FireServer("leave")
-                    waitFor(2, function() return Raid.leaving ~= nil end)
-                    if not Raid.leaving then return end -- the next best raid in 20 seconds
-                end
-            else
-                remote:FireServer("start", plan.key)
-                waitFor(15, function() return Raid.leaving ~= nil or Raid.refused ~= nil end)
             end
-            if Raid.leaving then waitFor(60, function() return false end) end -- the game moves us
-            -- Still here: it did not start.
-            log("raid: did not start, next try in 10 minutes")
-            Raid.leaving = nil
+        end
+        if #powers < #job.team then log(string.format("raid: %d of %d accounts are here", #powers, #job.team)) end
+        task.wait(1)
+        Raid.power() -- asks for the newest state of the bosses
+        local key = job.boss
+        if not RaidConfig.BOSSES[key] then return "unknown boss" end
+        local ok, x, margin = Raid.chance(key, powers)
+        local plan = { key = key, name = RaidConfig.BOSSES[key].name, x = x }
+        if not ok and (job.find or #powers < #job.team) then
+            local more, with = Raid.fill(key, powers)
+            if more then plan.find, plan.x = more, with end
+        end
+        if not ok and not plan.find and (margin < 0.84 or #powers < RaidConfig.Needs(key)) then return "too few came for " .. plan.name end
+        Raid.tell("wait", "starts " .. plan.name)
+        if Raid.go(plan, #powers, power) then return nil end
+        return "the game did not start the raid"
+    end
+
+    function Raid.take(order)
+        if type(order) ~= "table" or not order.id or type(order.team) ~= "table" or not Set.raid then return end
+        local job = Raid.job
+        if job then
+            if job.id == order.id then job.job, job.team = order.job, order.team end
+            return
+        end
+        if order.id == Raid.done or not remote or not partyRemote then return end
+        order.ends = os.clock() + (tonumber(order.left) or 200)
+        Raid.job, Session.raid = order, true
+        task.spawn(function()
+            pcall(identity, 8)
+            local ok, why = pcall(Raid.run, order)
+            if not ok then
+                log("ERROR raid: " .. tostring(why))
+                why = "error in the script"
+            end
+            if Raid.leaving then
+                waitFor(60, function() return false end) -- the game moves us
+                why = "the trip to the raid did not work"
+            end
+            if not alive() then return end
+            Raid.done, Raid.going = order.id, nil
+            Raid.tell("fail", why or "did not start")
             Raid.save()
-            Raid.off = os.clock() + 600
-            if plan.n > 1 then
-                Raid.teamOff = os.clock() + 1800
-                partyRemote:FireServer("leave")
+            pcall(function() partyRemote:FireServer("leave") end)
+            Team.raiding, Raid.leaving = nil, nil
+            if Team.style then safe("raid team", wear, nil) end
+            Raid.job, Session.raid = nil, nil
+            task.delay(60, function() if not Raid.job then Raid.why = nil end end)
+            if Set.run and Set.route and not Endless.Run then
+                Route.take(Route.choose())
+                Route.go()
             end
         end)
-        Team.raiding, Raid.busy = nil, nil
-        if Team.style then wear(nil) end
     end
+    Web.order = Raid.take
 end
 
 --==============================================================--
@@ -3422,6 +3558,7 @@ local function setSwitch(key, value)
     if key == "undercut" then log("sells " .. value .. "% under the cheapest seller") end
     if key == "skip" then Skip.tune(value) end
     if key == "main" then Crew.at = nil end
+    if key == "raid" then Raid.at = -1000 end
     if key == "run" then
         if not value then
             State.Set("autoBattle", false)
@@ -3663,6 +3800,7 @@ do
         goal(3, chase and chase.name:gsub("^buy ", "") .. (chase.wait > 0 and ", in " .. waitText(chase.wait) or ", now")
             or "Nothing within reach yet", chase and chase.cost, shards(), perShard)
         for i, line in ipairs(lines) do line.Text = Log.lines[#Log.lines - i + 1] or "" end
+        if Set.raid and Raid.why then lines[2].Text = "Raid: " .. Raid.why end
         facePicture.Image = zombieImage(Team.leader)
     end
 end
@@ -4054,6 +4192,8 @@ task.spawn(function()
     -- Everything that spends: one after the other, never two requests at once.
     task.spawn(function()
         while alive() do
+            -- A raid of the website goes first: nothing else trades, travels or changes the team meanwhile.
+            while Session.raid and alive() do task.wait(0.5) end
             safe("crew", function()
                 if Crew.at and os.clock() - Crew.at < 10 then return end
                 Crew.at = os.clock()
@@ -4081,12 +4221,24 @@ task.spawn(function()
     if Web.on then
         task.spawn(function()
             while alive() do
+                Web.soon = nil
                 safe("website", Web.step, function(key, value)
                     pcall(identity, 8)
                     log("from the website: " .. key)
                     setSwitch(key, value)
                 end)
-                task.wait(Web.wait)
+                local sentAt = os.clock()
+                repeat task.wait(0.25) until not alive() or os.clock() - sentAt > (Session.raid and math.min(Web.wait, 4) or Web.wait)
+                    or Web.soon and os.clock() - sentAt > 0.5
+            end
+        end)
+        task.spawn(function()
+            while alive() do
+                if Web.key and Web.text == "connected" and Set.raid and not Session.raid then
+                    local from = os.clock()
+                    if not Web.listen() or os.clock() - from < 2 and not Session.raid then task.wait(10) end
+                end
+                task.wait(0.5)
             end
         end)
     end
@@ -4125,14 +4277,16 @@ task.spawn(function()
     while alive() do
         tick = tick + 1
         pcall(identity, 8)
-        if Set.run then
+        if Session.raid then
+            Status.head = "Raid: " .. tostring(Raid.why)
+        elseif Set.run then
             guard("battle", Battle.step)
             if Set.items then guard("items", function() Use.step(Battle.hard()) end) end
         else
             Status.head = "Auto battle is off"
         end
         if Set.skip then guard("popups", Skip.step) end
-        if Trade.state then guard("trade accept", Trade.accept) end
+        if Trade.state and not Session.raid then guard("trade accept", Trade.accept) end
         if tick % 10 == 1 then Earn.step() end
         if tick % 300 == 60 then safe("report", report) end
         task.wait(1)
